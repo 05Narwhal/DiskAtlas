@@ -23,13 +23,14 @@
 //! mirror leg can start with the filesystem itself, and mounting one leg as that filesystem, or
 //! writing to it, would corrupt the set.
 //!
-//! Read only. Writing through a layer is added with the layer's writer; until then nothing on an
-//! assembled set, and no member, is offered writing.
+//! [`assemble`] reads. [`assemble_writable`] is for the one layer with a writer, LVM, whose linear
+//! and striped volumes are written through: a write reaches the volume's own extents and the
+//! layer's metadata is never changed. A member on its own is never written.
 
 use std::sync::Arc;
 
 use crate::error::{Error, Result};
-use crate::io::block::BlockSource;
+use crate::io::block::{BlockSource, BlockTarget};
 use crate::partition::PartitionMap;
 
 /// Which layer a set belongs to.
@@ -236,22 +237,89 @@ pub struct SetVolume {
     pub source: Option<Arc<dyn BlockSource>>,
     /// Why it cannot be read, when `source` is `None`.
     pub unavailable: Option<String>,
+    /// Its bytes for writing, from [`assemble_writable`] for a volume that may be written.
+    pub target: Option<Arc<dyn BlockTarget>>,
+    /// Why it may not be written; `None` when it may.
+    pub read_only: Option<String>,
 }
 
-/// Assembles the set that `members` belong to; they must all carry the same [`SetKey`].
-pub fn assemble(members: &[(Member, Arc<dyn BlockSource>)]) -> Result<Set> {
-    let Some((first, _)) = members.first() else {
+/// Assembles an LVM set over `members` opened for writing, giving each volume that may be written
+/// a [`SetVolume::target`]. The members must all carry the same [`SetKey`], each on bytes the
+/// caller has to itself. Nothing is written.
+///
+/// Fails with [`Error::ReadOnly`] for a layer that has no writer.
+pub fn assemble_writable(members: &[(Member, Arc<dyn BlockTarget>)]) -> Result<Set> {
+    let key = common_key(members.iter().map(|(member, _)| member))?;
+    if key.kind != LayerKind::Lvm {
+        return Err(Error::ReadOnly {
+            reason: "Disk Atlas does not write through this kind of set yet".into(),
+        });
+    }
+    let pvs: Vec<(atlas_lvm::Member, Arc<dyn BlockTarget>)> = members
+        .iter()
+        .filter_map(|(member, target)| match member {
+            Member::Lvm(member) => Some((member.clone(), Arc::clone(target))),
+            Member::Md(_) => None,
+        })
+        .collect();
+    Ok(lvm_set(key, atlas_lvm::assemble_writable(&pvs)?))
+}
+
+/// The one set every member belongs to.
+fn common_key<'a>(mut members: impl Iterator<Item = &'a Member>) -> Result<SetKey> {
+    let Some(first) = members.next() else {
         return Err(Error::unsupported("a set with no members"));
     };
     let Some(key) = first.key() else {
         return Err(Error::unsupported("a physical volume in no volume group"));
     };
-    if members
-        .iter()
-        .any(|(member, _)| member.key().as_ref() != Some(&key))
-    {
+    if members.any(|member| member.key().as_ref() != Some(&key)) {
         return Err(Error::unsupported("members of different sets"));
     }
+    Ok(key)
+}
+
+fn lvm_set(key: SetKey, group: atlas_lvm::VolumeGroup) -> Set {
+    let state = match group.state {
+        atlas_lvm::State::Complete => SetState::Complete,
+        atlas_lvm::State::Degraded => SetState::Degraded,
+        _ => SetState::Unreadable(
+            group
+                .why_unreadable
+                .clone()
+                .unwrap_or_else(|| "the volume group cannot be read".to_owned()),
+        ),
+    };
+    let volumes = group
+        .volumes
+        .into_iter()
+        .map(|volume| SetVolume {
+            name: volume.name,
+            len: volume.len,
+            source: volume.source,
+            unavailable: volume.unavailable,
+            target: volume.target,
+            read_only: volume.read_only,
+        })
+        .collect();
+    Set {
+        key,
+        name: group.name,
+        level: "LVM",
+        slots: group.pvs,
+        present: group.present,
+        state,
+        source: None,
+        volumes,
+    }
+}
+
+/// Assembles the set that `members` belong to; they must all carry the same [`SetKey`].
+pub fn assemble(members: &[(Member, Arc<dyn BlockSource>)]) -> Result<Set> {
+    let key = common_key(members.iter().map(|(member, _)| member))?;
+    let Some((first, _)) = members.first() else {
+        return Err(Error::unsupported("a set with no members"));
+    };
     match key.kind {
         LayerKind::MdRaid => {
             let md: Vec<(atlas_raid::Member, Arc<dyn BlockSource>)> = members
@@ -291,40 +359,12 @@ pub fn assemble(members: &[(Member, Arc<dyn BlockSource>)]) -> Result<Set> {
                     Member::Md(_) => None,
                 })
                 .collect();
-            let group = atlas_lvm::assemble(&pvs)?;
-            let state = match group.state {
-                atlas_lvm::State::Complete => SetState::Complete,
-                atlas_lvm::State::Degraded => SetState::Degraded,
-                _ => SetState::Unreadable(
-                    group
-                        .why_unreadable
-                        .clone()
-                        .unwrap_or_else(|| "the volume group cannot be read".to_owned()),
-                ),
-            };
-            let volumes = group
-                .volumes
-                .into_iter()
-                .map(|volume| SetVolume {
-                    name: volume.name,
-                    len: volume.len,
-                    source: volume.source,
-                    unavailable: volume.unavailable,
-                })
-                .collect();
-            Ok(Set {
-                key,
-                name: group.name,
-                level: "LVM",
-                slots: group.pvs,
-                present: group.present,
-                state,
-                source: None,
-                volumes,
-            })
+            Ok(lvm_set(key, atlas_lvm::assemble(&pvs)?))
         }
     }
 }
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod write_tests;

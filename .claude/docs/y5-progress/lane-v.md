@@ -25,3 +25,25 @@ Done in `atlas-lvm` (committed; tests, clippy `--all-targets --all-features` and
 
 NEXT: V2
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+## V2: write-through for linear and striped (2026-12-19, stopped by the supervisor at an account limit)
+
+Decided (Julian, via manager, e1219172340174): **write-through for disk images only in V2**; a volume group on a physical disk stays read only and says why (the helper's write guard refuses a PV partition, and nothing checks that a Linux host has the group active).
+
+Done:
+- `atlas-lvm` (`main`): `assemble_writable` (`Volume::target`, `Volume::read_only`); one address function for read and write (`mapped.rs`); refused: degraded, stale, a PV twice, damaged metadata copy, shared, exported or read-only group, overlapping extents, snapshot origin and cow store, volumes others build on, locked volumes, non-linear/striped segments, extents reaching the label or a metadata area, `pe_start` differing from the PV header, stripes or segments off sector boundaries. Tests `tests/write.rs` (random writes against an independent address model, nothing else changed) and a hazard unit test; all tests with `DISK_ATLAS_LVM_FIXTURES`, clippy all features and `--lib` passed. Fuzz target `write` (seeds `X:\disk-atlas-testing\y5-v\fuzz-write-seeds`, `tools\fuzz-lvm-write.sh`): 601 s, 31128 runs, clean. README, CHANGELOG, capability `Overwrite` = generated images.
+- `disk-atlas-lib`: `layer::assemble_writable`, `SetVolume::{target, read_only}`; `layer/write_tests.rs` passed with fixtures: ext4 written through lin2 and str2 reads back with the label, metadata and every byte outside the volume unchanged; crash cuts through the striped volume show no state a plain disk does not (`Fail`, `DropSilently`; TearSector not run).
+- Outside checker `y5-v\tools\check-lvm-write.sh` (WSL root, input from `DISK_ATLAS_LVM_OUT`=`y5-v\write`): `vgck`, `e2fsck -fn`, file hashes and the other volume all good on both groups (`check-lvm-write.log`).
+- App: `sets.rs` (`SetPart`, `SetSpan`, `SetTarget`, `write_in`, members reopened fresh when a set on images is rebuilt, writers closed before a set disk goes), `writing.rs` (`WriteTarget::set`, preflight checks each image, question adds a volume group note, `disk_is_writing` covers member disks). `cargo check -p disk-atlas --all-targets` passed before the last test-only edit.
+
+**Open (current, 2026-12-19).**
+- missing: the two new app tests in `sets/tests.rs` have never run (`cargo test -p disk-atlas sets::`; the build takes over 10 minutes here, run it in the background) -> V2
+- missing: the commit-time advisor call for this writer change was NOT made (session ended first); do it before calling V2 done, and set the `Overwrite` cell back to not supported if it finds a data risk -> V2
+- missing: screenshots dark and light of the write question, writing on, and a blocked tooltip (cloaked instance `y5-v`, test pipe `open_image` on copies of the lin2 images, right-click by PostMessage); then check the written copies with the WSL script -> V2
+- missing: `docs/capabilities.md` not regenerated (`DISK_ATLAS_UPDATE_CAPABILITIES=1 cargo test -p disk-atlas-lib --lib capabilities`); gates (fmt ran; clippy `-D warnings` for `disk-atlas-lib` and `disk-atlas` not run) -> V2
+- missing: raid1 leg sync state from `rmeta` (a rebuilding leg can serve stale bytes; the mirror log is ignored); light screenshot of an MD set -> V2
+- missing: a PV with no metadata copy (`--pvmetadatacopies 0`) is not grouped, so its group shows degraded and is not written -> V2
+- unverified: physical disks, real devices and a `gptpv` write have not been tried -> hand-check
+
+NEXT: V2
+MODEL: sonnet   ADVISOR: opus   EFFORT: high

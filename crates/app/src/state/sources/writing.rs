@@ -37,8 +37,10 @@ use disk_atlas_lib::fs::writable::{
     mount_bitlocker_writable_as, mount_corestorage_writable, mount_writable, open_image_writable,
     unlock_bitlocker_writable, unlock_luks_writable,
 };
-use disk_atlas_lib::io::block::{BlockTarget, Slice};
+use disk_atlas_lib::io::block::{BlockTarget, Slice, WritableSlice};
 use gpui::App;
+
+use super::sets::{self, SetTarget};
 
 use super::{
     Arc, Availability, BlockSource, Content, Context, DeviceAccess, Disk, DiskId, EngineResult,
@@ -179,10 +181,17 @@ fn volume_target(
     let SourceKind::Volume { start, len, .. } = source.kind else {
         return None;
     };
-    // A set is assembled in memory: there is no path to open, and no layer writer yet.
-    if disk.optical || disk.set.is_some() {
+    if disk.optical {
         return None;
     }
+    // A set is assembled in memory: its volume's bytes are opened again from its members.
+    let (group, start, set) = match &disk.set {
+        None => (disk.group, start, None),
+        Some(set) => {
+            let (target, offset) = sets::write_in(set, start, format, encryption.is_some()).ok()?;
+            (SourceGroup::DiskImages, offset, Some(Box::new(target)))
+        }
+    };
     let format = writable_formats()
         .iter()
         .copied()
@@ -190,13 +199,14 @@ fn volume_target(
         .find(|name| format == Some(*name))?;
     Some(WriteTarget {
         path: disk.path.clone(),
-        group: disk.group,
+        group,
         start,
         len,
         label: source.label.clone(),
         format,
         system: source.system,
         encryption,
+        set,
     })
 }
 
@@ -787,8 +797,17 @@ pub fn confirm_text_for(label: &str, found: &Preflight) -> (String, String) {
         detail.push_str("\n\n");
         detail.push_str(note);
     }
+    if found.layered {
+        detail.push_str("\n\n");
+        detail.push_str(LAYERED_NOTE);
+    }
     (question, detail)
 }
+
+/// What the question adds for a volume of a volume group.
+const LAYERED_NOTE: &str = "This volume is part of an LVM volume group: the disk images the \
+     group lies on are changed. Do not have the group active on another system while writing \
+     is on.";
 
 /// The attributes bit that marks a journaled HFS+ or HFSX volume.
 const JOURNALED_BIT: u32 = 1 << 13;
@@ -831,6 +850,9 @@ pub(super) struct WriteTarget {
     /// The volume is one Disk Atlas unlocked: `format` is what is inside (for APFS, APFS
     /// itself), and the bytes on the disk are encrypted.
     pub(super) encryption: Option<Encryption>,
+    /// The volume lies in a volume of a set: `start` and `len` are inside that one, and
+    /// `path` is the set's made-up path.
+    pub(super) set: Option<Box<SetTarget>>,
 }
 
 /// What a quick look at the volume found before the question is asked.
@@ -854,18 +876,24 @@ pub struct Preflight {
     pub rebuild: Option<RebuildFormat>,
     /// What the image adds to the question: how a compressed or signed DMG is saved (Y4 F6).
     pub image_note: Option<String>,
+    /// The volume lies in an LVM volume group, on the images of its members.
+    pub layered: bool,
     /// The volume is classic HFS, which has no journal and can be left unrepairable by a cut
     /// (Julian accepted that limit, e1214144610ea3): the question says so.
     pub classic_hfs: bool,
 }
 
-/// Opens the disk or image at `path` for reading, as the app first did. Blocking.
+/// Opens what `target` lies on for reading, as the app first did: the disk, the image, or the
+/// volume of a set. Blocking.
 fn open_disk_read(
-    path: &std::path::Path,
-    group: SourceGroup,
+    target: &WriteTarget,
     helper: Option<Arc<HelperSession>>,
 ) -> EngineResult<Arc<dyn BlockSource>> {
-    match group {
+    if let Some(set) = &target.set {
+        return set.open_read();
+    }
+    let path = target.path.as_path();
+    match target.group {
         SourceGroup::DiskImages => Ok(image::open(path)?.source),
         _ => match disk_atlas_lib::fs::disc::open_device_source(path) {
             Ok(opened) => Ok(opened),
@@ -878,10 +906,28 @@ fn open_disk_read(
     }
 }
 
+/// `text` starting with a capital, as a refusal is shown.
+fn sentence(mut text: String) -> String {
+    if let Some(first) = text.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    text
+}
+
 /// The quick look before the question: is the image a raw one, and is the volume journaled.
 /// Opens for reading only. Blocking.
 fn preflight(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Preflight {
     let mut found = Preflight::default();
+    if let Some(set) = &target.set {
+        match set.check_images() {
+            Ok(note) => found.image_note = note,
+            Err(refusal) => {
+                found.refused = Some(sentence(write_error_text(&refusal)));
+                return found;
+            }
+        }
+        found.layered = true;
+    }
     if let Some(format) = RebuildFormat::from_name(target.format) {
         found.rebuild = Some(format);
         found.refused = super::rebuild::refusal(target);
@@ -898,7 +944,7 @@ fn preflight(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Prefli
         found.refused = Some(text);
         return found;
     }
-    if target.group == SourceGroup::DiskImages {
+    if target.group == SourceGroup::DiskImages && target.set.is_none() {
         found.image_note = disk_atlas_lib::fs::writable::image_write_note(&target.path);
     }
     found.kind = VolumeKind::of(target.format);
@@ -975,7 +1021,7 @@ fn preflight(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Prefli
         found.classic_hfs = true;
         return found;
     }
-    let Ok(source) = open_disk_read(&target.path, target.group, helper) else {
+    let Ok(source) = open_disk_read(target, helper) else {
         return found;
     };
     let mut head = [0u8; 8];
@@ -994,7 +1040,7 @@ fn preflight(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Prefli
 /// the mirror and the rest). `None` when it passes, or when the volume could not be looked at
 /// (the open itself then says why). Blocking.
 fn ntfs_refusal(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Option<String> {
-    let source = open_disk_read(&target.path, target.group, helper).ok()?;
+    let source = open_disk_read(target, helper).ok()?;
     let volume = Slice::new(source, target.start, target.len).ok()?;
     // A volume shown as NTFS whose disk holds ciphertext was unlocked by someone else: Disk
     // Atlas has no key for it.
@@ -1027,7 +1073,7 @@ fn read_check(
     helper: Option<Arc<HelperSession>>,
     check: fn(Arc<dyn BlockSource>) -> EngineResult<()>,
 ) -> Option<String> {
-    let source = open_disk_read(&target.path, target.group, helper).ok()?;
+    let source = open_disk_read(target, helper).ok()?;
     let volume = Slice::new(source, target.start, target.len).ok()?;
     match check(Arc::new(volume)) {
         Ok(()) => None,
@@ -1049,7 +1095,7 @@ fn read_refusal(
     helper: Option<Arc<HelperSession>>,
     check: impl FnOnce(Arc<dyn BlockSource>) -> EngineResult<Option<String>>,
 ) -> Option<String> {
-    let source = open_disk_read(&target.path, target.group, helper).ok()?;
+    let source = open_disk_read(target, helper).ok()?;
     let volume = Slice::new(source, target.start, target.len).ok()?;
     let mut text = check(Arc::new(volume)).ok().flatten()?;
     if let Some(first) = text.get_mut(..1) {
@@ -1062,7 +1108,7 @@ fn read_refusal(
 /// refuses every write; mounting writes nothing) and whether it will be repaired first.
 /// Blocking.
 fn udf_refusal(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> (Option<String>, bool) {
-    let Ok(source) = open_disk_read(&target.path, target.group, helper) else {
+    let Ok(source) = open_disk_read(target, helper) else {
         return (None, false);
     };
     let Ok(volume) = Slice::new(source, target.start, target.len) else {
@@ -1088,7 +1134,7 @@ fn apfs_refusal(
     helper: Option<Arc<HelperSession>>,
 ) -> (Option<String>, bool) {
     use disk_atlas_lib::io::block::Slice;
-    let Some(source) = open_disk_read(&target.path, target.group, helper).ok() else {
+    let Some(source) = open_disk_read(target, helper).ok() else {
         return (None, false);
     };
     let Ok(volume) = Slice::new(source, target.start, target.len) else {
@@ -1231,6 +1277,15 @@ fn open_target_bytes(
     target: &WriteTarget,
     helper: Option<Arc<HelperSession>>,
 ) -> EngineResult<(Arc<dyn BlockTarget>, Vec<PathBuf>)> {
+    if let Some(set) = &target.set {
+        let volume = set.open_writable()?;
+        let bytes: Arc<dyn BlockTarget> = if target.start == 0 && target.len == volume.len() {
+            volume
+        } else {
+            Arc::new(WritableSlice::new(volume, target.start, target.len)?)
+        };
+        return Ok((bytes, Vec::new()));
+    }
     #[allow(unused_mut)] // only the Linux and macOS arm fills it
     let mut unmounted = Vec::new();
     let bytes: Arc<dyn BlockTarget> = match target.group {
@@ -1300,7 +1355,7 @@ fn open_bitlocker_for_writing(
     helper: Option<Arc<HelperSession>>,
     password: &str,
 ) -> EngineResult<EncryptedOpened> {
-    let base = open_disk_read(&target.path, target.group, helper.clone())?;
+    let base = open_disk_read(target, helper.clone())?;
     let volume: Arc<dyn BlockSource> = Arc::new(Slice::new(base, target.start, target.len)?);
     let reader = bitlocker::open(volume)?.unlock_source(password)?;
     let content = bitlocker_content(target.format).unwrap_or(Content::Ntfs);
@@ -1351,7 +1406,7 @@ fn open_luks_for_writing(
     helper: Option<Arc<HelperSession>>,
     password: &str,
 ) -> EngineResult<EncryptedOpened> {
-    let base = open_disk_read(&target.path, target.group, helper.clone())?;
+    let base = open_disk_read(target, helper.clone())?;
     let volume: Arc<dyn BlockSource> = Arc::new(Slice::new(base, target.start, target.len)?);
     let reader = disk_atlas_lib::crypt::luks::open(volume)?.unlock_source(password)?;
     let (bytes, unmounted) = open_target_bytes(target, helper)?;
@@ -1397,7 +1452,7 @@ fn open_veracrypt_for_writing(
         system,
         ..Options::default()
     };
-    let base = open_disk_read(&target.path, target.group, helper.clone())?;
+    let base = open_disk_read(target, helper.clone())?;
     // A system drive is read and written through the whole disk; everything else through its partition.
     let (volume, opened): (Arc<dyn BlockSource>, WriteTarget) = if system {
         let size = base.len();
@@ -1453,7 +1508,7 @@ fn open_corestorage_for_writing(
     helper: Option<Arc<HelperSession>>,
     secret: &str,
 ) -> EngineResult<EncryptedOpened> {
-    let base = open_disk_read(&target.path, target.group, helper.clone())?;
+    let base = open_disk_read(target, helper.clone())?;
     let volume: Arc<dyn BlockSource> = Arc::new(Slice::new(base, target.start, target.len)?);
     let volumes = corestorage_write_check(Arc::clone(&volume))?;
     let index = corestorage_pick_volume(&volumes, &target.label)?;
@@ -1558,8 +1613,7 @@ pub(super) fn reopen_read_only(
     cache: &Arc<disk_atlas_lib::io::cache::ChunkCache>,
     merge_sidecars: bool,
 ) -> Result<Arc<dyn FileSystem>, String> {
-    let base =
-        open_disk_read(&target.path, target.group, helper).map_err(|e| write_error_text(&e))?;
+    let base = open_disk_read(target, helper).map_err(|e| write_error_text(&e))?;
     let plan = VolumePlan {
         label: target.label.to_string(),
         start: target.start,
@@ -1648,7 +1702,7 @@ pub(super) fn fresh_unlocker(
     cache: &Arc<disk_atlas_lib::io::cache::ChunkCache>,
 ) -> Option<Arc<dyn disk_atlas_lib::fs::LockedVolume>> {
     let target = &fresh.target;
-    let base = open_disk_read(&target.path, target.group, helper).ok()?;
+    let base = open_disk_read(target, helper).ok()?;
     let base = cached(base, cache, "disk").ok()?;
     let Some(container) = fresh.container else {
         if target.encryption == Some(Encryption::VeraCryptSystem) {
@@ -1707,8 +1761,7 @@ fn reopen_apfs_read_only(
     cache: &Arc<disk_atlas_lib::io::cache::ChunkCache>,
     merge_sidecars: bool,
 ) -> Result<LabelledVolumes, String> {
-    let base =
-        open_disk_read(&target.path, target.group, helper).map_err(|e| write_error_text(&e))?;
+    let base = open_disk_read(target, helper).map_err(|e| write_error_text(&e))?;
     let base = cached(base, cache, "disk").map_err(|why| match why {
         Availability::Failed(text) => text.to_string(),
         _ => "The disk could not be read.".to_owned(),
@@ -1775,16 +1828,21 @@ impl Sources {
             .is_some_and(|writing| writing.content == Content::Ntfs)
     }
 
-    /// True while writing is on for a volume of the disk `disk`.
+    /// True while writing is on for a volume of the disk `disk`, or for a set it is part of.
     pub fn disk_is_writing(&self, disk: DiskId) -> bool {
         self.writing.keys().any(|id| {
             self.source(*id).is_some_and(|source| {
                 // A blank disc under write is a whole-disk row.
-                matches!(
-                    source.kind,
-                    SourceKind::Volume { disk: on, .. } | SourceKind::WholeDisk { disk: on }
-                        if on == disk
-                )
+                let (SourceKind::Volume { disk: on, .. } | SourceKind::WholeDisk { disk: on }) =
+                    source.kind
+                else {
+                    return false;
+                };
+                on == disk
+                    || self
+                        .disk(on)
+                        .and_then(|on| on.set.as_ref())
+                        .is_some_and(|set| set.origins.contains(&disk))
             })
         })
     }
@@ -1843,12 +1901,18 @@ impl Sources {
             // A whole-disk row of an ordinary disk has no volume to write.
             return None;
         }
-        if drive.set.is_some() {
-            return Some(WriteOffer::Blocked(
-                "Disk Atlas cannot write to a multi-device set yet".into(),
-            ));
+        let mut group = drive.group;
+        if let (Some(set), SourceKind::Volume { start, .. }) = (&drive.set, &source.kind) {
+            let encrypted = self.unlocked_encrypted.contains_key(&id);
+            if !self.writing.contains_key(&id)
+                && let Err(why) =
+                    sets::write_in(set, *start, self.format_to_write(source), encrypted)
+            {
+                return Some(WriteOffer::Blocked(why));
+            }
+            // What is written are the images the group lies on.
+            group = SourceGroup::DiskImages;
         }
-        let group = drive.group;
         Some(write_offer(&OfferFacts {
             format: self.format_to_write(source),
             browsable: source.availability.is_browsable(),
@@ -1916,20 +1980,31 @@ impl Sources {
         container: Option<Content>,
         system_drive: bool,
     ) -> FreshMount {
-        let (start, len) = match source.kind {
+        let (mut start, len) = match source.kind {
             SourceKind::Volume { start, len, .. } => (start, len),
             _ => (0, disk.size),
         };
+        let mut group = disk.group;
+        let set = disk
+            .set
+            .as_ref()
+            .and_then(|set| sets::target_in(set, start))
+            .map(|(target, offset)| {
+                start = offset;
+                group = SourceGroup::DiskImages;
+                Box::new(target)
+            });
         FreshMount {
             target: WriteTarget {
                 path: disk.path.clone(),
-                group: disk.group,
+                group,
                 start,
                 len,
                 label: source.label.clone(),
                 format: "",
                 system: source.system,
                 encryption: system_drive.then_some(Encryption::VeraCryptSystem),
+                set,
             },
             container,
         }
@@ -3615,6 +3690,7 @@ macOS will unmount the disk.",
             label: "v".into(),
             format: "HFS+",
             system: None,
+            set: None,
         };
         let found = preflight(&target(raw.clone(), 4096), None);
         assert_eq!(found.refused, None);
@@ -3696,6 +3772,7 @@ macOS will unmount the disk.",
                 format: "NTFS",
                 system: None,
                 encryption: Some(Encryption::BitLocker),
+                set: None,
             };
             let found = preflight(&target, None);
             assert!(
@@ -3896,6 +3973,7 @@ macOS will unmount the disk.",
                 format,
                 system: None,
                 encryption: Some(Encryption::VeraCrypt),
+                set: None,
             };
             let found = preflight(&target, None);
             assert!(
@@ -4112,6 +4190,7 @@ macOS will unmount the disk.",
                 format,
                 system: None,
                 encryption: Some(encryption),
+                set: None,
             };
             let found = preflight(&target, None);
             assert!(
@@ -4274,6 +4353,7 @@ macOS will unmount the disk.",
                 format,
                 system: None,
                 encryption: Some(Encryption::BitLocker),
+                set: None,
             };
             let found = preflight(&target, None);
             assert!(
@@ -4429,6 +4509,7 @@ macOS will unmount the disk.",
             format: "APFS",
             system: None,
             encryption: Some(Encryption::Apfs),
+            set: None,
         };
         let looked = preflight(&target, None);
         assert!(
@@ -4542,6 +4623,7 @@ macOS will unmount the disk.",
             format: "FAT16",
             system: None,
             encryption: Some(Encryption::VeraCryptSystem),
+            set: None,
         };
         let found = preflight(&target, None);
         assert!(
@@ -4671,6 +4753,7 @@ macOS will unmount the disk.",
             format: "",
             system: None,
             encryption: Some(Encryption::VeraCryptSystem),
+            set: None,
         };
         assert!(target.proven_container());
     }
@@ -4689,6 +4772,7 @@ macOS will unmount the disk.",
             format: "FAT32",
             system: None,
             encryption,
+            set: None,
         };
         assert_eq!(
             Encryption::of_container("VeraCrypt"),
@@ -4717,6 +4801,7 @@ macOS will unmount the disk.",
             format: "",
             system: None,
             encryption: None,
+            set: None,
         };
         let result = reopen_apfs_read_only(&target, None, &cache, false);
         std::fs::remove_file(&path).ok();
@@ -4742,6 +4827,7 @@ macOS will unmount the disk.",
                     format: "",
                     system: None,
                     encryption: None,
+                    set: None,
                 },
                 container,
             };

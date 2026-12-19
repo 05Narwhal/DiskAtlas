@@ -16,7 +16,11 @@
 //! Multi-device sets (Y5 V1): the members found on the listed disks and images, put together into
 //! one disk per set. A set is listed like any disk, under a made-up path (`layer://md/<id>`) that
 //! is never opened; its volumes mount on the assembled bytes. Members are never mounted on their
-//! own and nothing on a set is offered writing.
+//! own.
+//!
+//! Writing: a linear or striped volume of an LVM group whose members are disk images is written
+//! through (Y5 V2). [`write_in`] says which rows may be, and [`SetTarget`] opens their bytes again
+//! from the images.
 //!
 //! [`Sources::reassemble`] runs after every change of the disk list. Grouping is pure and runs on
 //! the UI thread; assembling and mounting run on the background executor, and a result for a set
@@ -24,6 +28,9 @@
 
 use std::collections::HashMap;
 
+use disk_atlas_lib::fs::rebuild::RebuildFormat;
+use disk_atlas_lib::fs::writable::{image_write_check, image_write_note, open_image_writable};
+use disk_atlas_lib::io::block::{BlockTarget, WritableSlice};
 use disk_atlas_lib::layer::{self, LayerKind, Member, SetKey, SetState, SetVolume};
 
 use super::*;
@@ -32,8 +39,210 @@ use super::*;
 /// together; a stack deeper than that is either a loop or a mistake.
 const MAX_DEPTH: u8 = 3;
 
-/// A member and the bytes it lies on.
-pub(super) type MemberAt = (Member, Arc<dyn BlockSource>);
+/// A member, the bytes it lies on and where those start on its disk.
+pub(super) type MemberAt = (Member, Arc<dyn BlockSource>, u64);
+
+/// Where one member of a set lies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SetPart {
+    pub(super) path: PathBuf,
+    pub(super) group: SourceGroup,
+    pub(super) start: u64,
+    pub(super) len: u64,
+}
+
+/// One volume of a set that holds several: where its rows lie among the set disk's, and why it
+/// may not be written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SetSpan {
+    pub(super) base: u64,
+    pub(super) len: u64,
+    pub(super) name: String,
+    pub(super) read_only: Option<String>,
+}
+
+/// What opening a volume of a set again needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SetTarget {
+    pub(super) key: SetKey,
+    /// The volume's name in the set.
+    pub(super) volume: String,
+    pub(super) parts: Vec<SetPart>,
+}
+
+/// The volume the row starting at `start` of the set lies in, and where in it the row starts.
+pub(super) fn target_in(set: &DiskSet, start: u64) -> Option<(SetTarget, u64)> {
+    let span = set
+        .spans
+        .iter()
+        .find(|span| start >= span.base && start.saturating_sub(span.base) < span.len)?;
+    Some((
+        SetTarget {
+            key: set.key.clone(),
+            volume: span.name.clone(),
+            parts: set.parts.clone(),
+        },
+        start.saturating_sub(span.base),
+    ))
+}
+
+/// [`target_in`] for writing: why the row may not be written, or where to write it.
+pub(super) fn write_in(
+    set: &DiskSet,
+    start: u64,
+    format: Option<&str>,
+    encrypted: bool,
+) -> Result<(SetTarget, u64), String> {
+    if set.key.kind != LayerKind::Lvm {
+        return Err("Disk Atlas cannot write to a RAID set yet".into());
+    }
+    if set.depth > 1 {
+        return Err(
+            "Disk Atlas cannot write to a volume group that lies on another set yet".into(),
+        );
+    }
+    if set
+        .parts
+        .iter()
+        .any(|part| part.group != SourceGroup::DiskImages)
+    {
+        return Err(
+            "Writing to a volume group on a physical disk is not supported yet: disk images only"
+                .into(),
+        );
+    }
+    if encrypted {
+        return Err(
+            "Disk Atlas cannot write to an encrypted volume inside a volume group yet".into(),
+        );
+    }
+    if let Some(format) = format
+        && (format == "APFS" || RebuildFormat::from_name(format).is_some())
+    {
+        return Err(format!(
+            "Disk Atlas cannot write {format} inside a volume group"
+        ));
+    }
+    let (target, offset) =
+        target_in(set, start).ok_or("This volume is not part of the volume group")?;
+    let refusal = set
+        .spans
+        .iter()
+        .find(|span| span.name == target.volume)
+        .and_then(|span| span.read_only.as_deref());
+    match refusal {
+        Some(why) => Err(format!("This volume cannot be written: {why}")),
+        None => Ok((target, offset)),
+    }
+}
+
+/// Each image of `parts` opened once by `open`, and the member of the set `key` on each part.
+fn members_again<S: ?Sized + BlockSource>(
+    target: &SetTarget,
+    open: impl Fn(&Path) -> EngineResult<Arc<S>>,
+    slice: impl Fn(Arc<S>, u64, u64) -> EngineResult<Arc<S>>,
+) -> EngineResult<Vec<(Member, Arc<S>)>> {
+    let mut images: HashMap<&Path, Arc<S>> = HashMap::new();
+    let mut members = Vec::new();
+    for part in &target.parts {
+        if part.group != SourceGroup::DiskImages {
+            return Err(Error::unsupported("a volume group on a physical disk"));
+        }
+        let whole = match images.get(part.path.as_path()) {
+            Some(whole) => Arc::clone(whole),
+            None => {
+                let whole = open(&part.path)?;
+                images.insert(&part.path, Arc::clone(&whole));
+                whole
+            }
+        };
+        let bytes = slice(whole, part.start, part.len)?;
+        let member = member_on(&bytes)?
+            .filter(|member| member.key().as_ref() == Some(&target.key))
+            .ok_or_else(|| {
+                Error::unsupported("the disks of the volume group changed since it was listed")
+            })?;
+        members.push((member, bytes));
+    }
+    Ok(members)
+}
+
+fn member_on<S: ?Sized + BlockSource>(bytes: &Arc<S>) -> EngineResult<Option<Member>> {
+    layer::probe(&AsSource(Arc::clone(bytes)))
+}
+
+/// A source or a target seen as a source.
+struct AsSource<S: ?Sized>(Arc<S>);
+
+impl<S: ?Sized + BlockSource> BlockSource for AsSource<S> {
+    fn len(&self) -> u64 {
+        self.0.len()
+    }
+
+    fn sector_size(&self) -> u32 {
+        self.0.sector_size()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> EngineResult<()> {
+        self.0.read_at(offset, buf)
+    }
+}
+
+impl SetTarget {
+    /// The volume of `set` this names.
+    fn pick(&self, set: layer::Set) -> EngineResult<SetVolume> {
+        set.volumes
+            .into_iter()
+            .find(|volume| volume.name == self.volume)
+            .ok_or_else(|| Error::unsupported("the volume is no longer in the volume group"))
+    }
+
+    /// The volume's bytes, read from the images as they are now. Blocking.
+    pub(super) fn open_read(&self) -> EngineResult<Arc<dyn BlockSource>> {
+        let members = members_again::<dyn BlockSource>(
+            self,
+            |path| Ok(image::open(path)?.source),
+            |whole, start, len| Ok(Arc::new(Slice::new(whole, start, len)?)),
+        )?;
+        self.pick(layer::assemble(&members)?)?
+            .source
+            .ok_or_else(|| Error::unsupported("the volume can no longer be read"))
+    }
+
+    /// The volume's bytes for writing. The group is put together again from what the images hold
+    /// now, and refused as a whole if it is no longer complete and current. Writes nothing.
+    /// Blocking.
+    pub(super) fn open_writable(&self) -> EngineResult<Arc<dyn BlockTarget>> {
+        let members = members_again::<dyn BlockTarget>(
+            self,
+            |path| {
+                let len = image::open(path)?.source.len();
+                open_image_writable(path, 0, len)
+            },
+            |whole, start, len| Ok(Arc::new(WritableSlice::new(whole, start, len)?)),
+        )?;
+        let volume = self.pick(layer::assemble_writable(&members)?)?;
+        match (volume.target, volume.read_only) {
+            (Some(target), _) => Ok(target),
+            (None, why) => Err(Error::ReadOnly {
+                reason: why
+                    .unwrap_or_else(|| "the volume can no longer be written".into())
+                    .into(),
+            }),
+        }
+    }
+
+    /// Why an image of the group cannot be written, or what the question adds about them. Opens
+    /// for reading only. Blocking.
+    pub(super) fn check_images(&self) -> Result<Option<String>, Error> {
+        let mut note = None;
+        for part in &self.parts {
+            image_write_check(&part.path)?;
+            note = note.or_else(|| image_write_note(&part.path));
+        }
+        Ok(note)
+    }
+}
 
 /// What a listed set disk was built from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +261,10 @@ pub struct DiskSet {
     pub(super) origins: Vec<DiskId>,
     /// How many layers of sets lie under it, counting itself.
     pub(super) depth: u8,
+    /// Where its members lie.
+    pub(super) parts: Vec<SetPart>,
+    /// Its volumes, when it holds several.
+    pub(super) spans: Vec<SetSpan>,
 }
 
 /// One set the listed members ask for.
@@ -61,7 +274,8 @@ pub(super) struct Wanted {
     pub(super) signature: String,
     pub(super) origins: Vec<DiskId>,
     pub(super) depth: u8,
-    pub(super) members: Vec<MemberAt>,
+    pub(super) members: Vec<(Member, Arc<dyn BlockSource>)>,
+    pub(super) parts: Vec<SetPart>,
 }
 
 /// The sets the members on `disks` ask for, in the order their first member is listed.
@@ -73,7 +287,7 @@ pub(super) fn wanted_sets(members: &HashMap<DiskId, Vec<MemberAt>>, disks: &[Dis
         if depth >= MAX_DEPTH {
             continue;
         }
-        for (member, source) in members.get(&disk.id).into_iter().flatten() {
+        for (member, source, start) in members.get(&disk.id).into_iter().flatten() {
             // A physical volume that names no group makes no set.
             let Some(key) = member.key() else { continue };
             let print = format!("{}|{}", disk.path.display(), member.fingerprint());
@@ -88,6 +302,7 @@ pub(super) fn wanted_sets(members: &HashMap<DiskId, Vec<MemberAt>>, disks: &[Dis
                         origins: Vec::new(),
                         depth: 0,
                         members: Vec::new(),
+                        parts: Vec::new(),
                     });
                     prints.push(Vec::new());
                     wanted.len().saturating_sub(1)
@@ -104,6 +319,12 @@ pub(super) fn wanted_sets(members: &HashMap<DiskId, Vec<MemberAt>>, disks: &[Dis
             }
             set.depth = set.depth.max(depth.saturating_add(1));
             set.members.push((member.clone(), Arc::clone(source)));
+            set.parts.push(SetPart {
+                path: disk.path.clone(),
+                group: disk.group,
+                start: *start,
+                len: source.len(),
+            });
             print_list.push(print);
         }
     }
@@ -161,15 +382,41 @@ pub(super) fn missing_text(set: &DiskSet) -> Option<String> {
     })
 }
 
+/// The members of a set on disk images, opened again: what was read when they were listed may
+/// have been written since. `None` when that is not possible; the listed bytes are then used.
+fn fresh_members(
+    wanted: &Wanted,
+    cache: &Arc<ChunkCache>,
+) -> Option<Vec<(Member, Arc<dyn BlockSource>)>> {
+    if wanted.key.kind != LayerKind::Lvm || wanted.depth > 1 {
+        return None;
+    }
+    let target = SetTarget {
+        key: wanted.key.clone(),
+        volume: String::new(),
+        parts: wanted.parts.clone(),
+    };
+    members_again::<dyn BlockSource>(
+        &target,
+        |path| {
+            cached(image::open(path)?.source, cache, "image")
+                .map_err(|_| Error::unsupported("an image that cannot be read"))
+        },
+        |whole, start, len| Ok(Arc::new(Slice::new(whole, start, len)?)),
+    )
+    .ok()
+}
+
 /// Puts a set together and works out what it holds. Blocking.
-pub(super) fn scan_set(wanted: &Wanted) -> (PreparedDisk, DiskSet) {
+pub(super) fn scan_set(wanted: &Wanted, cache: &Arc<ChunkCache>) -> (PreparedDisk, DiskSet) {
     let path = PathBuf::from(format!(
         "layer://{}/{}",
         wanted.key.kind.slug(),
         wanted.key.id
     ));
+    let fresh = fresh_members(wanted, cache);
     let (name, level, state, present, slots, source, volumes) =
-        match layer::assemble(&wanted.members) {
+        match layer::assemble(fresh.as_deref().unwrap_or(&wanted.members)) {
             Ok(set) => (
                 set.name,
                 set.level,
@@ -195,6 +442,7 @@ pub(super) fn scan_set(wanted: &Wanted) -> (PreparedDisk, DiskSet) {
     let label = set_label(&name, level, &state);
     let size = source.as_ref().map_or(0, |source| source.len());
     let found = Found::plain(wanted.group, label, path, size);
+    let mut spans = Vec::new();
     let prepared = match (source, &state) {
         (Some(source), _) => prepare(found, Ok(source)),
         (None, SetState::Unreadable(why)) => prepare(
@@ -203,7 +451,9 @@ pub(super) fn scan_set(wanted: &Wanted) -> (PreparedDisk, DiskSet) {
                 format!("This set cannot be read: {why}.").into(),
             )),
         ),
-        (None, _) if wanted.key.kind == LayerKind::Lvm => prepare_volumes(found, volumes),
+        (None, _) if wanted.key.kind == LayerKind::Lvm => {
+            prepare_volumes(found, volumes, &mut spans)
+        }
         (None, _) => prepare(
             found,
             Err(Availability::Failed("This set cannot be read.".into())),
@@ -217,6 +467,8 @@ pub(super) fn scan_set(wanted: &Wanted) -> (PreparedDisk, DiskSet) {
         signature: wanted.signature.clone(),
         origins: wanted.origins.clone(),
         depth: wanted.depth,
+        parts: wanted.parts.clone(),
+        spans,
     };
     (prepared, set)
 }
@@ -224,7 +476,11 @@ pub(super) fn scan_set(wanted: &Wanted) -> (PreparedDisk, DiskSet) {
 /// Lists the named volumes of a set (LVM) as the volumes of its disk. Each is laid out and
 /// mounted on its own bytes, then placed after the one before it: two volumes of a disk must not
 /// share a place, or they would be taken for one partition. Blocking.
-fn prepare_volumes(mut found: Found, volumes: Vec<SetVolume>) -> PreparedDisk {
+fn prepare_volumes(
+    mut found: Found,
+    volumes: Vec<SetVolume>,
+    spans: &mut Vec<SetSpan>,
+) -> PreparedDisk {
     let mut rows = Vec::new();
     let mut members = Vec::new();
     let mut base = 0u64;
@@ -272,6 +528,12 @@ fn prepare_volumes(mut found: Found, volumes: Vec<SetVolume>) -> PreparedDisk {
         for row in &mut own {
             row.plan.start = row.plan.start.saturating_add(base);
         }
+        spans.push(SetSpan {
+            base,
+            len: volume.len,
+            name: volume.name.clone(),
+            read_only: volume.read_only.clone(),
+        });
         rows.append(&mut own);
         base = base.saturating_add(volume.len);
     }
@@ -337,6 +599,7 @@ impl Sources {
             if let Some(set) = self.disks.get(at).and_then(|disk| disk.set.as_ref()) {
                 self.set_requests.remove(&set.key);
             }
+            self.close_writers_at(at, cx);
             removed.extend(self.remove_disk_at(at));
         };
         self.set_requests
@@ -364,12 +627,13 @@ impl Sources {
             }
             self.set_requests
                 .insert(wanted.key.clone(), wanted.signature.clone());
+            let cache = Arc::clone(&self.cache);
             cx.spawn(async move |this, cx| {
                 let key = wanted.key.clone();
                 let signature = wanted.signature.clone();
                 let Some(prepared) = cx
                     .background_executor()
-                    .spawn_caught("set assembly", async move { scan_set(&wanted) })
+                    .spawn_caught("set assembly", async move { scan_set(&wanted, &cache) })
                     .await
                 else {
                     return;
@@ -385,13 +649,38 @@ impl Sources {
         }
     }
 
+    /// Closes what is being written on the disk at `at` before that disk goes: a set that is put
+    /// together again must not go on being written through the old one.
+    fn close_writers_at(&mut self, at: usize, cx: &mut Context<Self>) {
+        let Some(volumes) = self.disks.get(at).map(|disk| disk.volumes.clone()) else {
+            return;
+        };
+        let writers = self.take_writers_of(&volumes);
+        if writers.is_empty() {
+            return;
+        }
+        cx.background_executor()
+            .spawn(async move {
+                for writer in writers {
+                    if let Err(error) = writer.close() {
+                        tracing::warn!(%error, "closing a volume of a set that changed failed");
+                    }
+                }
+            })
+            .detach();
+        cx.emit(SourcesEvent::WritingChanged);
+    }
+
     /// Lists a newly built set, in place of the one it replaces.
     fn show_set(&mut self, (prepared, set): (PreparedDisk, DiskSet), cx: &mut Context<Self>) {
         let at = self
             .disks
             .iter()
             .position(|disk| disk.set.as_ref().is_some_and(|have| have.key == set.key));
-        let old = at.map(|at| self.remove_disk_at(at));
+        let old = at.map(|at| {
+            self.close_writers_at(at, cx);
+            self.remove_disk_at(at)
+        });
         let new = self.add_disk_as(prepared, Some(set), cx);
         if let Some(old) = old {
             cx.emit(SourcesEvent::Replaced { old, new });

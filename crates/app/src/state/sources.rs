@@ -1519,7 +1519,7 @@ fn members_of(source: &Arc<dyn BlockSource>, plans: &[VolumePlan]) -> Vec<sets::
             } else {
                 Arc::new(Slice::new(Arc::clone(source), plan.start, plan.len).ok()?)
             };
-            Some((member, bytes))
+            Some((member, bytes, plan.start))
         })
         .collect()
 }

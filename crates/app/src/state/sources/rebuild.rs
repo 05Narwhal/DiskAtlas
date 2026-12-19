@@ -697,6 +697,7 @@ mod tests {
             format: "SquashFS",
             system: None,
             encryption: None,
+            set: None,
         };
         assert_eq!(refusal(&target), None);
         let (_, rebuilt) = drive(&image, RebuildFormat::Squashfs, &host);

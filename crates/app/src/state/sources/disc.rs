@@ -223,6 +223,7 @@ fn target_of(sources: &Sources, id: SourceId) -> Option<WriteTarget> {
         format: "UDF",
         system: None,
         encryption: None,
+        set: None,
     })
 }
 

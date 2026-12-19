@@ -13,17 +13,23 @@
 //
 // See the LICENSE file for the full license text.
 
+use std::path::Path;
+
 use atlas_raid::Version;
 use atlas_raid::testing::Sb;
 use disk_atlas_lib::io::block::MemSource;
 
 use super::*;
 
+fn no_cache() -> Arc<ChunkCache> {
+    Arc::new(ChunkCache::new(1 << 20))
+}
+
 fn member(change: impl FnOnce(&mut Sb)) -> MemberAt {
     let mut sb = Sb::new(Version::V12);
     change(&mut sb);
     let source: Arc<dyn BlockSource> = Arc::new(MemSource::new(sb.image()));
-    (layer::probe(&*source).unwrap().unwrap(), source)
+    (layer::probe(&*source).unwrap().unwrap(), source, 0)
 }
 
 fn leg(number: u32) -> MemberAt {
@@ -88,6 +94,8 @@ fn a_set_nested_too_deep_is_not_put_together() {
         signature: String::new(),
         origins: Vec::new(),
         depth,
+        parts: Vec::new(),
+        spans: Vec::new(),
     };
     let mut members = HashMap::new();
     members.insert(DiskId(1), vec![leg(0)]);
@@ -111,7 +119,7 @@ fn sets_and_members_are_described_in_words() {
         set_label("", "RAID 1", &SetState::Degraded),
         "RAID 1 (degraded)"
     );
-    let (one, _) = leg(0);
+    let (one, _, _) = leg(0);
     assert!(member_text(&one).contains("\u{201c}data\u{201d}"));
     let set = |present| DiskSet {
         key: one.key().unwrap(),
@@ -121,6 +129,8 @@ fn sets_and_members_are_described_in_words() {
         signature: String::new(),
         origins: Vec::new(),
         depth: 1,
+        parts: Vec::new(),
+        spans: Vec::new(),
     };
     assert_eq!(
         missing_text(&set(1)).as_deref(),
@@ -158,7 +168,7 @@ fn pv(id: &str, fill: u8) -> MemberAt {
     let text = atlas_lvm::testing::text(1, [PV0, PV1], 2, 1);
     let image = atlas_lvm::testing::pv(id, &text, 4 << 20, fill);
     let source: Arc<dyn BlockSource> = Arc::new(MemSource::new(image));
-    (layer::probe(&*source).unwrap().unwrap(), source)
+    (layer::probe(&*source).unwrap().unwrap(), source, 0)
 }
 
 #[test]
@@ -172,7 +182,7 @@ fn a_volume_group_lists_its_volumes_and_says_when_a_disk_is_missing() {
     members.insert(DiskId(2), vec![pv(PV1, 0xB2)]);
     let wanted = wanted_sets(&members, &disks);
     assert_eq!(wanted.len(), 1);
-    let (prepared, set) = scan_set(&wanted[0]);
+    let (prepared, set) = scan_set(&wanted[0], &no_cache());
     assert_eq!(prepared.found.label, "vg (LVM)");
     assert_eq!(prepared.found.size, 3 << 20);
     assert_eq!((set.present, set.slots), (2, 2));
@@ -184,7 +194,7 @@ fn a_volume_group_lists_its_volumes_and_says_when_a_disk_is_missing() {
 
     members.remove(&DiskId(2));
     let wanted = wanted_sets(&members, &disks);
-    let (prepared, set) = scan_set(&wanted[0]);
+    let (prepared, set) = scan_set(&wanted[0], &no_cache());
     assert_eq!(set.state, SetState::Degraded);
     assert_eq!(
         missing_text(&set).as_deref(),
@@ -211,6 +221,115 @@ fn a_physical_volume_in_no_group_makes_no_set() {
     assert!(member.key().is_none());
     assert!(member_text(&member).starts_with("An LVM physical volume"));
     let mut members = HashMap::new();
-    members.insert(DiskId(1), vec![(member, source)]);
+    members.insert(DiskId(1), vec![(member, source, 0)]);
     assert!(wanted_sets(&members, &[disk(1, SourceGroup::DiskImages, None)]).is_empty());
+}
+
+/// An empty folder of this test's own.
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("atlas-app-sets-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The built group on two image files, the metadata saying it may be written.
+fn image_group(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let text = atlas_lvm::testing::text(1, [PV0, PV1], 2, 1)
+        .replace("seqno = 1", "seqno = 1\nstatus = [\"READ\", \"WRITE\"]");
+    [(PV0, 0xA1u8), (PV1, 0xB2)]
+        .into_iter()
+        .enumerate()
+        .map(|(n, (id, fill))| {
+            let path = dir.join(format!("pv{n}.img"));
+            let image = atlas_lvm::testing::pv(id, &text, 4 << 20, fill);
+            std::fs::write(&path, &image).unwrap();
+            (path, image)
+        })
+        .collect()
+}
+
+/// The set the app makes of `images`, scanned the way an opened image is.
+fn scanned(images: &[(PathBuf, Vec<u8>)]) -> (PreparedDisk, DiskSet) {
+    let mut members = HashMap::new();
+    let mut disks = Vec::new();
+    for (n, (path, _)) in images.iter().enumerate() {
+        let id = u32::try_from(n).unwrap() + 1;
+        let mut listed = disk(id, SourceGroup::DiskImages, None);
+        listed.path = path.clone();
+        members.insert(DiskId(id), scan_image(path.clone(), &no_cache()).members);
+        disks.push(listed);
+    }
+    let wanted = wanted_sets(&members, &disks);
+    scan_set(&wanted[0], &no_cache())
+}
+
+#[test]
+fn a_linear_volume_on_images_is_written_into_the_images_and_nowhere_else() {
+    let dir = scratch("linear");
+    let images = image_group(&dir);
+    let (prepared, set) = scanned(&images);
+    assert_eq!(prepared.volumes.len(), 1);
+    let (target, offset) = write_in(&set, 0, Some("ext"), false).unwrap();
+    assert_eq!((target.volume.as_str(), offset), ("data", 0));
+
+    let volume = target.open_writable().unwrap();
+    assert_eq!(volume.len(), 3 << 20);
+    // Across the join: the last 512 bytes of the first disk's part, the first 512 of the second's.
+    let join = 2 << 20;
+    volume.write_at(join - 512, &[0x5A; 1024]).unwrap();
+    volume.flush().unwrap();
+    drop(volume);
+    let mut back = [0u8; 1024];
+    target
+        .open_read()
+        .unwrap()
+        .read_at(join - 512, &mut back)
+        .unwrap();
+    assert_eq!(back, [0x5A; 1024]);
+    // The data starts 1 MiB into each image.
+    for (n, (path, before)) in images.iter().enumerate() {
+        let mut want = before.clone();
+        let at = if n == 0 { (3 << 20) - 512 } else { 1 << 20 };
+        want[at..at + 512].fill(0x5A);
+        assert!(std::fs::read(path).unwrap() == want, "image {n}");
+    }
+
+    // A set put together again shows what was written, not what was read when it was listed.
+    let (again, _) = scanned(&images);
+    assert_eq!(again.volumes.len(), 1);
+}
+
+#[test]
+fn what_may_not_be_written_says_why() {
+    let dir = scratch("refused");
+    let images = image_group(&dir);
+    let (_, set) = scanned(&images);
+    let why = |set: &DiskSet, format, encrypted| write_in(set, 0, format, encrypted).unwrap_err();
+
+    assert!(why(&set, Some("ext"), true).contains("encrypted"));
+    assert!(why(&set, Some("APFS"), false).contains("APFS"));
+    let mut physical = set.clone();
+    physical.parts[1].group = SourceGroup::Disks;
+    assert!(why(&physical, Some("ext"), false).contains("physical disk"));
+    let mut nested = set.clone();
+    nested.depth = 2;
+    assert!(why(&nested, Some("ext"), false).contains("another set"));
+    let mut raid = set.clone();
+    raid.key.kind = LayerKind::MdRaid;
+    assert!(why(&raid, Some("ext"), false).contains("RAID"));
+    let mut refused = set.clone();
+    refused.spans[0].read_only = Some("it holds a snapshot's changes".into());
+    assert!(why(&refused, Some("ext"), false).contains("snapshot"));
+    assert!(
+        write_in(&set, 3 << 20, Some("ext"), false).is_err(),
+        "past the volume"
+    );
+
+    // The images changed since they were listed: nothing is opened for writing.
+    let (target, _) = write_in(&set, 0, Some("ext"), false).unwrap();
+    let other = atlas_lvm::testing::pv(PV1, "", 4 << 20, 0);
+    std::fs::write(&images[1].0, &other).unwrap();
+    assert!(target.open_writable().is_err());
+    assert!(std::fs::read(&images[1].0).unwrap() == other);
 }
