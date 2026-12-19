@@ -209,3 +209,26 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 NEXT: N2d
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## N2d: stopped during the reading (2026-12-19; the account reached its limit, the unit restarts in a fresh session)
+
+**Done.** Reading only. No code changed, no advisor call made yet, status left at `WORKING N2d`.
+
+**Where things are** (to skip the search):
+- The app has no EFS UI. It only sets `decrypt: true` for copy-out (`state/transfers.rs:668`) and leaves EFS files out of a copy between disks (`state/hfs_writer.rs`, `encrypted:` near line 1120). A listing knows them by `EntryFlags::ENCRYPTED`.
+- Keys: `disk_atlas_lib::fs::efs` (public): `keyring()` with `add_pfx(label, bytes, password)` (wrong password is `Error::WrongPassword`), `add_windows_store()`, `remove(id)`, `clear()`, `sources()` (`SourceInfo { id, label, kind, thumbprints }`), and `granted(true, ..)` around an `open` the user asked for. Nothing is persisted.
+- Which certificates a file wants: `Ntfs::efs_info(node)` and `efs_access(node)` in `atlas-ntfs` (`lib.rs:351, 381`), `efs::is_key_error` for "no key". The app holds `dyn FileSystem`, so a Properties line that names the certificate needs a way through `disk-atlas-lib` (not designed yet).
+- Prompt model: `components/archive_password.rs` (`PasswordStrip`, mounted in `statusbar.rs:113`, driven by `Sources::password_ask`, `sources.rs:877, 3526, 3879`). Give the `.pfx` prompt its own state, not the archive queue.
+- Test volume: `X:\disk-atlas-testing\y5-n\efs.vhd` with `efs-a-aes.pfx`, `efs-a-3des.pfx`, `efs-b.pfx`, `efs.password.txt`, `efs.manifest.tsv`.
+
+**Next:** finish reading (the preview and details pane's error states, the Settings window's rows, Properties, `virtual_files.rs`), the advisor's approach moment (N2d is an A unit), then build, then the screenshots (EFS, and paste and drop between volume tabs).
+
+**Open.**
+- missing: the app side of EFS (state, certificate picker, `.pfx` password prompt, Settings and Properties lines, dark and light shots; drag-out, previews and Quick Look still refuse encrypted files) -> N2d
+- unverified: paste and drag and drop between volume tabs in the running app (no screenshot; the copy itself is tested below the window) -> N2d
+- carried unchanged from the N2c block: two keys or a recovery agent (N5); attributes beyond hidden, holes, folder dates and the ungated source in a copy of rows (N5); DESX and 3DES on a real file (N5); version 1.1 log, index entries of a free record, alternate-stream cells, NTFS crash safety and RepairInWrite (N5); `health()` and `log_status()` in the app (N6); the Windows-store provider run and the `icacls` wording (Z)
+
+```
+NEXT: N2d
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
