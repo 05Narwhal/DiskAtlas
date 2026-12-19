@@ -1115,6 +1115,7 @@ impl HfsWriter {
             },
             hidden: md.flags.contains(EntryFlags::HIDDEN),
             link_target: md.link_target,
+            to_folder: md.flags.contains(EntryFlags::LINKS_TO_DIRECTORY),
             owner: md.owner.filter(|_| source.same_format),
             encrypted: md.flags.contains(EntryFlags::ENCRYPTED),
             security: Self::ntfs_security_bytes(source.fs, node),
@@ -1216,13 +1217,13 @@ impl HfsWriter {
                         Err(other) => return Err(other),
                     }
                 };
-                let made = match cloned {
-                    Some(copy) => copy,
+                let (made, len) = match cloned {
+                    Some(copy) => (copy, item.size),
                     None => self.write_through(w, item, parent, parent_security, walk)?,
                 };
                 walk.copies.insert(item.node, made);
                 walk.report.files = walk.report.files.saturating_add(1);
-                walk.report.bytes = walk.report.bytes.saturating_add(item.size);
+                walk.report.bytes = walk.report.bytes.saturating_add(len);
                 Ok(())
             }
             NodeKind::Symlink => {
@@ -1231,7 +1232,9 @@ impl HfsWriter {
                         parent,
                         &item.name,
                         target,
-                        LinkKind::Symlink { directory: false },
+                        LinkKind::Symlink {
+                            directory: item.to_folder,
+                        },
                         &item.times,
                     )
                 });
@@ -1266,11 +1269,13 @@ impl HfsWriter {
         parent: NodeId,
         parent_security: Option<&NtfsDescriptor>,
         walk: &mut Within<'_>,
-    ) -> Result<NodeId> {
+    ) -> Result<(NodeId, u64)> {
         let source = walk
             .source
             .fs
             .open(item.node, disk_atlas_lib::fs::Stream::Data)?;
+        // The stream's own length: a source that reports no size must not make an empty copy.
+        let len = source.len();
         let mut reader = BlockReader { source, pos: 0 };
         let mut prints = Fingerprinter::new();
         let mut tee;
@@ -1299,7 +1304,7 @@ impl HfsWriter {
             }
         };
         let spec = NewFile {
-            len: item.size,
+            len,
             times: item.times,
             unix: item.owner.map(UnixMeta::from),
             ..NewFile::default()
@@ -1333,7 +1338,7 @@ impl HfsWriter {
                 ..SetTimes::default()
             },
         )?;
-        Ok(made)
+        Ok((made, len))
     }
 
     /// The resource fork of the planned file onto its copy `made`: APFS keeps it as the fork,
@@ -1704,6 +1709,8 @@ struct WithinPlan {
     times: NewTimes,
     hidden: bool,
     link_target: Option<String>,
+    /// A symbolic link to a folder, which NTFS records on the link.
+    to_folder: bool,
     /// Mode and owner as the volume records them (ext, HFS+, APFS), kept by a copy that reads
     /// and writes the bytes.
     owner: Option<Owner>,

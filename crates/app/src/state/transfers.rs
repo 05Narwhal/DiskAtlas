@@ -2830,6 +2830,41 @@ mod tests {
         transfers.drain_messages()
     }
 
+    /// A copy from one disk to another holds both: the one read waits its turn like the one
+    /// written.
+    #[test]
+    fn a_copy_between_volumes_holds_both_devices() {
+        let place = |device: &str| Place {
+            device: device.to_owned(),
+            label: device.to_owned(),
+        };
+        let (_dir, selection) = source("between");
+        let writer =
+            PortableWriter::hfs(
+                disk_atlas_lib::fs::writable::mount_apfs_writable(
+                    atlas_apfs::testing::fixture_target(),
+                )
+                .unwrap()
+                .volume(0)
+                .unwrap(),
+            )
+            .unwrap();
+        let work = Work::CopyIn {
+            writer,
+            source: selection.source,
+            dir: selection.fs.root(),
+            sources: Vec::new(),
+            renames: Vec::new(),
+            within: Vec::new(),
+            from: Some(FromVolume {
+                fs: Arc::clone(&selection.fs),
+                place: place("disk-read"),
+            }),
+        };
+        let devices = devices_of(&work, Path::new("Target"), Some(&place("disk-written")));
+        assert_eq!(devices, ["disk-written", "disk-read"]);
+    }
+
     #[test]
     fn jobs_run_one_at_a_time_in_the_order_they_were_queued() {
         let (_source, selection) = source("order");
