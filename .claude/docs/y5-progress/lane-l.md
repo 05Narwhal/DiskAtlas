@@ -212,3 +212,26 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
 NEXT: L2
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+## L2 (2026-12-19, session 5): checksums and snapshot reading merged; matrix regenerated
+
+**Done**
+- Second fuzz run on `776223c` read: `btrfs_mount` 398 763 runs and `btrfs_write` 22 123 runs in 601 s each at `lim: 1048576`, no crash, no `SUMMARY`. (`btrfs_write` is slow per run; the target now runs at full length.)
+- `atlas-btrfs` `y5-l` (`776223c`) and `atlas-ext` `y5-l` (`e3eddbc`, the ext read-cell proofs) are both already in their `main`; nothing uncommitted left in `atlas-btrfs-y5l`, `atlas-ext-y5l`, `atlas-fs-core-y5l` (an untracked `fuzz/Cargo.lock` only).
+- App: `docs/capabilities.md` regenerated (Btrfs Read data / Snapshots, ext read cells; it also picked up UDF rows of another lane's crate, as lane R noted); 7 capability tests, 6 btrfs lib tests and clippy `-D warnings` pass. Branch `y5-l-linux` rebased onto `dev` and fast-forwarded into it.
+- Checked present: the unreplayed-log-root refusal test (`a_volume_with_an_unreplayed_log_is_refused_for_writing_and_left_untouched`), the Btrfs `Acls` read cell (GeneratedImages, kernel `setfacl`), multi-device read tests (`every_profile_reads_with_all_its_devices`).
+- Snapshot create, delete and rollback: **not built** (no fs-core trait method, no app UI, and delete needs a whole-tree reference walk, so it is not safe to do inline). Capability row says so ("Btrfs write Snapshots: not supported").
+
+**Open.**
+
+- missing: Btrfs snapshot create, delete and rollback (needs an fs-core method, a reference walk for delete, app UI) -> L5
+- unverified: a stale device holding an older valid block with no checksum is read without a warning; tree blocks are not checked against the parent pointer's generation -> L5
+- missing: Btrfs multi-device writing (refused on any volume of more than one device) -> L5
+- missing: RAID6 rebuild with two devices missing (Q parity, GF(2^8)) -> L5
+- missing: app wiring of multi-device Btrfs: group members by `probe_member().fsid`, open with `mount_devices`, show `devices().missing` and `stale` as degraded -> V1
+- missing: Btrfs log tree replay (writing is refused, tested) -> L5
+- unverified: Btrfs snapshots listed in the app window not seen (the app already lists snapshots through `sources.rs` `list_snapshots`) -> V1
+- unverified: `docs/capabilities.md` may lag other lanes' crate rows after their merges -> Z
+
+NEXT: L3
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
