@@ -124,7 +124,7 @@ pub const WRITERS: &[WriterRow] = &[
         content: Content::Udf,
         open_writable: open_udf,
         experimental_note: Some(
-            "A power cut while a file is being renamed or moved can leave it under both names; delete the one you do not want",
+            "A power cut while a file is being renamed or moved can leave it under both names. The next change to the volume keeps one of them; to choose, delete the other name first",
         ),
     },
     // Y4 F2: fsck.fat and Windows' chkdsk accept what the writer leaves on mkfs.fat images and on
