@@ -165,3 +165,21 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
 NEXT: M4b
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+## M4: closed (2026-12-19, session 2 of M4)
+
+**Done:** the 600 s fuzz that the entry above lists as not run did run (WSL kali-linux, `~/m4-fuzz/summary.txt`, on crates `atlas-fat` fda7eeb, `atlas-exfat` 2562545, `atlas-udf` d2baf49): `fat_mount` 112,395 runs, `exfat_mount` 734,618, `udf_mount` 428,836, `fat_write` 49,155, `exfat_write` 152,297, `udf_write` 28,667, `udf_append` 121,084; 601 s each, `lim: 1048576`, no crash in any log. `PendingFs` and `SidecarFs` forward `link_count` (c8c3a985). Gates on it: `cargo fmt --all --check`, clippy `-D warnings` `disk-atlas-lib --all-targets --all-features`, 28 focused tests (`pending`, `sidecar`, `link_count`, `capabilit`). `dev` fast-forwarded to c8c3a985; the four crates' `main` already held the M4 commits.
+
+**Open.**
+
+- missing: UDF replay could drop the second name a cut file rename leaves (carried from M3) -> M4b
+- unverified: the sampled branch of the FAT change marker (a FAT over 64 MiB) and a large exFAT bitmap have no test -> Z
+- unverified: `identity` for a UDF volume in the app (saved index round trip); only the crate's tests -> Z
+- unverified: the preflight's cost on a large volume, and that `read_check` runs off the UI thread -> Z
+- unverified: a sparable UDF volume whose packets are not whole sectors of the target is `Allowed` by `health()` and refused `Unsupported` by the mount (the target's sector size is not known to a read mount) -> Z
+- unverified: Windows `chkdsk` on a repaired FAT or exFAT image -> Z
+- unverified: no UDF disc written by macOS or by real Nero or ImgBurn tried (for the no-Mac list) -> Z
+- unverified: UDF `RepairInWrite` stays not supported, whether that is acceptable to Julian -> hand-check
+
+NEXT: M4b
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
