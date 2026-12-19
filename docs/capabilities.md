@@ -39,7 +39,7 @@ Each cell says how it is known, weakest first: **n/a** (the format has no such t
 | Archives (ZIP, TAR, 7z, RAR) | archive | atlas-archive | generated images | partial |
 | GPT, MBR and Apple Partition Map | partition map | atlas-partition | generated images | no writer |
 | Linux MD RAID | layer | atlas-raid | generated images | not supported |
-| LVM2 | layer | atlas-lvm | generated images | not supported |
+| LVM2 | layer | atlas-lvm | generated images | generated images |
 | Optical drives and burning | layer | atlas-optical | implemented | generated images |
 | ZFS | filesystem | none yet | not supported | no writer |
 | Windows Storage Spaces | layer | none yet | not supported | no writer |
@@ -705,10 +705,10 @@ Limits and unsupported features:
 
 | Feature | Read | Write |
 |---|---|---|
-| Read data | generated images (`test:lvm_volumes_match_what_lvm_says`): linear, striped, legacy mirror and raid1 volumes, degraded mirrors too; thin pools and snapshots are listed, not read | - |
+| Read data | generated images (`test:lvm_volumes_match_what_lvm_says`): linear, striped, legacy mirror and raid1 volumes, degraded mirrors too, a raid1 leg still being rebuilt skipped; thin pools and snapshots are listed, not read | - |
 | Multi-device | generated images (`test:lvm_volumes_match_what_lvm_says`): groups across several physical volumes; a missing one is named | - |
 | Check | generated images (`test:a_damaged_metadata_copy_gives_way_to_the_other`): label, area header and text checksums; the newest valid copy; extents checked against the disk | - |
-| Overwrite | - | not supported |
+| Overwrite | - | generated images (`test:random_writes_land_where_the_model_says_and_nowhere_else`): linear and striped volumes of a complete, current group, into the volume's own extents; mirrors, snapshots and their origins stay read only, as does a group whose metadata names a disk or volume twice; LVM's metadata is never changed |
 
 ### Optical drives and burning
 
@@ -899,5 +899,4 @@ Cells where the format has the feature and the crate lacks it or does it in part
 - Linux MD RAID read Read data: partial (`test:mdadm_arrays_match_what_mdadm_says`): RAID 1 only; other levels are recognised and reported, not read
 - Linux MD RAID read Multi-device: partial (`test:mdadm_arrays_match_what_mdadm_says`): superblocks 0.90, 1.0, 1.1 and 1.2; RAID 1 assembly, degraded too
 - Linux MD RAID write Overwrite: not supported
-- LVM2 write Overwrite: not supported
 - Optical drives and burning write Burn on a real drive: not supported: a real burner is a hand-check (no burner to test on)
