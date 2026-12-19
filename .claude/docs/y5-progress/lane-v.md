@@ -64,10 +64,15 @@ Left on purpose (recorded, safe by refusal):
 - Thin pools, thin volumes and copy-on-write snapshots are deferred (Julian).
 - TearSector crash cut on the striped volume was not run.
 
+**Advisor commit-time review (made; outcome).** Two blocking points, both settled:
+- A PV inside a GPT partition (`gptpv`): new test `layer::write_tests::a_volume_on_a_partition_writes_inside_the_partition_and_nowhere_else` (ext4 written through the volume; every byte before and after the volume's extents, both GPT copies included, unchanged; putting the volume's own bytes back restores the disk exactly) passed with the fixtures; the written image passed `tools\check-gptpv.sh` (`sgdisk -v` no problems, `vgck`, `e2fsck -fn`, file hashes; `check-gptpv.log`).
+- Two writers on one image: each writer opens the group's images itself and a qcow2 or sparse member has its own tables, so `Sources::write_offer` now blocks a second volume of the same group while one has writing on ("Writing is on for X of this volume group: turn it off first"). Seen in the window (`shots\lvm-write-blocked-dark.png`: `second` greyed with `data` on). No unit test (it needs the GPUI context).
+- Fuzz recency: the write target's 601 s run (`fuzz-lvm-write2.log`, 40562 runs) started after the last source change; the read target was re-run after the raid1 and group changes: 601 s, 1472411 runs, clean (`fuzz-lvm2.log`). Clippy `-D warnings`: atlas-lvm `--lib`, atlas-lvm all targets and features, `disk-atlas-lib` and `disk-atlas` all targets and features: clean. fmt clean. Commit `df2fa72d`.
+- Not done: the hover tooltip with the reason (needs the real mouse; the greyed item is visible without it), the light MD-set screenshot.
+
 **Open (current, 2026-12-19).**
-- missing: the commit-time advisor call for the writer change (made after this entry, see the next line) -> V2
-- unverified: a physical disk, a real device and a `gptpv` write have not been tried -> hand-check
-- later (not blocking): PV with no metadata copy; blocked tooltip screenshot; light MD set screenshot
+- unverified: a physical disk or real device is never written (decision); a VHDX/qcow2 member write through a group has not been tried (the one-volume-at-a-time rule is why that is safe, but no such image was written) -> hand-check
+- later (not blocking): PV with no metadata copy (`--pvmetadatacopies 0`), TearSector crash cut on the striped volume, blocked-item tooltip screenshot, light MD set screenshot
 
 NEXT: V3
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
