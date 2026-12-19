@@ -165,3 +165,26 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: medium
 - unverified: only pool version 29 made by Windows 11 26300 on virtual disks with 10 GB members; the data area offset (partition length minus the disk record's capacity) was seen at one disk size -> hand-check
 - unverified: a space with data only in its write-back cache or journal may read stale (every hash here matched Windows' own, but the spaces were filled and flushed, then snapshot); a pool member older than the newest database is treated as absent, tested on built images only -> hand-check
 - unverified: a pool on real (not virtual) disks, a pool with a disk added after spaces were made, and a space that was resized -> hand-check
+
+## W3: `atlas-spaces`, part 3 (2026-12-19, Julian's "fix now" for the refused layouts)
+
+**Done.**
+- Measured on Windows 11 26300 with `make-spaces2.ps1` (admin jobs `run2-a`..`run2-d`, only VHDs under `X:\disk-atlas-testing\y5-w\spaces`, `Assert-TestDisk` on every member): `mirror3` (6 disks: 1 and 2 columns x 3 copies), `parity-wide` (5 disks: 4, 5 and 3 columns), `parity-dual` (7 disks, redundancy 2), `thin3` (a fixed, a thin simple and a thin mirror space) and `tier4` (SSD and HDD media types set on the VHDs, a simple and a mirror tiered space). Windows made all of them; images, `set.json` (Windows' SHA-256 of each space) and reports are in `spaces\<set>\`.
+- **Now read, hash equal to Windows' own, whole and with every single disk away:** three-way mirror (also with every *pair* away), single parity with 4 and 5 columns (and 3 columns on 5 disks), dual parity with 7 columns (whole and with each single disk away; two disks away is refused as *Unavailable*, never misread), and tiered spaces (simple, mirror). `every_windows_made_space_reads`: 17 spaces, 363 s.
+- Facts: the parity rotation is general: strip `j` of row `r` (data first, then P, then Q) stands in column `(j - r * parity columns) mod columns`; P is the XOR of the data strips, a lost data strip is the XOR of the rest including P, Q is left out. A tier is a type 6 record (v5) with a name and a parent space id, then a u32 and the byte start and length of the tier inside the space; its extents carry flag 4 and name the tier as their space, and `first` counts slabs of the whole space. A space record's provisioning byte is 2 for fixed and 1 for thin.
+- **Refused with the reason:** a thin space (State::Unavailable "a thin-provisioned space ..."), checked by `thin_spaces_are_refused_not_misread` on the Windows images. Why it is not read: Windows gives a thin space one slab per column and keeps what is written after that in the write-back cache (journal) space of the space, even 150 s after the write (the `thin3` re-run with a settle); the extents alone would read zeros for data that exists. Its index is not measured.
+- The second parity (Q) was probed (`q.py`, `q2.py`): it is not a byte-wise Reed-Solomon sum of the data strips (its first 128 bytes of every strip are one constant word, later words carry shifted data words), so it is not read.
+- Builder, unit tests (8, 3 new: wider layouts incl. every pair of a three-way mirror, dual parity refusing two missing disks, tiered space), fuzz target (three-way mirror and a tiered space added to the seed pool; 7 minutes in WSL, 26,052 runs, no crash, coverage 1349; `X:\disk-atlas-testing\y5-w\fuzz-spaces.sh`), `cargo fmt`, clippy `--all-targets --all-features` and `--lib` (no features) clean, capability cells and README table updated. Commit `cf0c550` on `main` of `Libraries\Rust\atlas-spaces`. Nothing pushed.
+- New unit **W5** (added with `ctl.ps1 -Do add-unit`, row in `y5-lanes.md`) for the thin spaces, the write-back cache and the second parity.
+
+NEXT: W4
+MODEL: sonnet   ADVISOR: opus   EFFORT: medium
+
+**Open.**
+- missing: thin-provisioned spaces are refused (their data after the first slab lives in the write-back cache, whose index is not measured) -> W5
+- missing: the second parity of dual parity is not read, so a dual parity space that lost two disks is unavailable -> W5
+- missing: the app does not open Storage Spaces pools (the open path and the layer probe wait for V1) and `docs/capabilities.md` / `crates/lib/src/fs/capabilities.rs` still show the planned row: add `atlas-spaces` as a dependency of the lib and its `CAPABILITIES` to the registry -> W4
+- unverified: only pool version 29 made by Windows 11 26300 on virtual disks with 10 GB members; the data area offset (partition length minus the disk record's capacity) was seen at one disk size -> hand-check
+- unverified: a space with data only in its write-back cache or journal may read stale (every hash here matched Windows' own, but the spaces were filled and flushed, then snapshot); a pool member older than the newest database is treated as absent, tested on built images only -> hand-check
+- unverified: a pool on real (not virtual) disks, a pool with a disk added after spaces were made, and a space that was resized -> hand-check
+- unverified: other widths than those measured (single parity with 6 or more columns, dual parity with 8 or more, a three-way mirror with 3 or more columns), tiers that differ in columns or copies, and tiers on a pool with SSD tiers of more than one column are refused as "not measured", not tried -> hand-check
