@@ -76,3 +76,24 @@ Left on purpose (recorded, safe by refusal):
 
 NEXT: V3
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+## V2: the leftovers fixed (2026-12-19, session 4, resumed after a system crash)
+
+The manager sent the V2 hand-off back (e12192052080ec: fix the items now, rewrite the Open block). The crashed session had started on them; this one finished them.
+
+- **A PV with no metadata copy** (`--pvmetadatacopies 0`, or areas flagged ignored): `atlas_lvm::adopt_orphans` places it in the group whose newest metadata lists it, so the group reads and is listed complete. A PV two groups list stays out, and a blank area that is not flagged ignored means "in no group". **Such a group is never written.** The commit-time advisor review found the hole in writing it: an old copy of the other PV plus the current bare PV, since moved to another group, reads as whole and current, and nothing on the bare PV can show otherwise. `atlas-lvm` `26c8861`, `ea71be5` (`main`); app and lib in the two V2 commits before this entry.
+- **Image members:** written through fixed VHD (footers unchanged) and sparse qcow2 (read back by our reader; `qemu-img check`, `vgck`, `e2fsck -fn` and file hashes clean). A VHDX member is refused before anything is opened.
+- **TearSector crash cut** on the striped volume: run, no state through the volume that a plain disk does not show. The cuts that fail to mount fail on the plain disk too (ext superblock checksum), the torn-superblock caveat already accepted in the ext rows of `y4-progress/release.md`.
+- **Outside checker** (`tools\check-lvm-write.sh`, `check-lvm-write4.log`): lin2, str2 and the qcow2 pair pass, result 0.
+- **Fuzz** on the final code: writer target 601 s, 49,979 runs (`fuzz-lvm-write4.log`, half of its inputs now adopt a bare PV); read target 601 s, 1,858,180 runs (`fuzz-lvm4.log`); no crash.
+- **Gates:** 12 layer tests, 12 app set tests, the capability tests, clippy `-D warnings` for `disk-atlas-lib` and `disk-atlas`, fmt; atlas-lvm all tests with the `lvm`-made fixtures, clippy all targets and `--lib`.
+- **Screenshots** (`y5-v\shots`): the RAID 1 set light (`sets-light.png`), the bare-PV group light and dark (`lvm-nomda-*.png`), the greyed Enable writing of a snapshot origin dark (`lvm-snapshot-blocked-dark.png`). The tooltip needs the real mouse and the PC was in use, so it was not moved.
+- **Standing decisions, not open work:** a volume group on a physical disk is read only; thin pools, thin volumes and copy-on-write snapshots are deferred.
+
+**Open.**
+- unverified: the reason tooltip on a greyed Enable writing item has not been seen with a real mouse -> hand-check
+- unverified: a volume group on a physical disk or real device has not been tried on real hardware -> hand-check
+- unverified: writing through a group whose members are DMG, sparse image or sparse bundle files has not been run -> hand-check
+
+NEXT: V3
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
