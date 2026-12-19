@@ -210,25 +210,32 @@ NEXT: N2d
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
 
-## N2d: stopped during the reading (2026-12-19; the account reached its limit, the unit restarts in a fresh session)
+## N2d: EFS in the app (2026-12-19)
 
-**Done.** Reading only. No code changed, no advisor call made yet, status left at `WORKING N2d`.
+**Done.** The app side of EFS (commits `e6563c1b` and the fix after it), seen in the running window, dark and light (shots in `X:\disk-atlas-testing\y5-n\shots-n2d\`).
+- **Listing and details:** an encrypted file's subtitle ends ", encrypted"; the details pane and Properties get an **Encrypted** row ("EFS. No loaded certificate opens it: add one in Settings to copy it out" / "A loaded certificate opens it, so a copy out is readable") and a **Certificate** row (owner name and short thumbprint, recovery agents counted). The record is read on the background executor; adding or removing a certificate re-reads the selected file.
+- **Settings > Disks and writing:** an "Encrypted files (EFS)" card: Add certificate file…, Use Windows certificates, one row per source with Remove. A `.pfx` password is typed as dots in a field that takes every key until Enter or Escape, is handed to the importer and cleared; `Import` has no derived `Debug`, a test proves the password is in no debug output. A wrong password says so and keeps the file chosen; a file that is not a certificate says so in words. Nothing is saved: certificates live until the app closes.
+- Refusals in words: Quick Look, previews and a copy's failures show "Encrypted with EFS. Add the owner's certificate in Settings > Disks and writing to read it" instead of the engine's text.
+- **A bug the screenshots found** (and the first session had not seen): `efs_listen` starts by ending every other edit, which also cleared the file just chosen, so "Add certificate file…" did nothing visible. Fixed by listening first (`views/settings/efs.rs`); the shared focus handle of the password field and Add is split.
+- Debug builds only: `DISK_ATLAS_EFS_PFX=<path>` stands in for the system's file prompt (a screenshot run cannot drive it); the password is still typed.
+- **Julian's answer to e12191806137c3** (a sentence on the finished row) was applied in N2c (`3ee6354f`); nothing more to do here.
+- **Paste between volume tabs, seen on screen** (two scratch NTFS images, writing enabled on both through the sidebar menu and its confirmation, `experimental.enabled = true` in the scratch profile): copy `linux` from `a.vhd`'s `to`, paste in `b.vhd`'s root with the toolbar button: "Copied 3 items to recycle-item", the folder is there.
+- Gates: fmt, clippy `-D warnings` (all features, app and lib), 4 EFS tests in the app (password never in Debug, an oversize or junk file is an error in words, the rows say whether a certificate is loaded).
 
-**Where things are** (to skip the search):
-- The app has no EFS UI. It only sets `decrypt: true` for copy-out (`state/transfers.rs:668`) and leaves EFS files out of a copy between disks (`state/hfs_writer.rs`, `encrypted:` near line 1120). A listing knows them by `EntryFlags::ENCRYPTED`.
-- Keys: `disk_atlas_lib::fs::efs` (public): `keyring()` with `add_pfx(label, bytes, password)` (wrong password is `Error::WrongPassword`), `add_windows_store()`, `remove(id)`, `clear()`, `sources()` (`SourceInfo { id, label, kind, thumbprints }`), and `granted(true, ..)` around an `open` the user asked for. Nothing is persisted.
-- Which certificates a file wants: `Ntfs::efs_info(node)` and `efs_access(node)` in `atlas-ntfs` (`lib.rs:351, 381`), `efs::is_key_error` for "no key". The app holds `dyn FileSystem`, so a Properties line that names the certificate needs a way through `disk-atlas-lib` (not designed yet).
-- Prompt model: `components/archive_password.rs` (`PasswordStrip`, mounted in `statusbar.rs:113`, driven by `Sources::password_ask`, `sources.rs:877, 3526, 3879`). Give the `.pfx` prompt its own state, not the archive queue.
-- Test volume: `X:\disk-atlas-testing\y5-n\efs.vhd` with `efs-a-aes.pfx`, `efs-a-3des.pfx`, `efs-b.pfx`, `efs.password.txt`, `efs.manifest.tsv`.
-
-**Next:** finish reading (the preview and details pane's error states, the Settings window's rows, Properties, `virtual_files.rs`), the advisor's approach moment (N2d is an A unit), then build, then the screenshots (EFS, and paste and drop between volume tabs).
+**Found and not fixed.**
+- **Drag and drop to another volume has no drop target in a single window**: the sidebar's volume rows accept drops only for Hop devices, the tab strip has none, and folder rows accept a drop only inside the listing shown. A drag from `b.vhd`'s root onto `a.vhd`'s sidebar row, and onto the other tab's header, copied nothing and said nothing (the tab-header test hit a conflicting name, the sidebar one did not). Between two windows it was not tried.
+- Ctrl+V pressed right after a click in the sidebar did nothing (focus was in the sidebar); the toolbar's Paste worked.
+- A preview or Quick Look of an encrypted file with a certificate loaded still refuses on purpose ("not read without being asked to") and says "add the certificate" even when one is loaded: the engine's refusal does not say whether a key is held.
 
 **Open.**
-- missing: the app side of EFS (state, certificate picker, `.pfx` password prompt, Settings and Properties lines, dark and light shots; drag-out, previews and Quick Look still refuse encrypted files) -> N2d
-- unverified: paste and drag and drop between volume tabs in the running app (no screenshot; the copy itself is tested below the window) -> N2d
-- carried unchanged from the N2c block: two keys or a recovery agent (N5); attributes beyond hidden, holes, folder dates and the ungated source in a copy of rows (N5); DESX and 3DES on a real file (N5); version 1.1 log, index entries of a free record, alternate-stream cells, NTFS crash safety and RepairInWrite (N5); `health()` and `log_status()` in the app (N6); the Windows-store provider run and the `icacls` wording (Z)
+- missing: a drop target for a volume (sidebar volume row, tab header, or spring-loaded tab) so a drag from one volume's listing to another copies (the engine's `Work::CopyIn` exists; the window has no way to aim it) -> manager (U owns the sidebar and tab strip; Q the transfer bar)
+- unverified: the paste in light theme and the Transfers row of a disk-to-disk copy (the copy finished before a shot of the bar was taken; only the dark notice "Copied 3 items" was captured) -> manager
+- unverified: drag and drop between two Disk Atlas windows, one per volume -> manager
+- missing: preview and Quick Look of an EFS file when its certificate is loaded (today refused, wording says "add the certificate" even when loaded); drag-out of an encrypted file -> N5
+- unverified: the Windows-store provider run on this PC and the `icacls` wording -> Z
+- carried unchanged from the N2c block: two keys or a recovery agent (N5); attributes beyond hidden, holes, folder dates and the ungated source in a copy of rows (N5); DESX and 3DES on a real file (N5); version 1.1 log, index entries of a free record, alternate-stream cells, NTFS crash safety and RepairInWrite (N5); `health()` and `log_status()` in the app (N6)
 
 ```
-NEXT: N2d
+NEXT: N3
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
