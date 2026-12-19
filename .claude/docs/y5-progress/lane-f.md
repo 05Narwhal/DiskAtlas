@@ -133,9 +133,35 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: medium
 NEXT: M4
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
-## M4: the P5 additions for FAT, exFAT, UDF (2026-12-19, WIP, session 1 of M4)
+## M4: the P5 additions for FAT, exFAT, UDF (2026-12-19, session 1 of M4, unit finished but for the final fuzz run)
 
-**State at this entry (crates `y5-m` branches, committed, not in `main`; app `writable.rs` edit uncommitted):**
-- `atlas-fat` f2166e6 and later, `atlas-exfat` 8c9d3bc and later, `atlas-udf` 34ab96a: `identity()`, `volume_uuid()`, `health()`, `capabilities()` on read and write mounts, UDF `link_count()`; `write::write_check_with(source, options)` and `write_check` now walk the whole volume as the mount does (the M2/M3 open item); fuzz mount targets read the new calls, write targets call the preflight. Tests: FAT 59, exFAT 76+, UDF 104 passed (fat `health_tests.rs`, exfat `health_tests.rs` + two preflight tests in `repair_tests.rs`, udf `health_tests.rs`).
-- Advisor (opus) at commit time asked for: (1) FAT/exFAT `identity()` must answer from memory: cache on the read mount, `None` on the write mount; (2) UDF `health()` must not say Allowed where the mount refuses `Unsupported` (revision, strategy 4096, PD tables, LVID chain or newer min-write); (3) UDF VAT marker mixes `vat.icb`; (4) landing: crates into `main` first, then app, regenerate `docs/capabilities.md`, grep `Geometry {` literals; (5) verify the saved index for these formats in the app; (6) fuzz 600 s on mount targets too, plus `udf_append`, after the fixes; (7) close-out items.
-- Not done yet: items 1 to 7 above.
+**Done (crates `atlas-fat` fda7eeb, `atlas-exfat` 2562545, `atlas-udf` d2baf49, all fast-forwarded into `main`):**
+- `capabilities()` (`Some(&CAPABILITIES[0])`), `volume_uuid()`, `health()` and `identity()` on every read and write mount of the three crates; UDF also `link_count()` (the file entry's stored count; FAT and exFAT have no hard links, so the default `None`).
+- **health**, one decision per crate shared with the write mount's refusal (`src/health.rs`): FAT and exFAT: a medium shorter than the volume (`ErrorsRecorded`), a FAT32 version or active second FAT / TexFAT (`ReadOnlyFeature`), dirty marks in the boot sector or the FAT (`Dirty`), exFAT medium failure (`ErrorsRecorded`); the first the mount checks is the verdict. UDF: write-protect flag and partition access types (`ReadOnlyFeature`), a damaged integrity descriptor (`ErrorsRecorded`), a volume another system left open (`Refused(Unfinished)`, as the plan said), one Disk Atlas left open (`Unfinished`, `AllowedAfterReplay`); what the writer does not build (write-once partition, revision above 2.60, strategy 4096, partition tables or no bitmap, a chain of integrity descriptors, a newer min-write revision) is `Unknown`, and the mount says `Unsupported` from the same functions (`health::unsupported`, `Lvid::peek`). A write mount's own `health()` is clean once mounted (UDF: until another system's open state, before the first write). A test per verdict: the read mount says it, then the write mount and `write_check` do it (`ReadOnly`, same words).
+- **identity** (advisor: must answer from memory): FAT read mount: `id` = serial, size, cluster size; `change` = mix of the FAT from the third entry (the dirty mark is left out; first and last 64 KiB of a FAT over 64 MiB, untested branch) and the root folder's first 16 KiB read at mount, made on first call. exFAT read mount: bitmap (both ends past 1 MiB) and the root's first 64 KiB, made at mount. UDF: volume set and logical volume identifiers and block size; integrity descriptor time, unique ID, counts, and a VAT's length and entry block; the write mount answers live from the descriptor in memory. **FAT and exFAT write mounts report `None`** (the volume changes under them). A change that touches only a subfolder file's content in place is not seen; said in each crate's limits.
+- `volume_uuid`: FAT and exFAT `Serial32` (shown `1234-ABCD`), none without an extended boot signature (FAT); UDF `Serial64` from the first 16 hex characters of the volume set identifier (the fs-core doc lists UDF under `Uuid`; a 64-bit value cannot be one honestly), none when they are not hex.
+- **The write preflight (open item from M2 and M3):** `write::write_check_with(source, options)` in `atlas-fat` and `atlas-exfat`; `write_check` now also walks the volume as the mount does, so the app no longer offers Enable writing on a volume the mount then refuses as damaged (same words, tested). The app's `fat_write_check` and `exfat_write_check` pass the repair journal. Cost: the whole-volume check at preflight (the mount's own: 4 to 43 ms on a 64 MB image, measured in M1); not re-measured on a large volume. `read_check` is blocking and was already reading the disk; I did not check which thread calls it.
+- Carried items: **FAT 8.3-only (Q1)**: closed by explanation, not by a check: nothing on a FAT volume says its readers lack long names, and the writer always writes the long entries beside the alias (an 8.3-only reader sees the alias); crate limit and `name_rules.rs` note reworded. **Saved index for FAT, exFAT, UDF (A5):** `search::run_job` loads a saved index for any volume that has an identity, so FAT and exFAT read mounts now save and reload one (test `fat_and_exfat_save_an_index_and_load_it_back`); UDF: not tried in the app (the crate's `test_image` volumes have no integrity descriptor, so the test uses crate tests on `mkudffs` and Windows images for identity).
+- Fuzz targets: the three mount targets call `identity`, `volume_uuid`, `health`, `link_count`; `fat_write` and `exfat_write` call `write_check_with`. App: `docs/capabilities.md` regenerated (limits of the three crates).
+
+**Gates:** crates: fmt, clippy `-D warnings` (all features and `--lib`), `cargo test --lib`: FAT 59, exFAT 76, UDF 105 passed; capability tests of each crate. App: fmt, clippy `-D warnings` `disk-atlas-lib --all-targets`, tests `capabilit` (7), `writable` (29), the index test. The `disk-atlas` app crate was not built (no change in it).
+
+**Advisor (opus, commit time):** found identity doing I/O on every call, UDF health saying Allowed where the mount says Unsupported, a stale VAT marker; all fixed above.
+
+**Not run: the 600 s fuzz on the final code** (`fat_mount`, `exfat_mount`, `udf_mount`, `fat_write`, `exfat_write`, `udf_write`, `udf_append`). I started it once and stopped it for the manager's memory message; the restart was denied by auto mode (WSL launch from the lane session). The script is `C:\Users\Julian\AppData\Local\Temp\claude\s\868536409388\scratchpad\m4-fuzz.sh` (`wsl -d kali-linux -u julian --exec bash <it> 600 600`, from PowerShell; it copies the crates to `~/m4-fuzz` and runs each target with `-len_control=0`).
+
+**Open.**
+
+- unverified: the 600 s fuzz of the seven targets on the final code (script above; read `lim:` in each DONE line) -> manager
+- missing: UDF replay could drop the second name a cut file rename leaves (carried from M3) -> M4b
+- unverified: the sampled branch of the FAT change marker (a FAT over 64 MiB) and a large exFAT bitmap have no test -> Z
+- unverified: `identity` for a UDF volume in the app (saved index round trip); only the crate's tests -> Z
+- unverified: the preflight's cost on a large volume, and that `read_check` runs off the UI thread -> Z
+- missing: `link_count` is not forwarded by `PendingFs` and `sidecar_fs` (A4's wrappers forward the other three calls); forwarding on a pending node needs a decision -> A6
+- unverified: a sparable UDF volume whose packets are not whole sectors of the target is `Allowed` by `health()` and refused `Unsupported` by the mount (the target's sector size is not known to a read mount) -> Z
+- unverified: Windows `chkdsk` on a repaired FAT or exFAT image -> Z
+- unverified: no UDF disc written by macOS or by real Nero or ImgBurn tried (for the no-Mac list) -> Z
+- unverified: UDF `RepairInWrite` stays not supported, whether that is acceptable to Julian -> hand-check
+
+NEXT: M4b
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
