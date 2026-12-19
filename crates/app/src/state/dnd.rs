@@ -17,6 +17,11 @@
 //! values and call these.
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Instant;
+
+use crate::state::sources::{SourceId, SourceKind, Sources};
+use crate::theme::motion;
 
 /// The rows being dragged: host paths, the whole selection.
 #[derive(Debug, Clone, Default)]
@@ -204,6 +209,183 @@ impl DropRequests {
         });
         taken
     }
+}
+
+/// What a drag brings to a sidebar volume row or a tab header (Y5 N2e).
+#[derive(Clone)]
+pub enum Payload {
+    /// Files of this computer, or of another program.
+    Paths(Vec<PathBuf>),
+    /// Rows of a disk, image or archive.
+    Rows(crate::state::transfers::Selection),
+}
+
+/// What the folder behind a sidebar volume row or a tab header takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Takes {
+    /// A folder of this computer: everything.
+    Host,
+    /// A disk or image open for writing: files, and rows of another volume.
+    Volume,
+    /// A phone or camera that takes new files: files of this computer only.
+    Phone,
+    /// Nothing can be added: the drop is refused with a notice.
+    ReadOnly,
+}
+
+/// A sidebar volume row or tab header as a drop target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DropOn {
+    /// The source of the folder behind it.
+    pub source: SourceId,
+    /// What that folder takes.
+    pub takes: Takes,
+}
+
+impl DropOn {
+    /// The target for a folder of the source `id`, as it is now. Only reads memory.
+    pub fn of(id: SourceId, sources: &Sources) -> Self {
+        let host = sources
+            .source(id)
+            .is_some_and(|source| matches!(source.kind, SourceKind::Host));
+        let takes = if host {
+            Takes::Host
+        } else {
+            match sources.writer_of(id).filter(|writer| writer.writable()) {
+                Some(writer) if writer.is_volume() => Takes::Volume,
+                Some(_) => Takes::Phone,
+                None => Takes::ReadOnly,
+            }
+        };
+        Self { source: id, takes }
+    }
+
+    /// Rows read from the source `from` can go here. Never back into their own volume: there a
+    /// drag would move, not copy.
+    pub fn takes_rows(self, from: Option<SourceId>) -> bool {
+        match self.takes {
+            Takes::Host => true,
+            Takes::Volume => from != Some(self.source),
+            Takes::Phone | Takes::ReadOnly => false,
+        }
+    }
+
+    /// Files of this computer can go here.
+    pub fn takes_files(self) -> bool {
+        self.takes != Takes::ReadOnly
+    }
+}
+
+/// Which row or header a fill fades in on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GlowKey {
+    /// A sidebar volume row.
+    Source(SourceId),
+    /// A tab header.
+    Tab(u64),
+}
+
+/// The row or header under the drag and since when, for the fade-in of its fill.
+#[derive(Default)]
+struct Glow(Option<(GlowKey, Instant)>);
+
+impl gpui::Global for Glow {}
+
+/// Keeps [`Glow`] while a drag of type `T` moves. Writes only on a change.
+fn glow_hover<T: 'static>(
+    key: GlowKey,
+) -> impl Fn(&gpui::DragMoveEvent<T>, &mut gpui::Window, &mut gpui::App) {
+    move |event, _, cx| {
+        let held = cx.try_global::<Glow>().and_then(|glow| glow.0);
+        let over = event.bounds.contains(&event.event.position);
+        let is_held = held.is_some_and(|(held, _)| held == key);
+        if over && !is_held {
+            cx.set_global(Glow(Some((key, Instant::now()))));
+        } else if !over && is_held {
+            cx.set_global(Glow(None));
+        }
+    }
+}
+
+/// The fill of `key` while it fades in. `allowed` false: the "not allowed" cursor and no fill.
+fn glow_style(
+    style: gpui::StyleRefinement,
+    key: GlowKey,
+    allowed: bool,
+    window: &mut gpui::Window,
+    cx: &mut gpui::App,
+) -> gpui::StyleRefinement {
+    use gpui::prelude::*;
+    if !allowed {
+        return style.cursor(gpui::CursorStyle::OperationNotAllowed);
+    }
+    let timing = motion::timing_for(motion::QUICK, motion::reduced(cx));
+    let since = cx
+        .try_global::<Glow>()
+        .and_then(|glow| glow.0)
+        .filter(|(held, _)| *held == key)
+        .map(|(_, since)| since);
+    let progress = match since {
+        Some(since) if !timing.duration.is_zero() => {
+            (since.elapsed().as_secs_f32() / timing.duration.as_secs_f32()).min(1.0)
+        }
+        _ => 1.0,
+    };
+    if progress < 1.0 {
+        window.request_animation_frame();
+    }
+    drop_style_at(style, cx, timing.easing.apply(progress))
+}
+
+/// Makes `element` (a sidebar volume row, a tab header) take drops of rows and files into the
+/// folder behind it. `deliver` gets every drop, also a refused one, so the refusal is said.
+pub fn accept_onto(
+    element: gpui::Stateful<gpui::Div>,
+    key: GlowKey,
+    on: DropOn,
+    deliver: impl Fn(Payload, &mut gpui::App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    use gpui::prelude::*;
+    let deliver = Rc::new(deliver);
+    let (rows, paths, external) = (Rc::clone(&deliver), Rc::clone(&deliver), deliver);
+    element
+        .drag_over::<DragEntries>(move |style, dragged, window, cx| {
+            let from = dragged.get().map(|selection| selection.source);
+            glow_style(style, key, on.takes_rows(from), window, cx)
+        })
+        .drag_over::<DragPaths>(move |style, _, window, cx| {
+            glow_style(style, key, on.takes_files(), window, cx)
+        })
+        .drag_over::<gpui::ExternalPaths>(move |style, _, window, cx| {
+            glow_style(style, key, on.takes_files(), window, cx)
+        })
+        .on_drag_move(glow_hover::<DragEntries>(key))
+        .on_drag_move(glow_hover::<DragPaths>(key))
+        .on_drag_move(glow_hover::<gpui::ExternalPaths>(key))
+        .on_drop(move |dragged: &DragEntries, _, cx| {
+            super::drag_flight::note_drop();
+            if let Some(selection) = dragged.get() {
+                rows(Payload::Rows(selection), cx);
+            }
+        })
+        .on_drop(move |dragged: &DragPaths, _, cx| {
+            super::drag_flight::note_drop();
+            let items = dragged
+                .get()
+                .iter()
+                .map(|item| item.path().to_path_buf())
+                .collect();
+            paths(Payload::Paths(items), cx);
+        })
+        .on_drop(move |dropped: &gpui::ExternalPaths, _, cx| {
+            super::drag_flight::note_drop();
+            // Rows of a disk dragged from one of our own windows: copy from the source.
+            let payload = match crate::state::drag_stage::claim(dropped.paths()) {
+                Some(selection) => Payload::Rows(selection),
+                None => Payload::Paths(dropped.paths().to_vec()),
+            };
+            external(payload, cx);
+        })
 }
 
 /// A folder under a drag: the selection fill at low opacity and a 1 px outline (§9).
@@ -606,6 +788,21 @@ mod tests {
             drag.step(point(px(10.), px(-5.)), window, false),
             HandOver::Stay
         );
+    }
+
+    /// Y5 N2e: what a sidebar volume row or a tab header takes. Rows never go back into their
+    /// own volume (that would be a move), nothing goes onto a read-only one, and a phone takes
+    /// files of this computer only.
+    #[test]
+    fn a_row_or_header_takes_only_what_the_listing_behind_it_would() {
+        let (own, other) = (SourceId::for_test(1), SourceId::for_test(2));
+        let on = |takes| DropOn { source: own, takes };
+        assert!(on(Takes::Volume).takes_rows(Some(other)));
+        assert!(!on(Takes::Volume).takes_rows(Some(own)));
+        assert!(on(Takes::Volume).takes_files());
+        assert!(on(Takes::Host).takes_rows(Some(other)) && on(Takes::Host).takes_files());
+        assert!(!on(Takes::Phone).takes_rows(Some(other)) && on(Takes::Phone).takes_files());
+        assert!(!on(Takes::ReadOnly).takes_rows(Some(other)) && !on(Takes::ReadOnly).takes_files());
     }
 
     #[test]

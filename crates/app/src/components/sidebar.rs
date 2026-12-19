@@ -34,9 +34,9 @@ use std::time::Instant;
 
 use gpui::{
     AnimationExt, AnyElement, AnyView, App, ClipboardItem, Context, Div, ElementId, Entity,
-    FocusHandle, FontWeight, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point,
-    Render, RenderImage, SharedString, Stateful, Subscription, Transformation, Window, canvas, div,
-    prelude::*, px, radians, relative, svg,
+    EventEmitter, FocusHandle, FontWeight, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    Pixels, Point, Render, RenderImage, SharedString, Stateful, Subscription, Transformation,
+    Window, canvas, div, prelude::*, px, radians, relative, svg,
 };
 
 use crate::assets::icon;
@@ -51,7 +51,7 @@ use crate::keymap::workspace::Search;
 use crate::keymap::{SIDEBAR, context, menu as menu_keys};
 use crate::platform::shell;
 use crate::state::device_access::DeviceAccess;
-use crate::state::dnd::{DragPaths, DragPin, accept_drops};
+use crate::state::dnd::{DragPaths, DragPin, DropOn, GlowKey, Payload, accept_drops, accept_onto};
 use crate::state::extras::{self, Extra};
 use crate::state::goto;
 use crate::state::history;
@@ -282,6 +282,16 @@ enum Fold {
     Section(Section),
 }
 
+/// A drag dropped on a volume's row: it goes into that volume's top folder.
+pub struct SidebarDrop {
+    /// What was dropped.
+    pub payload: Payload,
+    /// The folder it goes into.
+    pub at: Location,
+}
+
+impl EventEmitter<SidebarDrop> for Sidebar {}
+
 /// The sidebar: the sources, grouped.
 pub struct Sidebar {
     sources: Entity<Sources>,
@@ -312,6 +322,8 @@ pub struct Sidebar {
     /// Holds the focus while a context menu opened here is open, so a chosen item reaches this
     /// view.
     focus: FocusHandle,
+    /// The file list's focus, which gets the keyboard back after a click here.
+    list_focus: Option<FocusHandle>,
     /// The context menu, while one is open.
     menu: MenuSlot,
     /// What the open menu is about.
@@ -395,6 +407,7 @@ impl Sidebar {
             host_sizes: HashMap::new(),
             host_sizes_asked: HashSet::new(),
             focus: cx.focus_handle(),
+            list_focus: None,
             menu: MenuSlot::default(),
             hit: None,
             previous: None,
@@ -1588,6 +1601,47 @@ impl Sidebar {
         }
     }
 
+    /// The file list's focus handle, once there is a list.
+    pub fn set_list_focus(&mut self, list: FocusHandle) {
+        self.list_focus = Some(list);
+    }
+
+    /// A click on a row leaves the keyboard with the file list, so Ctrl+V and the other file
+    /// keys work right after it. Not while a menu or edit mode needs the sidebar's keys.
+    fn return_focus(&self, window: &mut Window) {
+        if self.editing || self.menu.entity().is_some() || !self.focus.is_focused(window) {
+            return;
+        }
+        if let Some(list) = &self.list_focus {
+            window.focus(list);
+        }
+    }
+
+    /// Rows and files dragged onto a volume's, disk's or phone's row go into its top folder.
+    fn accept_on_source(
+        &self,
+        row: Stateful<Div>,
+        source: &Source,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let disk_side = matches!(
+            source.kind,
+            SourceKind::Volume { .. } | SourceKind::WholeDisk { .. } | SourceKind::Portable { .. }
+        );
+        if !disk_side || source.availability != Availability::Browsable {
+            return row;
+        }
+        let on = DropOn::of(source.id, self.sources.read(cx));
+        let at = Location::root(source);
+        let sidebar = cx.entity().downgrade();
+        accept_onto(row, GlowKey::Source(source.id), on, move |payload, cx| {
+            let at = at.clone();
+            sidebar
+                .update(cx, |_, cx| cx.emit(SidebarDrop { payload, at }))
+                .ok();
+        })
+    }
+
     /// One selectable row: dot, label, and `detail` at the right (a filesystem name or a size).
     /// `indent` moves a volume in under its disk.
     #[allow(
@@ -1728,13 +1782,14 @@ impl Sidebar {
                 ],
             }))
             .children(eject);
-        if is_current {
+        let row = if is_current {
             row.bg(colors.sidebar_hover)
         } else {
             let (hover, pressed) = (colors.sidebar_hover, colors.field);
             row.hover(move |style| style.bg(hover))
                 .active(move |style| style.bg(pressed))
-        }
+        };
+        self.accept_on_source(row, source, cx)
     }
 
     /// One colour in use: its dot, its name and how many items carry it. Clicking searches for
@@ -2891,12 +2946,13 @@ impl Sidebar {
                     .text_color(colors.ink3)
                     .child(reason),
             );
-        if is_current {
+        let item = if is_current {
             item.bg(hover)
         } else {
             item.hover(move |style| style.bg(hover))
                 .active(move |style| style.bg(pressed))
-        }
+        };
+        self.accept_on_source(item, source, cx)
     }
 
     /// The notice under Disks: how many disks need permission, and the way to give it.
@@ -3506,6 +3562,10 @@ impl Render for Sidebar {
             }))
             .key_context(SIDEBAR)
             .track_focus(&self.focus)
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, window, _| this.return_focus(window)),
+            )
             .on_action(cx.listener(Self::open_menu))
             .on_action(cx.listener(Self::context_open))
             .on_action(cx.listener(Self::context_unpin))

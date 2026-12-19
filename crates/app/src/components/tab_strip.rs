@@ -50,6 +50,7 @@ use gpui::{
 };
 
 use crate::assets::icon;
+use crate::state::dnd::{DropOn, GlowKey, Payload, accept_onto};
 use crate::state::tab_drag::{DRAG_START, PULL_DISTANCE, lefts, slot_for, torn, visit_slot};
 use crate::state::tab_scroll::{self, WheelStep};
 use crate::state::tabs::TabId;
@@ -80,6 +81,18 @@ pub struct TabItem {
     pub active: bool,
     /// The folder's own icon (Home, Documents, a drive, ...); `None` is the plain folder.
     pub icon: Option<Icon>,
+    /// What a drag dropped on the header can put in the tab's folder; `None` for a tab showing
+    /// search results or not opened yet.
+    pub drop: Option<DropOn>,
+}
+
+/// A drag dropped on a tab's header: it goes into the folder that tab shows.
+#[derive(Clone)]
+pub struct TabDrop {
+    /// The tab.
+    pub id: TabId,
+    /// What was dropped.
+    pub payload: Payload,
 }
 
 /// What the user asked of the strip.
@@ -119,6 +132,7 @@ pub enum TabRequest {
 }
 
 impl EventEmitter<TabRequest> for TabStrip {}
+impl EventEmitter<TabDrop> for TabStrip {}
 
 /// Where a dragged tab is held, in the window's logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1028,6 +1042,8 @@ impl TabStrip {
                     .text_color(colors.ink2),
             );
 
+        let drop = item.drop;
+        let strip = cx.entity().downgrade();
         div()
             .id(("tab", id.0))
             .group(group)
@@ -1121,6 +1137,16 @@ impl TabStrip {
                 (true, false) => close.into_any_element(),
                 (false, true) => div().into_any_element(),
                 (false, false) => div().flex_none().size(size::TAB_CLOSE).into_any_element(),
+            })
+            .map(|tab| {
+                let Some(on) = drop else {
+                    return tab;
+                };
+                accept_onto(tab, GlowKey::Tab(id.0), on, move |payload, cx| {
+                    strip
+                        .update(cx, |_, cx| cx.emit(TabDrop { id, payload }))
+                        .ok();
+                })
             })
     }
 

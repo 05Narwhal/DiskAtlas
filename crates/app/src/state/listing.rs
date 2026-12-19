@@ -111,6 +111,15 @@ fn unavailable_state(availability: &Availability) -> Option<LoadState> {
     }
 }
 
+/// The path on this computer of the folder `location`, when it lies on the host.
+pub fn host_path_at(location: &Location, sources: &Sources) -> Option<std::path::PathBuf> {
+    let mut path = sources.host_root(location.source())?.to_path_buf();
+    for crumb in location.crumbs().iter().skip(1) {
+        path.push(crumb.name.as_ref());
+    }
+    Some(path)
+}
+
 /// Where a write onto a phone or camera, or a volume writing is on for, goes: the storage and
 /// one of its folders.
 #[derive(Clone)]
@@ -2207,16 +2216,7 @@ impl Listing {
         if !self.host {
             return None;
         }
-        let location = self.location.as_ref()?;
-        let mut path = self
-            .sources
-            .read(cx)
-            .host_root(location.source())?
-            .to_path_buf();
-        for crumb in location.crumbs().iter().skip(1) {
-            path.push(crumb.name.as_ref());
-        }
-        Some(path)
+        host_path_at(self.location.as_ref()?, self.sources.read(cx))
     }
 
     /// The path on this computer of the file or folder at `position`, when the folder shown is on

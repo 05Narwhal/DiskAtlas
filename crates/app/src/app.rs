@@ -36,10 +36,10 @@ use crate::components::{
     disk_strip::DiskStrip,
     picker_bar::PickerBar,
     search_field::{SearchField, SearchFieldEvent},
-    sidebar::Sidebar,
+    sidebar::{Sidebar, SidebarDrop},
     statusbar::StatusBar,
     storage_bar::StorageBar,
-    tab_strip::{TabItem, TabRequest, TabStrip},
+    tab_strip::{TabDrop, TabItem, TabRequest, TabStrip},
     titlebar::TitleBar,
     toolbar::FilterRow,
 };
@@ -279,6 +279,7 @@ impl Workspace {
                     title: "New tab".into(),
                     active: true,
                     icon: None,
+                    drop: None,
                 }],
                 cx,
             );
@@ -353,6 +354,8 @@ impl Workspace {
                 cx,
             )
         });
+        let list = explorer.focus_handle(cx);
+        sidebar.update(cx, |sidebar, _| sidebar.set_list_focus(list));
         let statusbar = cx.new(|cx| {
             StatusBar::new(
                 listing.clone(),
@@ -485,6 +488,31 @@ impl Workspace {
             window,
             |this, _, request: &TabRequest, window, cx| this.tab_request(*request, window, cx),
         ));
+        // A drag dropped on a tab header or a volume's sidebar row goes into that folder, run
+        // by this window's explorer.
+        subscriptions.push(cx.subscribe_in(
+            &tab_strip,
+            window,
+            |this, _, drop: &TabDrop, window, cx| {
+                let Some(at) = this.drop_folder_of(drop.id, cx) else {
+                    return;
+                };
+                let payload = drop.payload.clone();
+                this.explorer.update(cx, |explorer, cx| {
+                    explorer.drop_onto(payload, &at, window, cx);
+                });
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &sidebar,
+            window,
+            |this, _, drop: &SidebarDrop, window, cx| {
+                let payload = drop.payload.clone();
+                this.explorer.update(cx, |explorer, cx| {
+                    explorer.drop_onto(payload, &drop.at, window, cx);
+                });
+            },
+        ));
         // The strip names each tab by the folder it shows.
         subscriptions.push(cx.observe(&navigation, |this, _, cx| this.sync_tabs(cx)));
 
@@ -548,6 +576,8 @@ impl Workspace {
         ));
         // A navigation ends the search from underneath the field: it must not keep stale text.
         subscriptions.push(cx.subscribe(&search, |this, search, _: &SearchEvent, cx| {
+            // A tab showing results takes no drop.
+            this.sync_tabs(cx);
             if !search.read(cx).is_active() && !this.search_field.read(cx).is_empty() {
                 this.search_field
                     .update(cx, |field, cx| field.set_text("", cx));

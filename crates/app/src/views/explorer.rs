@@ -84,6 +84,7 @@ use crate::state::icon_grid;
 use crate::state::listing::{Click, Listing, ListingEvent, LoadState, Motion, PortableTarget};
 use crate::state::marquee;
 use crate::state::menus::{BUILT, MAX_ROW_FACTS, MenuState, MenuTarget, RowFacts, build};
+use crate::state::navigation::Location;
 use crate::state::order::{SortColumn, SortSpec};
 use crate::state::portable;
 use crate::state::rename::RenameEdit;
@@ -4483,6 +4484,69 @@ impl Explorer {
             );
         }
         true
+    }
+
+    /// A drop on a sidebar volume row or a tab header of this window: into the folder `at`, as
+    /// the drop on that folder's own listing would go.
+    pub(crate) fn drop_onto(
+        &mut self,
+        payload: dnd::Payload,
+        at: &Location,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (takes, host, target, label) = {
+            let sources = self.listing.read(cx).sources().read(cx);
+            let Some(source) = sources.source(at.source()) else {
+                return;
+            };
+            (
+                dnd::DropOn::of(source.id, sources).takes,
+                crate::state::listing::host_path_at(at, sources),
+                sources.writer_of(source.id).map(|writer| PortableTarget {
+                    source: source.id,
+                    writer: writer.clone(),
+                    label: source.label.clone(),
+                    dir: at.node(),
+                    path: at.path_names(),
+                }),
+                source.label.clone(),
+            )
+        };
+        match (takes, payload) {
+            (dnd::Takes::Host, payload) => {
+                let Some(dir) = host else {
+                    return;
+                };
+                match payload {
+                    dnd::Payload::Rows(selection) => {
+                        self.copy_out_to(selection, dir, window, cx);
+                    }
+                    dnd::Payload::Paths(paths) => {
+                        let items = paths.into_iter().map(HostPath::external).collect();
+                        self.drop_into(items, HostPath::external(dir), window, cx);
+                    }
+                }
+            }
+            (dnd::Takes::ReadOnly, _) => {
+                self.ops_notice = Some(portable::read_only_notice(&label).into());
+                cx.notify();
+            }
+            (_, dnd::Payload::Rows(selection)) => {
+                let Some(target) = target else {
+                    return;
+                };
+                if !self.drop_rows_on(&selection, target, window, cx) {
+                    self.ops_notice = Some(dnd::NO_DIRECT_DROP.into());
+                    cx.notify();
+                }
+            }
+            (_, dnd::Payload::Paths(paths)) => {
+                if let Some(target) = target {
+                    self.copy_to_device(paths, target, window, cx);
+                }
+            }
+        }
     }
 
     /// The command bar's New > Text file: an empty file in the folder shown, named in place.

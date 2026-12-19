@@ -28,6 +28,7 @@ use gpui::{Context, Entity, Pixels, Point, SharedString, Window, point, px};
 
 use super::Workspace;
 use crate::components::tab_strip::{TabItem, TabRequest};
+use crate::state::dnd::DropOn;
 use crate::state::navigation::{Location, NavSnapshot};
 use crate::state::sources::{SourceId, SourceKind, Sources};
 use crate::state::tab_drag::on_strip;
@@ -54,6 +55,15 @@ pub struct TabSnapshot {
 }
 
 impl TabSnapshot {
+    /// The folder a drop on this tab's header goes into: none for a tab that shows search
+    /// results or has not opened its folder yet.
+    fn drop_folder(&self) -> Option<&Location> {
+        if self.search.is_some() || self.pending.is_some() {
+            return None;
+        }
+        self.nav.current()
+    }
+
     /// A tab that opens `folder` when it is first shown.
     fn at(folder: std::path::PathBuf) -> Self {
         Self {
@@ -209,6 +219,13 @@ impl Workspace {
             None,
             self.sources.read(cx),
         );
+        // Search results are not a folder to drop into.
+        let live_drop = self
+            .navigation
+            .read(cx)
+            .current()
+            .filter(|_| !self.search.read(cx).is_active())
+            .map(|location| DropOn::of(location.source(), self.sources.read(cx)));
         let items = self
             .tabs
             .tabs()
@@ -231,11 +248,31 @@ impl Workspace {
                         self.sources.read(cx),
                     )
                 },
+                drop: if tab.id() == active {
+                    live_drop
+                } else {
+                    tab.snapshot()
+                        .drop_folder()
+                        .map(|location| DropOn::of(location.source(), self.sources.read(cx)))
+                },
             })
             .collect();
         self.tab_strip
             .update(cx, |strip, cx| strip.set_items(items, cx));
         self.save_session_tabs(cx);
+    }
+
+    /// The folder a drop on the header of tab `id` goes into, as the header was drawn.
+    pub(super) fn drop_folder_of(&self, id: TabId, cx: &gpui::App) -> Option<Location> {
+        if id == self.tabs.active_id() {
+            return self
+                .navigation
+                .read(cx)
+                .current()
+                .filter(|_| !self.search.read(cx).is_active())
+                .cloned();
+        }
+        self.tabs.get(id)?.snapshot().drop_folder().cloned()
     }
 
     /// Saves the views into the tab being left.
