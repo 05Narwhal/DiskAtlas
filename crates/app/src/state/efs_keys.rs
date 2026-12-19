@@ -137,16 +137,39 @@ pub const SUBTITLE_WORD: &str = "encrypted";
 pub const REFUSAL: &str = "Encrypted with EFS. Add the owner\u{2019}s certificate in Settings \
      \u{203a} Disks and writing to read it.";
 
+/// What a preview says about an encrypted file when a certificate is loaded: previews of
+/// encrypted files are never made on their own (nothing decrypted reaches a cache).
+pub const NOT_PREVIEWED: &str = "Encrypted with EFS. It is not previewed: copy it out to read it.";
+
+/// What a file says when certificates are loaded and none of them opens it.
+pub const WRONG_KEY: &str = "Encrypted with EFS. None of the loaded certificates opens it: add the owner\u{2019}s \
+     in Settings \u{203a} Disks and writing.";
+
+/// The words for a refused read of an EFS file, from what the keyring holds and whether the
+/// engine refused because the read was not asked for.
+fn words(keys_loaded: bool, not_asked: bool) -> &'static str {
+    match (keys_loaded, not_asked) {
+        (false, _) => REFUSAL,
+        (true, true) => NOT_PREVIEWED,
+        (true, false) => WRONG_KEY,
+    }
+}
+
 /// Why a file that is encrypted would not open, when `error` is the engine's "no key" refusal;
 /// the text a notice, a preview or a Problems row shows instead of the raw error.
 pub fn refusal(error: &Error) -> Option<&'static str> {
-    efs::is_key_error(error).then_some(REFUSAL)
+    efs::is_key_error(error).then(|| {
+        words(
+            !efs::keyring().is_empty(),
+            error.to_string().contains(efs::NOT_ASKED),
+        )
+    })
 }
 
 /// An error's text from a copy's failures, with the "no key" refusals put in words.
 pub fn reword_failure(text: &str) -> String {
     if text.contains(efs::KEY_ERROR_PREFIX) {
-        REFUSAL.to_owned()
+        words(!efs::keyring().is_empty(), text.contains(efs::NOT_ASKED)).to_owned()
     } else {
         text.to_owned()
     }
@@ -287,6 +310,14 @@ mod tests {
         let junk = add_pfx("junk.pfx", b"not a certificate", "x".into()).unwrap_err();
         assert!(import_failure(&junk).contains("certificate file"));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_refusal_says_what_to_do_whether_or_not_a_key_is_loaded() {
+        assert_eq!(words(false, true), REFUSAL);
+        assert_eq!(words(false, false), REFUSAL);
+        assert!(words(true, true).contains("not previewed"));
+        assert!(words(true, false).contains("None of the loaded"));
     }
 
     #[test]

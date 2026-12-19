@@ -222,16 +222,21 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 - **Paste between volume tabs, seen on screen** (two scratch NTFS images, writing enabled on both through the sidebar menu and its confirmation, `experimental.enabled = true` in the scratch profile): copy `linux` from `a.vhd`'s `to`, paste in `b.vhd`'s root with the toolbar button: "Copied 3 items to recycle-item", the folder is there.
 - Gates: fmt, clippy `-D warnings` (all features, app and lib), 4 EFS tests in the app (password never in Debug, an oversize or junk file is an error in words, the rows say whether a certificate is loaded).
 
+**Checked after the advisor's review (same day).**
+- **Drag and drop between volumes works between two Disk Atlas windows** (N2c's claim holds): `linux` dragged from a window on `b.vhd` onto the listing of a second window on `a.vhd` (writing on): "Copied 3 items to recycle-item", the folder is there. Dark only.
+- **A paste of a 50 MB file from a host folder into `a.vhd`** finished before the first frame could be captured (under 3 s with verify): the toast "Copied 1 item to recycle-item" and the bottom notice are seen, the Transfers row in flight is not (not measured: no speed claim).
+- **Quick Look and the previews now say the true thing** when a certificate is loaded (a bug in my first version: it told the user to add a certificate that was already added): no certificate -> "Add the owner's certificate in Settings > Disks and writing"; a certificate loaded and the read not asked for -> "It is not previewed: copy it out to read it"; certificates loaded and none opens the file -> "None of the loaded certificates opens it". Seen in light with and without the key (shots). `atlas-ntfs` is unchanged by this; `disk-atlas-lib` gets `efs::NOT_ASKED`. Test added for the three wordings.
+- **Crate gates for `atlas-ntfs` `38a477a`** (`read_xattr("$EFS")`): `cargo fmt --check`, clippy `-D warnings` with all features and with `--lib` and no features, all clean; the commit changes no capability (a new way to read the same record), so the matrix and README are unchanged.
+- Julian-visible question e121920270612e (technical, not blocking): who adds a drop target on a volume row or tab for one-window use.
+
 **Found and not fixed.**
-- **Drag and drop to another volume has no drop target in a single window**: the sidebar's volume rows accept drops only for Hop devices, the tab strip has none, and folder rows accept a drop only inside the listing shown. A drag from `b.vhd`'s root onto `a.vhd`'s sidebar row, and onto the other tab's header, copied nothing and said nothing (the tab-header test hit a conflicting name, the sidebar one did not). Between two windows it was not tried.
+- In one window a drag from a volume's listing onto a sidebar volume row or the other tab's header copies nothing and says nothing (the sidebar's rows accept drops only for Hop devices, the tab strip has none): question e121920270612e.
 - Ctrl+V pressed right after a click in the sidebar did nothing (focus was in the sidebar); the toolbar's Paste worked.
-- A preview or Quick Look of an encrypted file with a certificate loaded still refuses on purpose ("not read without being asked to") and says "add the certificate" even when one is loaded: the engine's refusal does not say whether a key is held.
 
 **Open.**
-- missing: a drop target for a volume (sidebar volume row, tab header, or spring-loaded tab) so a drag from one volume's listing to another copies (the engine's `Work::CopyIn` exists; the window has no way to aim it) -> manager (U owns the sidebar and tab strip; Q the transfer bar)
-- unverified: the paste in light theme and the Transfers row of a disk-to-disk copy (the copy finished before a shot of the bar was taken; only the dark notice "Copied 3 items" was captured) -> manager
-- unverified: drag and drop between two Disk Atlas windows, one per volume -> manager
-- missing: preview and Quick Look of an EFS file when its certificate is loaded (today refused, wording says "add the certificate" even when loaded); drag-out of an encrypted file -> N5
+- missing: a drop target for a volume row or tab in one window (the copy job exists) -> answer to e121920270612e (recommended: a unit in U)
+- unverified: the paste in light theme and the Transfers row of a disk-to-disk copy in flight (finished before a capture) -> N5
+- missing: drag-out of an encrypted file (`virtual_files.rs`), and a preview of one when its certificate is loaded (a deliberate refusal today) -> N5
 - unverified: the Windows-store provider run on this PC and the `icacls` wording -> Z
 - carried unchanged from the N2c block: two keys or a recovery agent (N5); attributes beyond hidden, holes, folder dates and the ungated source in a copy of rows (N5); DESX and 3DES on a real file (N5); version 1.1 log, index entries of a free record, alternate-stream cells, NTFS crash safety and RepairInWrite (N5); `health()` and `log_status()` in the app (N6)
 

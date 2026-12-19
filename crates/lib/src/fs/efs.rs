@@ -148,6 +148,10 @@ pub fn is_key_error(error: &Error) -> bool {
 /// What every refusal to read an EFS file for want of a key starts with.
 pub use atlas_ntfs::efs::KEY_ERROR_PREFIX;
 
+/// What the keyring's refusal says after [`KEY_ERROR_PREFIX`] when a read was not asked for by
+/// the user (a preview, a thumbnail, the index), as opposed to there being no key.
+pub const NOT_ASKED: &str = "this is not read without being asked to";
+
 /// The process-wide keyring.
 pub fn keyring() -> &'static Arc<Keyring> {
     static KEYRING: OnceLock<Arc<Keyring>> = OnceLock::new();
@@ -288,11 +292,7 @@ impl KeyProvider for Keyring {
     fn unwrap_key(&self, thumbprint: &[u8], wrapped: &[u8]) -> Result<Option<Vec<u8>>> {
         if !is_granted() {
             return Err(Error::Unsupported(
-                format!(
-                    "{}this is not read without being asked to",
-                    efs::KEY_ERROR_PREFIX
-                )
-                .into(),
+                format!("{}{NOT_ASKED}", efs::KEY_ERROR_PREFIX).into(),
             ));
         }
         let sources = self
