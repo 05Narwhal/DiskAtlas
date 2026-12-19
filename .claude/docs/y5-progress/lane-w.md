@@ -189,3 +189,24 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: medium
 - unverified: a pool member older than the newest database is treated as absent, tested on built images only -> hand-check
 - unverified: a pool on real (not virtual) disks, a pool with a disk added after spaces were made, and a space that was resized -> hand-check
 - unverified: other widths than those measured (single parity with 6 or more columns, dual parity with 8 or more, a three-way mirror with 3 or more columns), tiers that differ in columns or copies, and tiers on a pool with SSD tiers of more than one column are refused as "not measured", not tried -> hand-check
+
+## W4: registry rows and the carried fuzz runs (2026-12-19)
+
+**Done.**
+- `atlas-ldm` and `atlas-spaces` are dependencies of `disk-atlas-lib` and their `CAPABILITIES` replace the planned rows (`7c5e6903`; `cargo test -p disk-atlas-lib --lib capabilities` 7 passed, fmt clean). A1's only gap for lane W (Core Storage MultiDevice) is closed by W1's crate row.
+- Seed writers for the Fusion fuzz targets: `atlas-apfs` `d5d9995`, `atlas-corestorage` `b4605ef` (on each `main`). The unseeded 601 s runs (20:17 and 20:28, `fuzz-fusion.sh`) found nothing but stayed shallow (cov 109 and 62); seeded runs (`fuzz-fusion-seeded.sh`, 601 s each, no crash): `open_group` 94,536 runs, cov 1517, ft 3659; `apfs_fusion` 766,193 runs, cov 1669, ft 3337. The carried fuzz item is done.
+
+**For the next session: the app's open path (not started).**
+- `crates/lib/src/layer/mod.rs` has `LayerKind` `MdRaid` and `Lvm` only. Add LDM, Spaces and Core Storage Fusion there; the app side is `crates/app/src/state/sources/sets.rs` and `sources.rs` (`probe_whole`/`probe`, near lines 1242 and 1293).
+- Shapes differ: `atlas_ldm::probe` + `assemble(members)` -> one `DiskGroup` with named volumes (like LVM); `atlas_spaces::probe` + `assemble(disks)` -> `Vec<Pool>` from all disks at once, each with spaces that are disks with their own partition maps; `atlas_corestorage::open_group(members)`; APFS Fusion is `atlas_apfs::mount_fusion(main, tier2)`, grouped by `nx_fusion_uuid`'s low 127 bits, and yields filesystems, not a block source.
+- LDM write-through through the app is a write-path change (commit-time advisor call); read first.
+
+**Open.**
+- missing: the app does not open Fusion Drives (APFS pair, Core Storage group) -> W4
+- missing: the app does not open Windows dynamic disks -> W4
+- missing: the app does not open Storage Spaces pools -> W4
+- missing: a test that a two-device APFS pair is refused by the app's write path (needs the open path; the crate already refuses) -> W4
+- missing: an encrypted Fusion boot volume (`0x0505` extent table) is refused; no published sample exists -> hand-check
+
+NEXT: W4
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
