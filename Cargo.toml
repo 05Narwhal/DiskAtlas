@@ -58,6 +58,10 @@ atlas-hfs = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Librari
 atlas-apfs = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-apfs" }
 # Partition map reader (GPT, MBR, APM) (K3: extracted from the engine; crate lives outside this repo).
 atlas-partition = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-partition" }
+# Windows Dynamic Disks (LDM) volumes (Y5 W2: rule 10, MIT OR Apache-2.0; crate lives outside this repo).
+atlas-ldm = { version = "26.2.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-ldm" }
+# Windows Storage Spaces pools (Y5 W3: rule 10, MIT OR Apache-2.0; crate lives outside this repo).
+atlas-spaces = { version = "26.2.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-spaces" }
 # UDIF .dmg reader and property lists (K3: extracted from the engine; crate lives outside this repo).
 atlas-dmg = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-dmg" }
 # Sparse bundle and sparse image readers (K3: extracted from the engine; crate lives outside this repo).

@@ -50,6 +50,8 @@ atlas-apfs.workspace = true
 atlas-partition.workspace = true
 atlas-raid.workspace = true
 atlas-lvm.workspace = true
+atlas-ldm.workspace = true
+atlas-spaces.workspace = true
 atlas-dmg.workspace = true
 atlas-sparsebundle.workspace = true
 atlas-dc42.workspace = true
@@ -108,6 +110,8 @@ atlas-apfs = { workspace = true, features = ["test-util"] }
 atlas-partition = { workspace = true, features = ["test-util"] }
 atlas-raid = { workspace = true, features = ["test-util"] }
 atlas-lvm = { workspace = true, features = ["test-util"] }
+atlas-ldm = { workspace = true, features = ["test-util"] }
+atlas-spaces = { workspace = true, features = ["test-util"] }
 atlas-dmg = { workspace = true, features = ["test-util"] }
 atlas-sparsebundle = { workspace = true, features = ["test-util"] }
 atlas-dc42 = { workspace = true, features = ["test-util"] }

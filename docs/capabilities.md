@@ -40,10 +40,10 @@ Each cell says how it is known, weakest first: **n/a** (the format has no such t
 | GPT, MBR and Apple Partition Map | partition map | atlas-partition | generated images | no writer |
 | Linux MD RAID | layer | atlas-raid | generated images | not supported |
 | LVM2 | layer | atlas-lvm | generated images | generated images |
+| Windows Dynamic Disks | layer | atlas-ldm | real images | real images |
+| Windows Storage Spaces | layer | atlas-spaces | real images | no writer |
 | Optical drives and burning | layer | atlas-optical | implemented | generated images |
 | ZFS | filesystem | none yet | not supported | no writer |
-| Windows Storage Spaces | layer | none yet | not supported | no writer |
-| Windows Dynamic Disks (LDM) | layer | none yet | not supported | no writer |
 | Fusion Drive | layer | none yet | not supported | no writer |
 | Macintosh File System (MFS) | filesystem | none yet | not supported | no writer |
 | ReFS | filesystem | none yet | not supported | no writer |
@@ -720,6 +720,27 @@ Limits and unsupported features:
 | Check | generated images (`test:a_damaged_metadata_copy_gives_way_to_the_other`): label, area header and text checksums; the newest valid copy; extents checked against the disk | - |
 | Overwrite | - | generated images (`test:random_writes_land_where_the_model_says_and_nowhere_else`): linear and striped volumes of a complete, current group, into the volume's own extents; mirrors, snapshots and their origins stay read only, as does a group whose metadata names a disk or volume twice; LVM's metadata is never changed |
 
+### Windows Dynamic Disks
+
+**Windows Dynamic Disks** (layer)
+
+| Feature | Read | Write |
+|---|---|---|
+| Read data | real images (`test:every_windows_made_set_reads`): simple, spanned, striped, mirrored and RAID-5 volumes of Windows Server 2003 R2 and 2008 R2 disks, hashed against ldmtool; 512-byte sectors only | - |
+| Multi-device | real images (`test:every_windows_made_set_reads`): volumes across several disks; a mirror and a RAID-5 volume read with one disk missing | - |
+| Check | partial (`test:hostile_databases_are_refused`): header and table-of-contents checksums, record bounds, overlapping partitions | - |
+| Overwrite | - | real images (`test:ntfs_writes_through_every_writable_volume`): simple, spanned and striped volumes of the same disks: files written by atlas-ntfs, read back through ldmtool's mapping by the Linux and Windows NTFS drivers, nothing changed outside the written volumes; chkdsk finds the same single thing before and after (the old uppercase table of these volumes); never mirrored or RAID-5; the database is never changed |
+
+### Windows Storage Spaces
+
+**Windows Storage Spaces** (layer)
+
+| Feature | Read | Write |
+|---|---|---|
+| Read data | real images (`test:every_windows_made_space_reads`): simple, two- and three-way mirror, single parity (three to five columns), dual parity (seven columns) and tiered spaces of pools made by Windows 11 (pool version 29), hashed against Windows' own reading; fixed provisioning only, thin spaces are refused | - |
+| Multi-device | real images (`test:every_windows_made_space_reads`): pools of two to seven disks; every layout read with each disk missing in turn, a three-way mirror with each pair; two missing disks of a dual parity space are refused (its second parity is not read) | - |
+| Check | partial (`test:hostile_pools_are_refused`): header checksums, record bounds, extents inside their disks | - |
+
 ### Optical drives and burning
 
 **Optical drives and burning** (layer)
@@ -740,26 +761,6 @@ Limits and unsupported features:
 
 - Planned: pool and vdev discovery only, lane V (Y5); the filesystem is a P3 study (A5).
 
-### Windows Storage Spaces
-
-**Windows Storage Spaces** (layer)
-
-Not supported yet.
-
-Limits and unsupported features:
-
-- Planned: lane W (Y5).
-
-### Windows Dynamic Disks (LDM)
-
-**Windows Dynamic Disks (LDM)** (layer)
-
-Not supported yet.
-
-Limits and unsupported features:
-
-- Planned: lane W (Y5).
-
 ### Fusion Drive
 
 **Fusion Drive** (layer)
@@ -768,7 +769,7 @@ Not supported yet.
 
 Limits and unsupported features:
 
-- Planned: APFS multi-device containers and Core Storage Fusion, lane W (Y5).
+- Read in atlas-apfs (two-device containers) and atlas-corestorage (volume groups), generated images, no oracle; the app does not group the two disks yet (open path, lane W W4).
 
 ### Macintosh File System (MFS)
 
@@ -909,4 +910,6 @@ Cells where the format has the feature and the crate lacks it or does it in part
 - Linux MD RAID read Read data: partial (`test:mdadm_arrays_match_what_mdadm_says`): RAID 1 only; other levels are recognised and reported, not read
 - Linux MD RAID read Multi-device: partial (`test:mdadm_arrays_match_what_mdadm_says`): superblocks 0.90, 1.0, 1.1 and 1.2; RAID 1 assembly, degraded too
 - Linux MD RAID write Overwrite: not supported
+- Windows Dynamic Disks read Check: partial (`test:hostile_databases_are_refused`): header and table-of-contents checksums, record bounds, overlapping partitions
+- Windows Storage Spaces read Check: partial (`test:hostile_pools_are_refused`): header checksums, record bounds, extents inside their disks
 - Optical drives and burning write Burn on a real drive: not supported: a real burner is a hand-check (no burner to test on)

@@ -779,6 +779,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-ldm"
+version = "26.2.0-a"
+dependencies = [
+ "atlas-fs-core",
+]
+
+[[package]]
 name = "atlas-littlefs"
 version = "26.1.1-a"
 dependencies = [
@@ -854,6 +861,13 @@ dependencies = [
 
 [[package]]
 name = "atlas-simg"
+version = "26.2.0-a"
+dependencies = [
+ "atlas-fs-core",
+]
+
+[[package]]
+name = "atlas-spaces"
 version = "26.2.0-a"
 dependencies = [
  "atlas-fs-core",
@@ -2590,6 +2604,7 @@ dependencies = [
  "atlas-hfs",
  "atlas-hfsplus",
  "atlas-iso9660",
+ "atlas-ldm",
  "atlas-littlefs",
  "atlas-luks",
  "atlas-lvm",
@@ -2599,6 +2614,7 @@ dependencies = [
  "atlas-qcow2",
  "atlas-raid",
  "atlas-simg",
+ "atlas-spaces",
  "atlas-sparsebundle",
  "atlas-squashfs",
  "atlas-udf",

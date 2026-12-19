@@ -32,12 +32,10 @@ pub const PLANNED: &[Capabilities] = &[
     Capabilities::planned("zfs", "ZFS", Kind::Filesystem).limits(&[
         "Planned: pool and vdev discovery only, lane V (Y5); the filesystem is a P3 study (A5).",
     ]),
-    Capabilities::planned("storage-spaces", "Windows Storage Spaces", Kind::Layer)
-        .limits(&["Planned: lane W (Y5)."]),
-    Capabilities::planned("ldm", "Windows Dynamic Disks (LDM)", Kind::Layer)
-        .limits(&["Planned: lane W (Y5)."]),
-    Capabilities::planned("fusion", "Fusion Drive", Kind::Layer)
-        .limits(&["Planned: APFS multi-device containers and Core Storage Fusion, lane W (Y5)."]),
+    Capabilities::planned("fusion", "Fusion Drive", Kind::Layer).limits(&[
+        "Read in atlas-apfs (two-device containers) and atlas-corestorage (volume groups), \
+         generated images, no oracle; the app does not group the two disks yet (open path, lane W W4).",
+    ]),
     Capabilities::planned("mfs", "Macintosh File System (MFS)", Kind::Filesystem)
         .limits(&["The probe names it; there is no reader."]),
     Capabilities::planned("refs", "ReFS", Kind::Filesystem).limits(&["P3 scope study only (A5)."]),
@@ -57,7 +55,7 @@ pub const PLANNED: &[Capabilities] = &[
 /// then [`PLANNED`].
 #[must_use]
 pub fn all() -> Vec<&'static Capabilities> {
-    let crates: [&'static [Capabilities]; 35] = [
+    let crates: [&'static [Capabilities]; 37] = [
         atlas_hfs::CAPABILITIES,
         atlas_hfsplus::CAPABILITIES,
         atlas_apfs::CAPABILITIES,
@@ -92,6 +90,8 @@ pub fn all() -> Vec<&'static Capabilities> {
         atlas_partition::CAPABILITIES,
         atlas_raid::CAPABILITIES,
         atlas_lvm::CAPABILITIES,
+        atlas_ldm::CAPABILITIES,
+        atlas_spaces::CAPABILITIES,
         atlas_optical::CAPABILITIES,
     ];
     crates
