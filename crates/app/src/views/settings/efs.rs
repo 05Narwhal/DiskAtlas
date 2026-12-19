@@ -60,8 +60,8 @@ pub(super) struct EfsPage {
     adding: Option<Adding>,
     /// Why the last try failed, shown under the file's name.
     failure: Option<SharedString>,
-    /// Add file, Use Windows certificates, Add (the password), Cancel.
-    focus: [FocusHandle; 4],
+    /// Add file, Use Windows certificates, the password, Cancel, Add.
+    focus: [FocusHandle; 5],
     removes: Vec<FocusHandle>,
     _watch: Subscription,
 }
@@ -103,28 +103,47 @@ impl EfsPage {
 impl SettingsView {
     /// "Add certificate file\u{2026}": the system's file prompt, then the password.
     fn efs_choose(&mut self, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: None,
+        // Debug builds: DISK_ATLAS_EFS_PFX=<path> stands in for the file prompt (a screenshot run
+        // cannot drive the system's dialog). The password is still typed.
+        let forced = if cfg!(debug_assertions) {
+            std::env::var_os("DISK_ATLAS_EFS_PFX").map(std::path::PathBuf::from)
+        } else {
+            None
+        };
+        tracing::debug!(stood_in = forced.is_some(), "EFS: add certificate file");
+        let chosen = forced.is_none().then(|| {
+            cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: None,
+            })
         });
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = chosen.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
+            let path = match (forced, chosen) {
+                (Some(path), _) => path,
+                (None, Some(chosen)) => {
+                    let Ok(Ok(Some(paths))) = chosen.await else {
+                        return;
+                    };
+                    let Some(path) = paths.into_iter().next() else {
+                        return;
+                    };
+                    path
+                }
+                (None, None) => return,
             };
             this.update(cx, |this, cx| match Import::read(&path) {
                 Ok(import) => {
+                    // Listening first: it ends every other edit, which also forgets a file being
+                    // added, so the new one is set after it.
+                    this.efs_listen(cx);
                     this.efs.failure = None;
                     this.efs.adding = Some(Adding {
                         import,
                         password: RenameEdit::new(""),
                         trying: false,
                     });
-                    this.efs_listen(cx);
                     cx.notify();
                 }
                 Err(reason) => {
@@ -289,7 +308,7 @@ impl SettingsView {
                 Self::text_button(
                     "settings-efs-add",
                     "Add",
-                    &self.efs.focus[2],
+                    &self.efs.focus[4],
                     colors,
                     !trying,
                     false,
