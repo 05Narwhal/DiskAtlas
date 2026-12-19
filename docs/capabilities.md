@@ -239,11 +239,11 @@ Names: up to 255 UTF-16 units, UTF-16, folded by the volume's up-case table; ref
 | Browse | generated images (`release:ext2`, `release:ext3`, `release:ext4`) | - |
 | Read data | generated images (`release:ext2`, `release:ext3`, `release:ext4`) | - |
 | Journal | generated images (`release:ext3`): JBD2 replay in memory (checksums v2 and v3, revokes); newer fast commits are not applied and are reported | generated images (`release:ext3`): every journaled cut passes e2fsck -fn after replay |
-| Extended attributes | implemented | generated images (`release:ext4`) |
-| Symbolic links | implemented | - |
-| Hard links | implemented | generated images (`release:ext4`) |
-| Sparse files | implemented | - |
-| Case folding | implemented: casefold folders | - |
+| Extended attributes | generated images (`test:kernel_made_volume_reads_back`) | generated images (`release:ext4`) |
+| Symbolic links | generated images (`test:kernel_made_volume_reads_back`) | - |
+| Hard links | generated images (`test:links_on_a_journaled_1k_volume`) | generated images (`release:ext4`) |
+| Sparse files | generated images (`test:kernel_made_volume_reads_back`) | - |
+| Case folding | generated images (`test:casefold_folders_match_folded_names`): casefold folders | - |
 | ACLs | generated images (`test:acls_the_kernel_wrote_read_as_getfattr_shows_them`): POSIX ACLs in the form Linux hands to programs, byte for byte what the kernel shows | generated images (`test:an_acl_in_the_form_programs_see_is_kept_in_ours_and_read_back_in_theirs`): an ACL in either form is stored compactly; the kernel and e2fsck read it |
 | Compression | n/a | n/a |
 | Encryption | not supported: fscrypt folders are not opened | - |
