@@ -115,3 +115,15 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
 NEXT: M3
 MODEL: sonnet   ADVISOR: opus   EFFORT: medium
+
+## M3: UDF landed (2026-12-19, session 3 of M3)
+
+**Done:** both fuzz runs of the previous session finished clean on the final code (`udf_write` 13,392 runs, `udf_append` 81,250 runs, 601 s each, exit 0). `atlas-udf` `y5-m` rebased on its `main` (nothing to do) and fast-forwarded: `main` is at e26c31a. App: `y5-m-small` rebased on `dev`, `docs/capabilities.md` regenerated (UDF rows and the sibling crates' changes), `Cargo.lock` follows the path crates (crc-fast from atlas-btrfs). Capability tests 7/7, `cargo test -p disk-atlas-lib --lib udf` 5 passed (1 ignored), `a_copy_that_reads_back_wrong_stops_and_names_the_file` in `-p disk-atlas`.
+
+**Open.**
+
+- missing: UDF replay could drop the second name a cut file rename leaves, as it does for folders (signature: link count 1, two names, volume left open by us); a known limit by e12191812266ff unless the manager answers e1219181658d00 with a unit -> Z
+- missing: the write preflight (`write_check`) of FAT and exFAT skips the whole-volume check -> M4
+- unverified: Windows `chkdsk` on a repaired FAT or exFAT image -> Z
+- unverified: no UDF disc written by macOS or by real Nero or ImgBurn tried (for the no-Mac list) -> Z
+- closed: UDF `RepairInWrite` stays not supported (carried from M1 and M2); the cell note says what is refused instead.

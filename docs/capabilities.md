@@ -16,7 +16,7 @@ Each cell says how it is known, weakest first: **n/a** (the format has no such t
 | XFS | filesystem | atlas-xfs | generated images | generated images |
 | Btrfs | filesystem | atlas-btrfs | generated images | generated images |
 | F2FS | filesystem | atlas-f2fs | generated images | generated images |
-| UDF | filesystem | atlas-udf | generated images | generated images |
+| UDF | filesystem | atlas-udf | real images | real images |
 | ISO 9660 | filesystem | atlas-iso9660 | generated images | not supported |
 | SquashFS 4 | filesystem | atlas-squashfs | generated images | generated images |
 | cramfs | filesystem | atlas-cramfs | generated images | generated images |
@@ -297,9 +297,9 @@ Limits and unsupported features:
 | Feature | Read | Write |
 |---|---|---|
 | Browse | generated images (`release:Btrfs`) | - |
-| Read data | generated images (`release:Btrfs`) | - |
+| Read data | generated images (`test:a_damaged_device_is_covered_by_the_mirror_or_the_parity`): data checked against the checksum tree where the volume holds a checksum; a bad copy is replaced by another or rebuilt from parity, and a file with no good copy fails with its inode and offset; nothing is written | - |
 | Compression | generated images (`release:Btrfs compressed`): zlib, LZO, zstd | generated images (`release:Btrfs compressed`) |
-| Snapshots | partial: subvolumes and snapshots are folders of the default subvolume; no snapshot list or read-only view | - |
+| Snapshots | generated images (`test:a_snapshot_opens_as_it_was`): snapshots listed with path and creation time and opened read only, as btrfs subvolume list -s lists them (checked on a kernel-made image); copying out restores | not supported: snapshots are not created, deleted or rolled back; files in a writable snapshot are written like any others |
 | Extended attributes | generated images (`test:every_profile_reads_with_all_its_devices`): read and listed, in every namespace; checked on kernel-made images | implemented (`test:attributes_are_set_replaced_listed_and_removed`): set, replaced and removed; the namespaces user., trusted. and security. |
 | Multi-device | generated images (`test:every_profile_reads_with_all_its_devices`): RAID0, RAID1, RAID10, RAID1C3, RAID1C4, RAID5, RAID6, DUP and SINGLE read from kernel-made images, with devices missing where the profile allows it (RAID5 and RAID6: one); read only, writing a volume of several devices is refused | not supported: writing a volume of several devices is refused |
 | Journal | not supported: log tree replay: a volume not unmounted cleanly may show the state before its last changes | - |
@@ -350,27 +350,28 @@ Limits and unsupported features:
 
 | Feature | Read | Write |
 |---|---|---|
-| Browse | generated images (`release:UDF (in place)`) | - |
-| Read data | generated images (`release:UDF (in place)`) | - |
-| Sparse files | implemented | - |
-| Symbolic links | implemented | - |
-| Write-once media (VAT) | generated images (`release:UDF VAT and sparable`) | - |
+| Browse | real images (`release:UDF (in place)`, `test:discs_other_tools_wrote`): volumes Windows formatted (1.02 to 2.50) and mkudffs made, discs mastered by Windows' IMAPI2 (1.02 to 2.50, plain and ISO bridge) and by genisoimage -udf; no disc macOS wrote has been tried | - |
+| Read data | real images (`release:UDF (in place)`, `test:discs_other_tools_wrote`) | - |
+| Sparse files | real images (`test:links_and_holes_the_kernel_wrote`) | - |
+| Symbolic links | real images (`test:links_and_holes_the_kernel_wrote`) | - |
+| Write-once media (VAT) | generated images (`release:UDF VAT and sparable`): UDF 1.50 to 2.60 | - |
 | Sparable media | generated images (`release:UDF VAT and sparable`): CD-RW and DVD-RW | - |
 | Journal | n/a | n/a |
 | Compression | n/a | n/a |
-| Create | - | generated images (`release:UDF (in place)`): kernel mount, udfinfo and Windows chkdsk |
+| Create | - | real images (`release:UDF (in place)`): kernel mount, udfinfo and Windows chkdsk; rewritable media and images, written in place on UDF 1.02 and 2.01 (mkudffs) and 1.02 to 2.50 (Windows format, 2.50 with its metadata partition), and CD-RW and DVD-RW sparable volumes; 2.60 is accepted but no rewritable 2.60 volume has been made to try it; the mount for writing refuses, writing nothing: a write-protected volume (mastered discs), a write-once or read-only partition, ICB strategy 4096, a revision above 2.60, and a volume another system left open, damaged (two files on one block included) or not consistent |
 | Rename and move | - | partial (`release:UDF (in place)`): a power cut during a rename or move can leave the file under both names |
-| Remove | - | generated images (`release:UDF (in place)`) |
-| Overwrite | - | generated images (`release:UDF (in place)`) |
-| Append to write-once media | - | generated images (`release:UDF VAT and sparable`): on an emulated drive; a real burner is a hand-check |
-| Check | - | generated images (`release:UDF (in place)`) |
+| Remove | - | real images (`release:UDF (in place)`) |
+| Overwrite | - | real images (`release:UDF (in place)`) |
+| Append to write-once media | - | generated images (`release:UDF VAT and sparable`): VAT forms 1.50 and 2.00+; new volumes are UDF 2.01 on CD-R and DVD-R and 2.50 on BD-R; on an emulated drive, a real burner is a hand-check |
+| Check | - | real images (`release:UDF (in place)`) |
 | Crash safety | - | partial (`release:UDF (in place)`, `release:UDF VAT and sparable`): replay is the documented first write; see the rename caveat |
 | Verify after write | - | implemented (`test:a_copy_that_reads_back_wrong_stops_and_names_the_file`): every file copied in is read back after the commit and compared with the source (Y5 A2, in the app's writer); a difference stops the job and names the file; on by default except NTFS on Windows |
-| Repair inside a write | - | not supported: contract in Y5 A1, engine work later |
+| Repair inside a write | - | not supported: nothing is repaired: a damaged or inconsistent volume is refused for writing until the disk check of the system that wrote it has run; only a volume Disk Atlas itself left open is replayed |
 
 Limits and unsupported features:
 
-- In-place writing is for rewritable media and images; write-once volumes, strategy 4096 and a volume another system left open are read-only for it.
+- In-place writing is for rewritable media and images; mastered (write-protected) discs, write-once volumes, strategy 4096, a revision above 2.60 and a volume that is damaged or that another system left open are read-only for it.
+- A power cut during a rename or move of a file can leave it under both names, with no data lost: either can be removed, and neither is renamed until one is.
 
 ### ISO 9660
 
@@ -859,9 +860,9 @@ Cells where the format has the feature and the crate lacks it or does it in part
 - XFS read Extended attributes: not supported: extended attributes are not read by the read-only mount
 - XFS read Encryption: not supported
 - XFS write Repair inside a write: not supported: contract in Y5 A1, engine work later
-- Btrfs read Snapshots: partial: subvolumes and snapshots are folders of the default subvolume; no snapshot list or read-only view
 - Btrfs read Journal: not supported: log tree replay: a volume not unmounted cleanly may show the state before its last changes
 - Btrfs read Encryption: not supported
+- Btrfs write Snapshots: not supported: snapshots are not created, deleted or rolled back; files in a writable snapshot are written like any others
 - Btrfs write Multi-device: not supported: writing a volume of several devices is refused
 - Btrfs write Repair inside a write: not supported: contract in Y5 A1, engine work later
 - F2FS read Encryption: not supported: encrypted files do not open; names list as base64
@@ -870,7 +871,7 @@ Cells where the format has the feature and the crate lacks it or does it in part
 - F2FS write Repair inside a write: not supported: contract in Y5 A1, engine work later
 - UDF write Rename and move: partial (`release:UDF (in place)`): a power cut during a rename or move can leave the file under both names
 - UDF write Crash safety: partial (`release:UDF (in place)`, `release:UDF VAT and sparable`): replay is the documented first write; see the rename caveat
-- UDF write Repair inside a write: not supported: contract in Y5 A1, engine work later
+- UDF write Repair inside a write: not supported: nothing is repaired: a damaged or inconsistent volume is refused for writing until the disk check of the system that wrote it has run; only a volume Disk Atlas itself left open is replayed
 - ISO 9660 write Create: not supported: an ISO image is authored whole (see atlas-optical); there is no in-place writer
 - EROFS write Create: not supported
 - EROFS write Rename and move: not supported
