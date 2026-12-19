@@ -132,3 +132,10 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: medium
 
 NEXT: M4
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+## M4: the P5 additions for FAT, exFAT, UDF (2026-12-19, WIP, session 1 of M4)
+
+**State at this entry (crates `y5-m` branches, committed, not in `main`; app `writable.rs` edit uncommitted):**
+- `atlas-fat` f2166e6 and later, `atlas-exfat` 8c9d3bc and later, `atlas-udf` 34ab96a: `identity()`, `volume_uuid()`, `health()`, `capabilities()` on read and write mounts, UDF `link_count()`; `write::write_check_with(source, options)` and `write_check` now walk the whole volume as the mount does (the M2/M3 open item); fuzz mount targets read the new calls, write targets call the preflight. Tests: FAT 59, exFAT 76+, UDF 104 passed (fat `health_tests.rs`, exfat `health_tests.rs` + two preflight tests in `repair_tests.rs`, udf `health_tests.rs`).
+- Advisor (opus) at commit time asked for: (1) FAT/exFAT `identity()` must answer from memory: cache on the read mount, `None` on the write mount; (2) UDF `health()` must not say Allowed where the mount refuses `Unsupported` (revision, strategy 4096, PD tables, LVID chain or newer min-write); (3) UDF VAT marker mixes `vat.icb`; (4) landing: crates into `main` first, then app, regenerate `docs/capabilities.md`, grep `Geometry {` literals; (5) verify the saved index for these formats in the app; (6) fuzz 600 s on mount targets too, plus `udf_append`, after the fixes; (7) close-out items.
+- Not done yet: items 1 to 7 above.
