@@ -50,6 +50,8 @@ fn writable_volume(disk: &Arc<dyn BlockTarget>, name: &str) -> Arc<dyn BlockTarg
             (probe(&*pv).unwrap().expect("a PV"), pv)
         })
         .collect();
+    let mut members = members;
+    adopt_orphans(&mut members.iter_mut().map(|(m, _)| m).collect::<Vec<_>>());
     let set = assemble_writable(&members).unwrap();
     assert_eq!(set.state, SetState::Complete);
     let volume = set.volumes.into_iter().find(|v| v.name == name).unwrap();
@@ -66,6 +68,8 @@ fn readable_volume(image: &[u8], name: &str) -> Arc<dyn BlockSource> {
             (probe(&*pv).unwrap().expect("a PV"), pv)
         })
         .collect();
+    let mut members = members;
+    adopt_orphans(&mut members.iter_mut().map(|(m, _)| m).collect::<Vec<_>>());
     let set = assemble(&members).unwrap();
     let volume = set.volumes.into_iter().find(|v| v.name == name).unwrap();
     volume.source.expect("readable")
@@ -100,14 +104,19 @@ fn writes(big: u64) -> Op {
 #[test]
 fn ext4_written_through_lvm_reads_back_and_changes_nothing_else() {
     // (case, the other volume of the group, size of the big file)
-    for (case, other, big) in [("lin2", "second", 12 << 20), ("str2", "plain", 6 << 20)] {
+    for (case, other, big) in [
+        ("lin2", "second", 12 << 20),
+        ("str2", "plain", 6 << 20),
+        // The second PV keeps no metadata copy: it joins the group through the first's text.
+        ("nomda", "", 6 << 20),
+    ] {
         let Some(pvs) = fixture(case) else { return };
         let before: Vec<u8> = pvs.concat();
         let target = Arc::new(MemTarget::new(before.clone()));
         let disk: Arc<dyn BlockTarget> = target.clone();
         let volume = writable_volume(&disk, "data");
         let original = all_of(&*volume);
-        let neighbour = all_of(&*readable_volume(&before, other));
+        let neighbour = (!other.is_empty()).then(|| all_of(&*readable_volume(&before, other)));
 
         let op = writes(big);
         let fs = mount_writable(Arc::clone(&volume), Content::Ext, 0).unwrap();
@@ -120,10 +129,12 @@ fn ext4_written_through_lvm_reads_back_and_changes_nothing_else() {
         let read = crate::fs::ext::mount(readable_volume(&after, "data")).unwrap();
         let problems = ops::verify(&read, &op.after(), true, &own);
         assert!(problems.is_empty(), "{case}: {problems:?}");
-        assert!(
-            all_of(&*readable_volume(&after, other)) == neighbour,
-            "{case}: the other volume"
-        );
+        if let Some(neighbour) = &neighbour {
+            assert!(
+                all_of(&*readable_volume(&after, other)) == *neighbour,
+                "{case}: the other volume"
+            );
+        }
         for n in 0..2 {
             let start = n * PV_LEN as usize;
             assert!(
@@ -132,7 +143,7 @@ fn ext4_written_through_lvm_reads_back_and_changes_nothing_else() {
             );
         }
         // Both disks were written, so both legs were used.
-        for n in 0..2 {
+        for n in 0..if other.is_empty() { 1 } else { 2 } {
             let range = n * PV_LEN as usize..(n + 1) * PV_LEN as usize;
             assert!(after[range.clone()] != before[range], "{case}: PV {n}");
         }
@@ -196,7 +207,8 @@ fn a_cut_during_a_write_through_a_striped_volume_leaves_no_state_a_plain_disk_do
             op.run(fs.as_ref())?;
             fs.writer().expect("writable").close()
         };
-        for mode in [CutMode::Fail, CutMode::DropSilently] {
+        for mode in [CutMode::Fail, CutMode::DropSilently, CutMode::TearSector] {
+            let tear = matches!(mode, CutMode::TearSector);
             // Every state the writer can be cut into on a disk of its own.
             let mut known = std::collections::BTreeSet::new();
             let report = run_crash_cuts(
@@ -205,19 +217,31 @@ fn a_cut_during_a_write_through_a_striped_volume_leaves_no_state_a_plain_disk_do
                 &mut |disk| run(disk),
                 &mut |_, left| {
                     let source = Arc::new(MemSource::new(left.to_vec()));
-                    known.insert(state(source, &op, &own)?);
+                    known.insert(if tear {
+                        state(source, &op, &own).unwrap_or_else(|e| e)
+                    } else {
+                        state(source, &op, &own)?
+                    });
                     Ok(())
                 },
             )
             .unwrap_or_else(|e| panic!("{}: {e}", op.name));
-            assert!(report.is_clean(), "{} ({mode:?}), plain: {report}", op.name);
+            // A torn sector breaks ext's own superblock checksum on a plain disk too: that is
+            // the ext writer's, and only the difference through the volume is looked at.
+            if !tear {
+                assert!(report.is_clean(), "{} ({mode:?}), plain: {report}", op.name);
+            }
             // Through the striped volume, where one write can become several.
             let report = run_crash_cuts(
                 mode,
                 &mut || image.clone(),
                 &mut |disk| run(writable_volume(&disk, "data")),
                 &mut |_, left| {
-                    let got = state(readable_volume(left, "data"), &op, &own)?;
+                    let got = if tear {
+                        state(readable_volume(left, "data"), &op, &own).unwrap_or_else(|e| e)
+                    } else {
+                        state(readable_volume(left, "data"), &op, &own)?
+                    };
                     if known.contains(&got) {
                         Ok(())
                     } else {
@@ -297,4 +321,160 @@ fn a_volume_on_a_partition_writes_inside_the_partition_and_nowhere_else() {
         target.snapshot() == before,
         "a byte outside the volume moved"
     );
+}
+
+/// The members of a group that are fixed VHD files: the volume is written through the image
+/// stack, and neither footer is ever touched.
+#[test]
+fn a_group_on_fixed_vhd_members_is_written_through_and_the_footers_stay() {
+    use crate::fs::writable::open_image_writable;
+    let Some(pvs) = fixture("lin2") else { return };
+    let footer = |size: u64| {
+        let mut f = vec![0u8; 512];
+        f[..8].copy_from_slice(b"conectix");
+        f[8..12].copy_from_slice(&2u32.to_be_bytes());
+        f[12..16].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        f[16..24].copy_from_slice(&u64::MAX.to_be_bytes());
+        f[40..48].copy_from_slice(&size.to_be_bytes());
+        f[48..56].copy_from_slice(&size.to_be_bytes());
+        f[60..64].copy_from_slice(&2u32.to_be_bytes());
+        let sum = !f.iter().fold(0u32, |s, b| s.wrapping_add(u32::from(*b)));
+        f[64..68].copy_from_slice(&sum.to_be_bytes());
+        f
+    };
+    let dir = std::env::temp_dir().join(format!("atlas-lvm-vhd-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut paths = Vec::new();
+    for (n, pv) in pvs.iter().enumerate() {
+        let mut file = pv.clone();
+        file.extend_from_slice(&footer(PV_LEN));
+        let path = dir.join(format!("pv{n}.vhd"));
+        std::fs::write(&path, &file).unwrap();
+        paths.push(path);
+    }
+    let op = writes(2 << 20);
+    let own = {
+        let members: Vec<(Member, Arc<dyn BlockTarget>)> = paths
+            .iter()
+            .map(|path| {
+                let pv = open_image_writable(path, 0, PV_LEN).unwrap();
+                (probe(&*pv).unwrap().expect("a PV"), pv)
+            })
+            .collect();
+        let set = assemble_writable(&members).unwrap();
+        let volume = set.volumes.into_iter().find(|v| v.name == "data").unwrap();
+        assert_eq!(volume.read_only, None);
+        let volume = volume.target.expect("a target");
+        let fs = mount_writable(Arc::clone(&volume), Content::Ext, 0).unwrap();
+        let own = ops::top_names(fs.as_ref()).unwrap();
+        op.run(fs.as_ref()).unwrap();
+        fs.writer().unwrap().close().unwrap();
+        drop(fs);
+        own
+    };
+
+    let files: Vec<Vec<u8>> = paths.iter().map(|p| std::fs::read(p).unwrap()).collect();
+    for (n, file) in files.iter().enumerate() {
+        assert_eq!(file.len() as u64, PV_LEN + 512);
+        assert!(file[PV_LEN as usize..] == footer(PV_LEN)[..], "footer {n}");
+        assert!(
+            file[..DATA_AT] == pvs[n][..DATA_AT],
+            "label and metadata {n}"
+        );
+    }
+    let flat: Vec<u8> = files
+        .iter()
+        .flat_map(|f| f[..PV_LEN as usize].to_vec())
+        .collect();
+    let read = crate::fs::ext::mount(readable_volume(&flat, "data")).unwrap();
+    let problems = ops::verify(&read, &op.after(), true, &own);
+    assert!(problems.is_empty(), "{problems:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A VHDX (or any format that cannot be written) as a member leaves the whole group refused.
+#[test]
+fn a_member_in_a_format_that_cannot_be_written_is_refused_before_anything_opens() {
+    use crate::fs::writable::image_write_check;
+    let dir = std::env::temp_dir().join(format!("atlas-lvm-vhdx-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("pv.vhdx");
+    let mut file = vec![0u8; 1 << 20];
+    file[..8].copy_from_slice(b"vhdxfile");
+    std::fs::write(&path, &file).unwrap();
+    assert!(image_write_check(&path).is_err());
+    assert!(crate::fs::writable::open_image_writable(&path, 0, 1 << 20).is_err());
+    assert!(std::fs::read(&path).unwrap() == file, "the file changed");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The members of a group are sparse qcow2 files: the writes allocate clusters in each image, and
+/// the group reads back through the qcow2 reader (`lin2q-N.qcow2`, made by `qemu-img convert`).
+#[test]
+fn a_group_on_qcow2_members_is_written_through_and_reads_back() {
+    use crate::fs::writable::open_image_writable;
+    let Ok(dir) = std::env::var("DISK_ATLAS_LVM_FIXTURES") else {
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    if !dir.join("lin2q-0.qcow2").exists() {
+        return;
+    }
+    let work = std::env::temp_dir().join(format!("atlas-lvm-qcow2-{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+    let paths: Vec<PathBuf> = (0..2)
+        .map(|n| {
+            let path = work.join(format!("lin2q-{n}.qcow2"));
+            std::fs::copy(dir.join(format!("lin2q-{n}.qcow2")), &path).unwrap();
+            path
+        })
+        .collect();
+    let op = writes(6 << 20);
+    let own = {
+        let mut members: Vec<(Member, Arc<dyn BlockTarget>)> = paths
+            .iter()
+            .map(|path| {
+                let pv = open_image_writable(path, 0, PV_LEN).unwrap();
+                (probe(&*pv).unwrap().expect("a PV"), pv)
+            })
+            .collect();
+        adopt_orphans(&mut members.iter_mut().map(|(m, _)| m).collect::<Vec<_>>());
+        let set = assemble_writable(&members).unwrap();
+        let volume = set.volumes.into_iter().find(|v| v.name == "data").unwrap();
+        assert_eq!(volume.read_only, None);
+        let fs = mount_writable(volume.target.expect("a target"), Content::Ext, 0).unwrap();
+        let own = ops::top_names(fs.as_ref()).unwrap();
+        op.run(fs.as_ref()).unwrap();
+        fs.writer().unwrap().close().unwrap();
+        own
+    };
+
+    // Read back through the qcow2 reader, whole PVs end to end.
+    let flat: Vec<u8> = paths
+        .iter()
+        .flat_map(|path| {
+            let image = crate::image::open(path).unwrap();
+            let mut bytes = vec![0u8; usize::try_from(image.source.len()).unwrap()];
+            image.source.read_at(0, &mut bytes).unwrap();
+            bytes
+        })
+        .collect();
+    assert_eq!(flat.len() as u64, 2 * PV_LEN);
+    let read = crate::fs::ext::mount(readable_volume(&flat, "data")).unwrap();
+    let problems = ops::verify(&read, &op.after(), true, &own);
+    assert!(problems.is_empty(), "{problems:?}");
+    if let Ok(out) = std::env::var("DISK_ATLAS_LVM_OUT") {
+        let out = PathBuf::from(out);
+        std::fs::create_dir_all(&out).unwrap();
+        for (n, path) in paths.iter().enumerate() {
+            std::fs::copy(path, out.join(format!("lin2q-{n}.qcow2"))).unwrap();
+        }
+        let absent = ["by-atlas/goes".to_owned(), "by-atlas/stripes".to_owned()];
+        std::fs::write(
+            out.join("lin2q.expect.json"),
+            op.after().expect_json("lin2q", "ext", &absent),
+        )
+        .unwrap();
+    }
+    std::fs::remove_dir_all(&work).unwrap();
 }

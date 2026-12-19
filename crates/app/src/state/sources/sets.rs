@@ -143,7 +143,7 @@ fn members_again<S: ?Sized + BlockSource>(
     slice: impl Fn(Arc<S>, u64, u64) -> EngineResult<Arc<S>>,
 ) -> EngineResult<Vec<(Member, Arc<S>)>> {
     let mut images: HashMap<&Path, Arc<S>> = HashMap::new();
-    let mut members = Vec::new();
+    let mut found = Vec::new();
     for part in &target.parts {
         if part.group != SourceGroup::DiskImages {
             return Err(Error::unsupported("a volume group on a physical disk"));
@@ -157,14 +157,26 @@ fn members_again<S: ?Sized + BlockSource>(
             }
         };
         let bytes = slice(whole, part.start, part.len)?;
-        let member = member_on(&bytes)?
-            .filter(|member| member.key().as_ref() == Some(&target.key))
-            .ok_or_else(|| {
-                Error::unsupported("the disks of the volume group changed since it was listed")
-            })?;
-        members.push((member, bytes));
+        let member = member_on(&bytes)?.ok_or_else(|| {
+            Error::unsupported("the disks of the volume group changed since it was listed")
+        })?;
+        found.push((member, bytes));
     }
-    Ok(members)
+    layer::adopt_orphans(
+        &mut found
+            .iter_mut()
+            .map(|(member, _)| member)
+            .collect::<Vec<_>>(),
+    );
+    if found
+        .iter()
+        .any(|(member, _)| member.key().as_ref() != Some(&target.key))
+    {
+        return Err(Error::unsupported(
+            "the disks of the volume group changed since it was listed",
+        ));
+    }
+    Ok(found)
 }
 
 fn member_on<S: ?Sized + BlockSource>(bytes: &Arc<S>) -> EngineResult<Option<Member>> {
@@ -282,6 +294,15 @@ pub(super) struct Wanted {
 pub(super) fn wanted_sets(members: &HashMap<DiskId, Vec<MemberAt>>, disks: &[Disk]) -> Vec<Wanted> {
     let mut wanted: Vec<Wanted> = Vec::new();
     let mut prints: Vec<Vec<String>> = Vec::new();
+    // A physical volume with no metadata copy of its own joins the group that lists it.
+    let mut members = members.clone();
+    layer::adopt_orphans(
+        &mut members
+            .values_mut()
+            .flatten()
+            .map(|(member, ..)| member)
+            .collect::<Vec<_>>(),
+    );
     for disk in disks {
         let depth = disk.set.as_ref().map_or(0, |set| set.depth);
         if depth >= MAX_DEPTH {

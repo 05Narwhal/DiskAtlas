@@ -213,6 +213,26 @@ fn a_volume_group_lists_its_volumes_and_says_when_a_disk_is_missing() {
 }
 
 #[test]
+fn a_physical_volume_with_no_metadata_copy_is_listed_under_its_group() {
+    let disks = [
+        disk(1, SourceGroup::DiskImages, None),
+        disk(2, SourceGroup::DiskImages, None),
+    ];
+    let image = atlas_lvm::testing::bare_pv(PV1, 4 << 20, 0xB2);
+    let bare: Arc<dyn BlockSource> = Arc::new(MemSource::new(image));
+    let member = layer::probe(&*bare).unwrap().unwrap();
+    assert!(member.key().is_none());
+    let mut members = HashMap::new();
+    members.insert(DiskId(1), vec![pv(PV0, 0xA1)]);
+    members.insert(DiskId(2), vec![(member, bare, 0)]);
+    let wanted = wanted_sets(&members, &disks);
+    assert_eq!(wanted.len(), 1);
+    let (_, set) = scan_set(&wanted[0], &no_cache());
+    assert_eq!((set.present, set.slots), (2, 2));
+    assert_eq!(set.state, SetState::Complete);
+}
+
+#[test]
 fn a_physical_volume_in_no_group_makes_no_set() {
     // No metadata text: the label and an empty metadata area.
     let image = atlas_lvm::testing::pv(PV0, "", 4 << 20, 0);
