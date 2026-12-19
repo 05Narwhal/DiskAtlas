@@ -547,6 +547,7 @@ mod tests {
         use disk_atlas_lib::fs::native::NativeFs;
         let fs = NativeFs::new(std::env::temp_dir(), "Scratch").expect("folder opens");
         let selection = Selection {
+            source: crate::state::sources::SourceId::for_test(1),
             fs: std::sync::Arc::new(fs),
             items: Vec::new(),
             total_bytes: None,

@@ -38,6 +38,8 @@ pub struct CopiedIn {
     pub bytes: u64,
     pub skipped_links: u64,
     pub skipped_names: u64,
+    /// Items copied without some attributes, named streams or a resource fork.
+    pub without_extras: u64,
 }
 
 /// How a copy to a device is going, after every chunk sent.
@@ -315,6 +317,39 @@ impl PortableWriter {
             bytes: report.bytes,
             skipped_links: report.skipped_links,
             skipped_names: report.skipped_names,
+            without_extras: report.without_extras,
+        })
+    }
+
+    /// Copies rows (node and name) of the other open volume `from` into the folder `dir` of this
+    /// one, with no host folder in between. `progress` returns false to cancel. Blocking.
+    pub fn copy_between(
+        &self,
+        from: &Arc<dyn FileSystem>,
+        dir: NodeId,
+        items: &[(NodeId, String)],
+        progress: &dyn Fn(CopyingIn) -> bool,
+    ) -> Result<CopiedIn, Error> {
+        let Backend::Hfs(fs) = &self.backend else {
+            return Err(Error::unsupported(
+                "copying from a volume onto a phone or camera",
+            ));
+        };
+        let progress = |p: CopyInProgress<'_>| {
+            progress(CopyingIn {
+                bytes_done: p.bytes_done,
+                total_bytes: p.total_bytes,
+                files_done: p.files_done,
+            })
+        };
+        let report = fs.copy_between(from, dir, items, &progress)?;
+        Ok(CopiedIn {
+            files: report.files,
+            folders: report.folders,
+            bytes: report.bytes,
+            skipped_links: report.skipped_links,
+            skipped_names: report.skipped_names,
+            without_extras: report.without_extras,
         })
     }
 
@@ -357,6 +392,7 @@ impl PortableWriter {
             bytes: report.bytes,
             skipped_links: report.skipped_links,
             skipped_names: report.skipped_names,
+            without_extras: report.without_extras,
         })
     }
 
@@ -381,6 +417,7 @@ impl PortableWriter {
             bytes: report.bytes,
             skipped_links: report.skipped_links,
             skipped_names: report.skipped_names,
+            without_extras: report.without_extras,
         })
     }
 }

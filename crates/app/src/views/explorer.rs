@@ -24,6 +24,7 @@ use std::cell::Cell;
 use std::f32::consts::FRAC_PI_2;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use disk_atlas_lib::archive::WriteFormat;
@@ -91,7 +92,9 @@ use crate::state::selection::Selection;
 use crate::state::sources::{Availability, ExtractRequest, SourceId, SourcesEvent};
 use crate::state::spring::{self, Key as SpringKey, SpringState};
 use crate::state::thumbnails::{self, Key, Origin, Thumbnails, Wait, Want};
-use crate::state::transfers::{self, Finished, Place, Spec, Transfers, TransfersEvent, Work};
+use crate::state::transfers::{
+    self, Finished, FromVolume, Place, Spec, Transfers, TransfersEvent, Work,
+};
 use crate::state::view::{ViewEvent, ViewMode, ViewState};
 use crate::state::window_layout::WindowLayout;
 use crate::theme::Glyph;
@@ -577,6 +580,23 @@ enum RenameTarget {
         dir: NodeId,
         name: String,
     },
+}
+
+/// The rows of `selection`, as a copy onto a volume takes them.
+fn rows_of(selection: &transfers::Selection) -> Vec<(NodeId, String)> {
+    selection
+        .items
+        .iter()
+        .map(|item| (item.node, item.name.clone()))
+        .collect()
+}
+
+/// Where the rows of `selection` are read from by a copy onto another volume.
+fn from_volume(selection: &transfers::Selection) -> FromVolume {
+    FromVolume {
+        fs: Arc::clone(&selection.fs),
+        place: selection.from.clone(),
+    }
 }
 
 /// The folder a paste goes into.
@@ -2746,12 +2766,26 @@ impl Explorer {
                     } else if let Some(target) =
                         this.listing.read(cx).portable_row_folder(position, cx)
                     {
-                        if this.refuse_direct_drop(dropped, cx) {
+                        if this.take_dragged_rows(dropped, &target, window, cx) {
                             return;
                         }
                         this.copy_to_device(dropped.paths().to_vec(), target, window, cx);
                     }
                 });
+            let on_rows = cx.listener(move |this, dragged: &DragEntries, window, cx| {
+                crate::state::drag_flight::note_drop();
+                let Some(selection) = dragged.get() else {
+                    return;
+                };
+                let target = if this.drop_is_for_row(position, window, cx) {
+                    this.listing.read(cx).portable_row_folder(position, cx)
+                } else {
+                    this.listing.read(cx).portable_here(cx)
+                };
+                if let Some(target) = target {
+                    this.drop_rows_on(&selection, target, window, cx);
+                }
+            });
             let (mark, colors) = (self.row_mark(position, cx), Theme::get(cx).colors);
             return Some(Box::new(move |element: Stateful<Div>| {
                 let element = element.on_click(on_release_only);
@@ -2760,7 +2794,10 @@ impl Explorer {
                         Some(strength) => dnd::mark(element, &colors, strength),
                         None => element,
                     };
-                    element.on_drop(on_files).on_drop(on_external_files)
+                    element
+                        .on_drop(on_files)
+                        .on_drop(on_external_files)
+                        .on_drop(on_rows)
                 } else {
                     element
                 }
@@ -3326,6 +3363,26 @@ impl Explorer {
         true
     }
 
+    /// Rows of a disk dragged from another of our windows onto a device: copied straight
+    /// across to a writable volume, refused where only host files go. `true` when the drop was
+    /// one of those (the stage stops either way).
+    fn take_dragged_rows(
+        &mut self,
+        dropped: &ExternalPaths,
+        target: &PortableTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(selection) = crate::state::drag_stage::claim(dropped.paths()) else {
+            return false;
+        };
+        if !self.drop_rows_on(&selection, target.clone(), window, cx) {
+            self.ops_notice = Some(dnd::NO_DIRECT_DROP.into());
+            cx.notify();
+        }
+        true
+    }
+
     /// Files from another program dropped in the open folder.
     fn drop_external_here(
         &mut self,
@@ -3342,7 +3399,7 @@ impl Explorer {
             let items = dropped.paths().iter().cloned().map(HostPath::external);
             self.drop_into(items.collect(), dir, window, cx);
         } else if let Some(target) = self.listing.read(cx).portable_here(cx) {
-            if self.refuse_direct_drop(dropped, cx) {
+            if self.take_dragged_rows(dropped, &target, window, cx) {
                 return;
             }
             self.copy_to_device(dropped.paths().to_vec(), target, window, cx);
@@ -3357,9 +3414,13 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) {
         crate::state::drag_flight::note_drop();
-        let dir = HostPath::folder_of(self.listing.read(cx), cx);
-        if let (Some(dir), Some(selection)) = (dir, dragged.get()) {
+        let Some(selection) = dragged.get() else {
+            return;
+        };
+        if let Some(dir) = HostPath::folder_of(self.listing.read(cx), cx) {
             self.copy_out_to(selection, dir.path().to_path_buf(), window, cx);
+        } else if let Some(target) = self.listing.read(cx).portable_here(cx) {
+            self.drop_rows_on(&selection, target, window, cx);
         }
     }
 
@@ -4344,6 +4405,7 @@ impl Explorer {
                 sources: paths,
                 renames,
                 within: Vec::new(),
+                from: None,
             },
             dest: std::path::PathBuf::from(target.label.replace(['/', '\\'], " ")),
             total_bytes: None,
@@ -4356,11 +4418,14 @@ impl Explorer {
         cx.notify();
     }
 
-    /// Rows of a writable volume pasted into a folder of the same volume: a job in the footer's
-    /// queue. A file shares its blocks with the original where the volume can (APFS: instant).
-    fn copy_within_volume(
+    /// Rows of an open volume pasted or dropped into a folder of a writable one: a job in the
+    /// footer's queue. Within one volume (`from` is `None`) a file shares its blocks with the
+    /// original where the volume can (APFS: instant); from another one the bytes go straight
+    /// across.
+    fn copy_rows_into(
         &mut self,
         rows: Vec<(NodeId, String)>,
+        from: Option<FromVolume>,
         target: PortableTarget,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -4382,6 +4447,7 @@ impl Explorer {
                 sources: Vec::new(),
                 renames: Vec::new(),
                 within: rows,
+                from,
             },
             dest: std::path::PathBuf::from(target.label.replace(['/', '\\'], " ")),
             total_bytes: None,
@@ -4392,6 +4458,31 @@ impl Explorer {
         self.transfers
             .update(cx, |transfers, cx| transfers.enqueue_spec(spec, cx));
         cx.notify();
+    }
+
+    /// Rows of an open volume, image or archive dropped on a folder of a writable volume go
+    /// straight across. `false`: the target (a phone or camera) takes host files only. A drop
+    /// back onto the rows' own volume does nothing: there a drag would move, not copy.
+    fn drop_rows_on(
+        &mut self,
+        selection: &transfers::Selection,
+        target: PortableTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !target.writer.is_volume() {
+            return false;
+        }
+        if selection.source != target.source {
+            self.copy_rows_into(
+                rows_of(selection),
+                Some(from_volume(selection)),
+                target,
+                window,
+                cx,
+            );
+        }
+        true
     }
 
     /// The command bar's New > Text file: an empty file in the folder shown, named in place.
@@ -5117,13 +5208,9 @@ impl Explorer {
         ) && *source == target.source
             && target.writer.can_copy_within()
         {
-            let rows: Vec<(NodeId, String)> = selection
-                .items
-                .iter()
-                .map(|item| (item.node, item.name.clone()))
-                .collect();
+            let rows = rows_of(selection);
             let target = target.clone();
-            self.copy_within_volume(rows, target, window, cx);
+            self.copy_rows_into(rows, None, target, window, cx);
             return;
         }
         match file_clipboard::plan(held, dest.kind(), portable::READ_ONLY_WRITE) {
@@ -5133,6 +5220,22 @@ impl Explorer {
                 cx.notify();
             }
             Plan::ReadSystem => self.paste_system(dest, window, cx),
+            Plan::RowsToVolume => {
+                let (PasteDest::Phone(target), Some(Content::Volume { selection, source })) = (
+                    dest,
+                    FileClipboard::current(cx).map(|record| &record.content),
+                ) else {
+                    return;
+                };
+                // The same volume, and it cannot copy within itself without losing something.
+                if *source == target.source {
+                    self.ops_notice = Some(file_clipboard::ROWS_TO_VOLUME.into());
+                    cx.notify();
+                    return;
+                }
+                let (rows, from) = (rows_of(selection), from_volume(selection));
+                self.copy_rows_into(rows, Some(from), target, window, cx);
+            }
             Plan::Host | Plan::HostToPhone => {
                 let Some(Content::Host { items, cut }) =
                     FileClipboard::current(cx).map(|record| &record.content)

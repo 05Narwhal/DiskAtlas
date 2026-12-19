@@ -389,6 +389,18 @@ fn problem_parts(summary: &CopySummary) -> Vec<String> {
         ),
     );
     part(
+        summary.without_extras,
+        format!(
+            "{} {} copied without some attributes or streams",
+            counted(summary.without_extras, "item", "items"),
+            if summary.without_extras == 1 {
+                "was"
+            } else {
+                "were"
+            }
+        ),
+    );
+    part(
         system,
         format!(
             "{} {} left behind",
@@ -466,6 +478,7 @@ pub fn notice_for(kind: Kind, job: JobId, dest: &Path, summary: &CopySummary) ->
         .failed
         .saturating_add(summary.skipped_links)
         .saturating_add(summary.skipped_other)
+        .saturating_add(summary.without_extras)
         > 0;
     if !problems {
         let mut text = format!("{} {} to {place}.", kind.done(), items_text(copied));
@@ -662,6 +675,8 @@ fn options_for(forks: bool, copy_system_items: bool) -> CopyOptions {
 /// its own.
 #[derive(Clone)]
 pub struct Selection {
+    /// The source the rows were selected in: a drop back onto it is not a copy across volumes.
+    pub source: SourceId,
     /// The filesystem the rows belong to.
     pub fs: Arc<dyn FileSystem>,
     /// The selected rows, in display order. In search results too: on a disk a hit's node is the
@@ -733,6 +748,7 @@ impl Selection {
                 path: location.path_names(),
             });
         Some(Self {
+            source,
             fs,
             items,
             total_bytes,
@@ -792,6 +808,15 @@ pub struct Progress {
     pub total_bytes: Option<u64>,
 }
 
+/// The volume, image or archive a copy onto a volume reads its rows from.
+#[derive(Clone)]
+pub struct FromVolume {
+    /// The filesystem the rows belong to.
+    pub fs: Arc<dyn FileSystem>,
+    /// Its device, held while the job runs, and its name for the row's route.
+    pub place: Place,
+}
+
 /// What a job does.
 #[derive(Clone)]
 pub enum Work {
@@ -834,9 +859,12 @@ pub enum Work {
         /// Host items to put on the volume under another name (path, new name): what the user
         /// chose when asked about names the volume cannot hold.
         renames: Vec<(PathBuf, String)>,
-        /// Rows of the same volume (node and name) copied into `dir` instead of host files:
-        /// a file shares its blocks where the volume can (APFS clones).
+        /// Rows of a volume (node and name) copied into `dir` instead of host files. Without
+        /// `from` they are of the same volume, and a file shares its blocks where the volume can
+        /// (APFS clones).
         within: Vec<(NodeId, String)>,
+        /// The other open volume the rows in `within` are read from.
+        from: Option<FromVolume>,
     },
     /// Give the folder `node` of an NTFS volume the permissions `descriptor` and pass them on to
     /// what is inside. The job's destination is only the folder's name, for the words.
@@ -942,6 +970,12 @@ fn devices_of(work: &Work, dest: &Path, place: Option<&Place>) -> Vec<String> {
         .into_iter()
         .collect();
     devices.extend(work.first_host_source().map(device_key));
+    if let Work::CopyIn {
+        from: Some(from), ..
+    } = work
+    {
+        devices.push(from.place.device.clone());
+    }
     // A copy onto a phone has no destination path: `place` is its destination. Nor has a
     // permission change, which stays on its volume.
     if !matches!(work, Work::CopyIn { .. } | Work::Permissions { .. }) {
@@ -962,6 +996,12 @@ fn route_of(work: &Work, dest: &Path, place: Option<&Place>) -> String {
         (Work::Hop(hop @ HopWork::Receive(_)), _) => {
             (hop.device().to_owned(), destination_label(dest))
         }
+        (
+            Work::CopyIn {
+                from: Some(from), ..
+            },
+            _,
+        ) => (from.place.label.clone(), destination_label(dest)),
         (Work::CopyIn { .. }, _) => (host(), destination_label(dest)),
         (Work::Permissions { .. }, Some(place)) => {
             return format!("{} \u{b7} {}", place.label, destination_label(dest));
@@ -1298,8 +1338,9 @@ impl Launch {
                 sources,
                 renames,
                 within,
+                from,
                 ..
-            } => self.copy_in(writer, *dir, sources, renames, within),
+            } => self.copy_in(writer, *dir, sources, renames, within, from.as_ref()),
             Work::Host {
                 items,
                 op,
@@ -1518,6 +1559,7 @@ impl Launch {
         sources: &[PathBuf],
         renames: &[(PathBuf, String)],
         within: &[(NodeId, String)],
+        from: Option<&FromVolume>,
     ) -> Result<Outcome, String> {
         let done_files = std::cell::Cell::new(0u64);
         let total_sent = std::cell::Cell::new(0u64);
@@ -1532,7 +1574,9 @@ impl Launch {
             self.tx.send(Msg::Bytes(p.bytes_done)).ok();
             gate(&self.cancel, &self.pause)
         };
-        let copied = if within.is_empty() && !renames.is_empty() {
+        let copied = if let Some(from) = from {
+            writer.copy_between(&from.fs, dir, within, &progress)
+        } else if within.is_empty() && !renames.is_empty() {
             let renames: std::collections::HashMap<PathBuf, String> =
                 renames.iter().cloned().collect();
             writer.copy_in_renamed(dir, sources, &renames, &progress)
@@ -1612,6 +1656,7 @@ fn summary_of(report: CopiedIn) -> CopySummary {
     summary.bytes = report.bytes;
     summary.skipped_links = report.skipped_links;
     summary.skipped_other = report.skipped_names;
+    summary.without_extras = report.without_extras;
     summary
 }
 
@@ -2063,7 +2108,7 @@ impl Transfers {
                     notice.reveal = Some(made.clone());
                 }
                 // A copy within one volume shares the blocks of its files (design section 10).
-                if matches!(&job.work, Work::CopyIn { within, .. } if !within.is_empty())
+                if matches!(&job.work, Work::CopyIn { within, from: None, .. } if !within.is_empty())
                     && notice.kind == NoticeKind::Done
                 {
                     notice.text = format!("{} Instant (shared until changed).", notice.text);
@@ -2764,6 +2809,7 @@ mod tests {
             })
             .collect();
         let selection = Selection {
+            source: crate::state::sources::SourceId::for_test(1),
             fs: Arc::new(fs),
             items,
             total_bytes: Some(11),

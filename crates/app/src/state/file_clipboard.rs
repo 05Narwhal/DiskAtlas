@@ -161,6 +161,8 @@ pub enum Plan {
     HostToPhone,
     /// The record's rows copied out of their source into the host folder.
     Rows,
+    /// The record's rows copied straight into a folder of another open volume.
+    RowsToVolume,
     /// Read the files on the system clipboard first, then decide again.
     ReadSystem,
     Refuse(&'static str),
@@ -185,7 +187,7 @@ pub fn plan(held: Held, target: Target, phone_refusal: &'static str) -> Plan {
         // A disk takes host files the way a phone does (the same copy-in job).
         (Held::Host { cut: false }, Target::Volume { .. }) => Plan::HostToPhone,
         (Held::Host { cut: true }, Target::Volume { .. }) => Plan::Refuse(CUT_TO_VOLUME),
-        (Held::Volume, Target::Volume { .. }) => Plan::Refuse(ROWS_TO_VOLUME),
+        (Held::Volume, Target::Volume { .. }) => Plan::RowsToVolume,
     }
 }
 
@@ -362,7 +364,7 @@ mod tests {
             into(Held::Host { cut: true }, disk),
             Plan::Refuse(CUT_TO_VOLUME)
         );
-        assert_eq!(into(Held::Volume, disk), Plan::Refuse(ROWS_TO_VOLUME));
+        assert_eq!(into(Held::Volume, disk), Plan::RowsToVolume);
         assert_eq!(
             into(
                 Held::Host { cut: false },

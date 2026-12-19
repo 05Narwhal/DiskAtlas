@@ -940,16 +940,12 @@ impl HfsWriter {
         Some(reinherit(&source, parent?, is_folder))
     }
 
-    /// The raw descriptor of `node` on an NTFS volume; `None` elsewhere or when unreadable.
-    fn ntfs_security_bytes(&self, node: NodeId) -> Option<Vec<u8>> {
-        if self.fs.info().format != Some("NTFS") {
+    /// The raw descriptor of `node` of the NTFS volume `fs`; `None` elsewhere or when unreadable.
+    fn ntfs_security_bytes(fs: &dyn FileSystem, node: NodeId) -> Option<Vec<u8>> {
+        if fs.info().format != Some("NTFS") {
             return None;
         }
-        self.fs
-            .security(node)
-            .ok()
-            .flatten()
-            .map(|raw| raw.to_vec())
+        fs.security(node).ok().flatten().map(|raw| raw.to_vec())
     }
 
     /// The descriptor of `node` on an NTFS volume, parsed; `None` elsewhere or when unreadable.
@@ -986,30 +982,88 @@ impl HfsWriter {
         items: &[(NodeId, String)],
         progress: &dyn Fn(CopyInProgress<'_>) -> bool,
     ) -> Result<CopyInReport> {
+        self.copy_rows(None, dir, items, progress)
+    }
+
+    /// Copies rows (node and name) of the other open volume `from` into the folder `dir` of this
+    /// one, read straight from it, with no host folder in between. Owner, extended attributes and
+    /// named streams go with an item where both volumes are of one format, NTFS permissions
+    /// between NTFS volumes, a resource fork to APFS and NTFS (as `AFP_Resource`). What cannot go
+    /// is counted (`without_extras`). A name this volume cannot hold is left out and counted
+    /// before the first write; names that meet in a volume that ignores case become "name (2)";
+    /// an EFS file is left out (it is never decrypted onto another volume).
+    pub fn copy_between(
+        &self,
+        from: &Arc<dyn FileSystem>,
+        dir: NodeId,
+        items: &[(NodeId, String)],
+        progress: &dyn Fn(CopyInProgress<'_>) -> bool,
+    ) -> Result<CopyInReport> {
+        let other = (!Arc::ptr_eq(from, &self.fs)).then_some(from.as_ref());
+        self.copy_rows(other, dir, items, progress)
+    }
+
+    /// [`copy_within`](Self::copy_within) when `from` is `None`, else
+    /// [`copy_between`](Self::copy_between).
+    fn copy_rows(
+        &self,
+        from: Option<&dyn FileSystem>,
+        dir: NodeId,
+        items: &[(NodeId, String)],
+        progress: &dyn Fn(CopyInProgress<'_>) -> bool,
+    ) -> Result<CopyInReport> {
         let (_gate, writer) = self.write()?;
         Self::allowed(writer, dir, |support| &support.create)?;
+        let format = self.fs.info().format;
+        let source = Side {
+            fs: from.unwrap_or(self.fs.as_ref()),
+            across: from.is_some(),
+            same_format: from.is_none_or(|from| from.info().format == format),
+        };
+        let mut fit = source.across.then_some(Fit {
+            writer,
+            dir,
+            keeps_case: matches!(format, Some("ext" | "Btrfs" | "XFS" | "F2FS")),
+            refused: 0,
+        });
         let mut taken = folded_names(self.fs.as_ref(), dir)?;
-        // Everything is read before the first write (see `plan_within`).
+        // Everything is read before the first write (see `plan_rows`).
         let mut entries = 0usize;
         let mut plans = Vec::with_capacity(items.len());
         for (node, name) in items {
-            let name = free_name(&taken, name)
-                .ok_or_else(|| limit_error("tries for a free name", u64::from(MAX_NAME_TRIES)))?;
+            let free = free_name(&taken, name);
+            let name = match fit.as_mut() {
+                // The name the volume must store is the one with the number.
+                Some(fit) => match free {
+                    Some(free) if fit.stores(&free)? => free,
+                    _ => {
+                        fit.refused = fit.refused.saturating_add(1);
+                        continue;
+                    }
+                },
+                None => free.ok_or_else(|| {
+                    limit_error("tries for a free name", u64::from(MAX_NAME_TRIES))
+                })?,
+            };
             taken.insert(fold(&name));
-            plans.push(self.plan_within(*node, &name, 0, &mut entries)?);
+            plans.push(self.plan_rows(&source, *node, &name, 0, &mut entries, fit.as_mut())?);
         }
         let mut walk = Within {
-            report: CopyInReport::default(),
+            report: CopyInReport {
+                skipped_names: fit.map_or(0, |fit| fit.refused),
+                ..CopyInReport::default()
+            },
             total: plans.iter().map(WithinPlan::bytes).sum(),
             progress,
             copies: std::collections::HashMap::new(),
             written: self.verifies().then(Vec::new),
+            source,
         };
         let dir_security = self.ntfs_descriptor(dir);
         self.dirty.store(true, Ordering::Release);
         let batched = writer.batch(&mut |w| {
             for plan in &plans {
-                self.apply_within(w, plan, dir, dir_security.as_ref(), &mut walk)?;
+                self.apply_rows(w, plan, dir, dir_security.as_ref(), &mut walk)?;
                 walk.report.names.push(plan.name.clone());
             }
             Ok(())
@@ -1031,13 +1085,16 @@ impl HfsWriter {
 
     /// Reads what a copy of `node` needs (kind, size, dates, flags, link target, a folder's
     /// attributes and children, recursively) before the first write: a volume that commits
-    /// before every read (APFS) then commits once for the job, not once per item.
-    fn plan_within(
+    /// before every read (APFS) then commits once for the job, not once per item. `fit` is for a
+    /// copy from another volume.
+    fn plan_rows(
         &self,
+        source: &Side<'_>,
         node: NodeId,
         name: &str,
         depth: usize,
         entries: &mut usize,
+        mut fit: Option<&mut Fit<'_>>,
     ) -> Result<WithinPlan> {
         if depth > MAX_DEPTH {
             return Err(limit_error("folder depth in one copy", MAX_DEPTH as u64));
@@ -1046,7 +1103,7 @@ impl HfsWriter {
         if *entries > MAX_ENTRIES {
             return Err(limit_error("items in one copy", MAX_ENTRIES as u64));
         }
-        let md = self.fs.metadata(node)?;
+        let md = source.fs.metadata(node)?;
         let mut plan = WithinPlan {
             node,
             name: name.to_owned(),
@@ -1058,25 +1115,46 @@ impl HfsWriter {
             },
             hidden: md.flags.contains(EntryFlags::HIDDEN),
             link_target: md.link_target,
-            owner: md.owner,
+            owner: md.owner.filter(|_| source.same_format),
             encrypted: md.flags.contains(EntryFlags::ENCRYPTED),
-            security: self.ntfs_security_bytes(node),
+            security: Self::ntfs_security_bytes(source.fs, node),
             xattrs: Vec::new(),
+            attributes_lost: false,
             children: Vec::new(),
         };
         if md.kind == NodeKind::Directory {
-            plan.xattrs = self.read_xattrs(node);
-            for (child, child_name) in self.children(node)? {
-                plan.children
-                    .push(self.plan_within(child, &child_name, depth + 1, entries)?);
+            if source.same_format {
+                let (xattrs, all) = Self::read_xattrs(source.fs, node);
+                plan.xattrs = xattrs;
+                plan.attributes_lost = !all;
+            } else {
+                plan.attributes_lost = Self::has_xattrs(source.fs, node);
+            }
+            let mut taken = HashSet::new();
+            for (child, child_name) in Self::children(source.fs, node)? {
+                let child_name = match fit.as_deref_mut() {
+                    Some(fit) => match fit.child(&mut taken, child_name)? {
+                        Some(name) => name,
+                        None => continue,
+                    },
+                    None => child_name,
+                };
+                plan.children.push(self.plan_rows(
+                    source,
+                    child,
+                    &child_name,
+                    depth + 1,
+                    entries,
+                    fit.as_deref_mut(),
+                )?);
             }
         }
         Ok(plan)
     }
 
-    /// Writes the copy of the planned item under `parent`. Only writes, except the rare file
-    /// the volume cannot share, which is read and written through.
-    fn apply_within(
+    /// Writes the copy of the planned item under `parent`. Only writes, except a file that is
+    /// read and written through: from another volume, or one this volume cannot share.
+    fn apply_rows(
         &self,
         w: &dyn FileSystemWrite,
         item: &WithinPlan,
@@ -1097,9 +1175,11 @@ impl HfsWriter {
                 if item.hidden {
                     let _ = w.set_attributes(made, FileAttributes(FileAttributes::HIDDEN));
                 }
-                Self::write_xattrs(w, made, &item.xattrs);
+                if !Self::write_xattrs(w, made, &item.xattrs) || item.attributes_lost {
+                    walk.report.without_extras = walk.report.without_extras.saturating_add(1);
+                }
                 for child in &item.children {
-                    self.apply_within(w, child, made, carried.as_ref().or(parent_security), walk)?;
+                    self.apply_rows(w, child, made, carried.as_ref().or(parent_security), walk)?;
                 }
                 Ok(())
             }
@@ -1123,62 +1203,24 @@ impl HfsWriter {
                     walk.report.files = walk.report.files.saturating_add(1);
                     return Ok(());
                 }
-                match w.clone_file(item.node, parent, &item.name) {
-                    Ok(copy) => {
-                        walk.copies.insert(item.node, copy);
+                // Blocks are shared inside one volume only; a node of another volume means
+                // nothing here.
+                let cloned = if walk.source.across {
+                    None
+                } else {
+                    match w.clone_file(item.node, parent, &item.name) {
+                        Ok(copy) => Some(copy),
+                        // The volume cannot share this file (too many pieces): its bytes are
+                        // read and written, with its attributes.
+                        Err(Error::Unsupported(_)) => None,
+                        Err(other) => return Err(other),
                     }
-                    // The volume cannot share this file (too many pieces): its bytes are read
-                    // and written, with its attributes.
-                    Err(Error::Unsupported(_)) => {
-                        let source = self.fs.open(item.node, disk_atlas_lib::fs::Stream::Data)?;
-                        let mut reader = BlockReader { source, pos: 0 };
-                        let mut prints = Fingerprinter::new();
-                        let mut tee;
-                        let data: &mut dyn std::io::Read = if walk.written.is_some() {
-                            tee = Tee::new(&mut reader, &mut prints);
-                            &mut tee
-                        } else {
-                            &mut reader
-                        };
-                        let (base, total, files, progress) = (
-                            walk.report.bytes,
-                            walk.total,
-                            walk.report.files,
-                            walk.progress,
-                        );
-                        let spec = NewFile {
-                            len: item.size,
-                            times: item.times,
-                            unix: item.owner.map(UnixMeta::from),
-                            ..NewFile::default()
-                        };
-                        let made =
-                            w.create_file_with(parent, &item.name, data, &spec, &mut |sent| {
-                                if progress(CopyInProgress {
-                                    bytes_done: base.saturating_add(sent),
-                                    total_bytes: total,
-                                    files_done: files,
-                                    current: &item.name,
-                                }) {
-                                    ControlFlow::Continue(())
-                                } else {
-                                    ControlFlow::Break(())
-                                }
-                            })?;
-                        walk.copies.insert(item.node, made);
-                        if let Some(written) = walk.written.as_mut() {
-                            written.push((made, item.name.clone(), Expected::Tee(prints.finish())));
-                        }
-                        if item.hidden {
-                            let _ = w.set_attributes(made, FileAttributes(FileAttributes::HIDDEN));
-                        }
-                        Self::write_xattrs(w, made, &self.read_xattrs(item.node));
-                        let carried =
-                            self.carried_security(item.security.as_deref(), parent_security, false);
-                        Self::apply_carried(w, made, carried.as_ref());
-                    }
-                    Err(other) => return Err(other),
-                }
+                };
+                let made = match cloned {
+                    Some(copy) => copy,
+                    None => self.write_through(w, item, parent, parent_security, walk)?,
+                };
+                walk.copies.insert(item.node, made);
                 walk.report.files = walk.report.files.saturating_add(1);
                 walk.report.bytes = walk.report.bytes.saturating_add(item.size);
                 Ok(())
@@ -1215,10 +1257,149 @@ impl HfsWriter {
         }
     }
 
+    /// Reads the bytes of the planned file and writes them as a new file under `parent`, then
+    /// what goes with them: hidden, extended attributes, a resource fork and the permissions.
+    fn write_through(
+        &self,
+        w: &dyn FileSystemWrite,
+        item: &WithinPlan,
+        parent: NodeId,
+        parent_security: Option<&NtfsDescriptor>,
+        walk: &mut Within<'_>,
+    ) -> Result<NodeId> {
+        let source = walk
+            .source
+            .fs
+            .open(item.node, disk_atlas_lib::fs::Stream::Data)?;
+        let mut reader = BlockReader { source, pos: 0 };
+        let mut prints = Fingerprinter::new();
+        let mut tee;
+        let data: &mut dyn std::io::Read = if walk.written.is_some() {
+            tee = Tee::new(&mut reader, &mut prints);
+            &mut tee
+        } else {
+            &mut reader
+        };
+        let (base, total, files, progress) = (
+            walk.report.bytes,
+            walk.total,
+            walk.report.files,
+            walk.progress,
+        );
+        let mut sent = |sent: u64| {
+            if progress(CopyInProgress {
+                bytes_done: base.saturating_add(sent),
+                total_bytes: total,
+                files_done: files,
+                current: &item.name,
+            }) {
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(())
+            }
+        };
+        let spec = NewFile {
+            len: item.size,
+            times: item.times,
+            unix: item.owner.map(UnixMeta::from),
+            ..NewFile::default()
+        };
+        let made = w.create_file_with(parent, &item.name, data, &spec, &mut sent)?;
+        if let Some(written) = walk.written.as_mut() {
+            written.push((made, item.name.clone(), Expected::Tee(prints.finish())));
+        }
+        if item.hidden {
+            let _ = w.set_attributes(made, FileAttributes(FileAttributes::HIDDEN));
+        }
+        let mut whole = if walk.source.same_format {
+            let (xattrs, all) = Self::read_xattrs(walk.source.fs, item.node);
+            Self::write_xattrs(w, made, &xattrs) && all
+        } else {
+            !Self::has_xattrs(walk.source.fs, item.node)
+        };
+        whole &= self.copy_fork(w, made, item, walk)?;
+        if !whole {
+            walk.report.without_extras = walk.report.without_extras.saturating_add(1);
+        }
+        let carried = self.carried_security(item.security.as_deref(), parent_security, false);
+        Self::apply_carried(w, made, carried.as_ref());
+        // Writing a stream may have moved the dates.
+        set_dates(
+            w,
+            made,
+            &SetTimes {
+                created: item.times.created,
+                modified: item.times.modified,
+                ..SetTimes::default()
+            },
+        )?;
+        Ok(made)
+    }
+
+    /// The resource fork of the planned file onto its copy `made`: APFS keeps it as the fork,
+    /// NTFS as the stream `AFP_Resource`. `false` when the file has one that did not go.
+    fn copy_fork(
+        &self,
+        w: &dyn FileSystemWrite,
+        made: NodeId,
+        item: &WithinPlan,
+        walk: &Within<'_>,
+    ) -> Result<bool> {
+        if !walk.source.fs.info().resource_forks {
+            return Ok(true);
+        }
+        let fork = match walk
+            .source
+            .fs
+            .open(item.node, disk_atlas_lib::fs::Stream::Resource)
+        {
+            Ok(fork) => fork,
+            Err(Error::NoSuchStream { .. }) => return Ok(true),
+            Err(error) => {
+                tracing::warn!(%error, "a resource fork could not be read");
+                return Ok(false);
+            }
+        };
+        let len = fork.len();
+        if len == 0 {
+            return Ok(true);
+        }
+        if !matches!(self.fs.info().format, Some("APFS" | "NTFS")) {
+            return Ok(false);
+        }
+        let mut reader = BlockReader {
+            source: fork,
+            pos: 0,
+        };
+        let (total, files, progress) = (walk.total, walk.report.files, walk.progress);
+        let base = walk.report.bytes.saturating_add(item.size);
+        let written = w.write_xattr(made, "AFP_Resource", &mut reader, len, &mut |_| {
+            // The fork is not in the total: the bar rests while it goes.
+            if progress(CopyInProgress {
+                bytes_done: base,
+                total_bytes: total,
+                files_done: files,
+                current: &item.name,
+            }) {
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(())
+            }
+        });
+        match written {
+            Ok(()) => Ok(true),
+            Err(error) if refused(&error) => {
+                tracing::warn!(%error, "a resource fork was left out of the copy");
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// The entries of the folder `dir`, as (node, name). Bounded by [`MAX_CHILDREN`].
-    fn children(&self, dir: NodeId) -> Result<Vec<(NodeId, String)>> {
+    fn children(fs: &dyn FileSystem, dir: NodeId) -> Result<Vec<(NodeId, String)>> {
         let mut out = Vec::new();
-        let mut stream = self.fs.read_dir(dir)?;
+        let mut stream = fs.read_dir(dir)?;
         let mut batch = DirBatch::new();
         let mut empty = 0u32;
         loop {
@@ -1248,23 +1429,37 @@ impl HfsWriter {
     }
 
     /// The extended attributes of `node` (name and value), best effort: a copy without one is
-    /// still a copy of the data.
-    fn read_xattrs(&self, node: NodeId) -> Vec<(String, Vec<u8>)> {
+    /// still a copy of the data. The flag is `false` when one could not be read.
+    fn read_xattrs(fs: &dyn FileSystem, node: NodeId) -> (Vec<(String, Vec<u8>)>, bool) {
         const MAX_VALUE: usize = 16 << 20;
-        let Ok(names) = self.fs.xattrs(node) else {
-            return Vec::new();
+        let Ok(names) = fs.xattrs(node) else {
+            return (Vec::new(), false);
         };
-        names
+        let mut all = true;
+        let values = names
             .into_iter()
-            .filter_map(|info| {
-                let value = self.fs.read_xattr(node, &info.name, MAX_VALUE).ok()??;
-                Some((info.name, value))
+            .filter_map(|info| match fs.read_xattr(node, &info.name, MAX_VALUE) {
+                Ok(Some(value)) => Some((info.name, value)),
+                Ok(None) => None,
+                Err(error) => {
+                    tracing::warn!(%error, name = %info.name, "an attribute could not be read");
+                    all = false;
+                    None
+                }
             })
-            .collect()
+            .collect();
+        (values, all)
+    }
+
+    /// Whether `node` has extended attributes or named streams a copy would leave behind.
+    fn has_xattrs(fs: &dyn FileSystem, node: NodeId) -> bool {
+        fs.xattrs(node).map_or(true, |names| !names.is_empty())
     }
 
     /// Writes `attributes` to `to`, best effort (a volume that stores none says `Unsupported`).
-    fn write_xattrs(w: &dyn FileSystemWrite, to: NodeId, attributes: &[(String, Vec<u8>)]) {
+    /// `false` when one did not go.
+    fn write_xattrs(w: &dyn FileSystemWrite, to: NodeId, attributes: &[(String, Vec<u8>)]) -> bool {
+        let mut all = true;
         for (name, value) in attributes {
             if let Err(error) = w.write_xattr(
                 to,
@@ -1274,8 +1469,10 @@ impl HfsWriter {
                 &mut |_| ControlFlow::Continue(()),
             ) {
                 tracing::debug!(%error, name = %name, "an attribute was not copied");
+                all = false;
             }
         }
+        all
     }
 
     /// Writes everything out and marks the volume cleanly unmounted, after the operations
@@ -1441,9 +1638,64 @@ struct Within<'a> {
     /// Verify after write: the files this copy read and wrote, to read back once committed
     /// (`None` when the policy does not ask for it).
     written: Option<Vec<(NodeId, String, Expected)>>,
+    source: Side<'a>,
 }
 
-/// One item of a copy within a volume, read before anything is written.
+/// The volume a copy of rows reads.
+struct Side<'a> {
+    fs: &'a dyn FileSystem,
+    /// Another volume than the one written: its blocks cannot be shared.
+    across: bool,
+    /// Owners, extended attributes and named streams mean the same on both.
+    same_format: bool,
+}
+
+/// What a copy from another volume needs to know about the one written, to name each item
+/// before the first write.
+struct Fit<'a> {
+    writer: &'a dyn FileSystemWrite,
+    dir: NodeId,
+    /// The volume tells "a" from "A".
+    keeps_case: bool,
+    /// Items left out because the volume cannot hold their name.
+    refused: u64,
+}
+
+impl Fit<'_> {
+    /// Whether the volume can store `name` (asked of the folder pasted into: the folders made
+    /// below it do not exist yet).
+    fn stores(&self, name: &str) -> Result<bool> {
+        match self.writer.check_name(self.dir, name) {
+            Ok(()) | Err(Error::AlreadyExists { .. }) => Ok(true),
+            Err(Error::InvalidName { .. }) => Ok(false),
+            Err(other) => Err(other),
+        }
+    }
+
+    /// The name of an item inside a copied folder whose names so far are `taken`; `None` when it
+    /// is left out (counted).
+    fn child(&mut self, taken: &mut HashSet<String>, name: String) -> Result<Option<String>> {
+        let name = if self.keeps_case {
+            Some(name)
+        } else {
+            free_name(taken, &name)
+        };
+        match name {
+            Some(name) if self.stores(&name)? => {
+                if !self.keeps_case {
+                    taken.insert(fold(&name));
+                }
+                Ok(Some(name))
+            }
+            _ => {
+                self.refused = self.refused.saturating_add(1);
+                Ok(None)
+            }
+        }
+    }
+}
+
+/// One item of a copy of rows, read before anything is written.
 struct WithinPlan {
     node: NodeId,
     name: String,
@@ -1460,6 +1712,8 @@ struct WithinPlan {
     /// The NTFS security descriptor of the source, carried to the copy.
     security: Option<Vec<u8>>,
     xattrs: Vec<(String, Vec<u8>)>,
+    /// A folder's attributes that will not go (a file's are read when it is written).
+    attributes_lost: bool,
     children: Vec<WithinPlan>,
 }
 
@@ -2213,6 +2467,302 @@ mod tests {
     /// A copy within an ext volume (Y4 E5): nothing is shared, so a file is read and written
     /// through, and a file and a folder keep mode, owner, an attribute and the ACL; the volume
     /// is clean afterwards.
+    /// Writes the volume a test changed back into a copy of its Windows-made image, under
+    /// `DISK_ATLAS_NTFS_OUT`, for Windows' own `chkdsk` and `icacls`.
+    fn save_for_windows(name: &str, image: &[u8], at: usize, volume: &[u8]) {
+        let Some(out) = std::env::var_os("DISK_ATLAS_NTFS_OUT") else {
+            return;
+        };
+        let mut whole = image.to_vec();
+        whole[at..at + volume.len()].copy_from_slice(volume);
+        std::fs::write(std::path::Path::new(&out).join(name), whole).unwrap();
+    }
+
+    /// Between two NTFS volumes (two copies of Windows' `recycle-item`): owner and explicit
+    /// entries arrive, the destination parent's inheritable ones come in, a named stream goes
+    /// with the file. From an ext volume: a name NTFS cannot hold is left out before the first
+    /// write and names that differ only by case are numbered. Our check is clean at the end.
+    #[test]
+    #[ignore = "needs the Windows-made bases: set DISK_ATLAS_NTFS_BASES"]
+    fn copy_between_ntfs_volumes_carries_the_permissions() {
+        use disk_atlas_lib::fs::NewTimes;
+        use disk_atlas_lib::fs::ntfs::security::{Descriptor, Sid, ace_flags, rights};
+        use disk_atlas_lib::io::block::{BlockTarget, MemTarget};
+
+        let Some(bases) = std::env::var_os("DISK_ATLAS_NTFS_BASES") else {
+            return;
+        };
+        let image = std::fs::read(std::path::Path::new(&bases).join("recycle-item.vhd")).unwrap();
+        let at = (0..image.len() / 512)
+            .map(|sector| sector * 512)
+            .find(|&o| image.get(o + 3..o + 11) == Some(b"NTFS    ".as_slice()))
+            .unwrap();
+        let mount = || {
+            let target = Arc::new(MemTarget::new(image[at..image.len() - 512].to_vec()));
+            let as_target: Arc<dyn BlockTarget> = target.clone();
+            let fs = disk_atlas_lib::fs::writable::mount_writable(
+                as_target,
+                disk_atlas_lib::fs::probe::Content::Ntfs,
+                0,
+            )
+            .unwrap();
+            let writer = HfsWriter::new(Arc::clone(&fs)).expect("mounted for writing");
+            (target, fs, writer)
+        };
+        let (_, source, source_writer) = mount();
+        let (target, fs, writer) = mount();
+        let read = |fs: &Arc<dyn FileSystem>, node| {
+            Descriptor::parse(&fs.security(node).unwrap().unwrap()).unwrap()
+        };
+        let everyone = Sid::parse_str("S-1-1-0").unwrap();
+        let users = Sid::parse_str("S-1-5-32-545").unwrap();
+        let admins = Sid::parse_str("S-1-5-32-544").unwrap();
+        let inherit = ace_flags::OBJECT_INHERIT | ace_flags::CONTAINER_INHERIT;
+
+        // On the source volume: a tree under a parent that passes Everyone on, with one
+        // explicit entry for Users, an owner of its own and a named stream on the file.
+        let top = source_writer.create_folder(source.root(), "from").unwrap();
+        let mut top_d = read(&source, top);
+        top_d.set_rights(&everyone, true, rights::READ, inherit);
+        source_writer
+            .set_security(top, &top_d.to_bytes().unwrap())
+            .unwrap();
+        let src = source_writer.create_folder(top, "src").unwrap();
+        let w = source.writer().unwrap();
+        let body = b"carried";
+        let none = |_: u64| ControlFlow::Continue(());
+        let mut go = none;
+        let file = w
+            .create_file(
+                src,
+                "a.txt",
+                &mut &body[..],
+                body.len() as u64,
+                &NewTimes::default(),
+                &mut go,
+            )
+            .unwrap();
+        w.write_xattr(file, "Zone.Identifier", &mut &b"zone"[..], 4, &mut go)
+            .unwrap();
+        let owner = Sid::parse_str("S-1-5-21-7-7-7-1005").unwrap();
+        for node in [src, file] {
+            let mut d = read(&source, node);
+            d.set_rights(&users, true, rights::MODIFY, 0);
+            d.set_owner(owner.clone());
+            source_writer
+                .set_security(node, &d.to_bytes().unwrap())
+                .unwrap();
+        }
+
+        let to = writer.create_folder(fs.root(), "to").unwrap();
+        let mut to_d = read(&fs, to);
+        to_d.set_rights(&admins, true, rights::READ, inherit);
+        writer.set_security(to, &to_d.to_bytes().unwrap()).unwrap();
+
+        let report = writer
+            .copy_between(&source, to, &[(src, "src".into())], &|_| true)
+            .unwrap();
+        assert_eq!((report.folders, report.files), (1, 1));
+        assert_eq!((report.skipped_names, report.without_extras), (0, 0));
+        let copy = fs.lookup(to, "src").unwrap().unwrap();
+        let copied = fs.lookup(copy, "a.txt").unwrap().unwrap();
+        for node in [copy, copied] {
+            let d = read(&fs, node);
+            assert_eq!(d.owner.as_ref(), Some(&owner), "the owner is the source's");
+            let aces = &d.dacl.acl().unwrap().aces;
+            let has = |sid: &Sid, inherited: bool| {
+                aces.iter()
+                    .any(|a| a.sid.as_ref() == Some(sid) && a.inherited() == inherited)
+            };
+            assert!(has(&users, false), "the explicit entry stays");
+            assert!(has(&admins, true), "the new parent's entry comes in");
+            assert!(!has(&everyone, true), "the old parent's entry goes");
+        }
+        assert_eq!(
+            fs.read_xattr(copied, "Zone.Identifier", 64)
+                .unwrap()
+                .as_deref(),
+            Some(&b"zone"[..])
+        );
+
+        // From ext: what NTFS cannot name stays behind, what meets by case gets a number.
+        let ext_target = Arc::new(MemTarget::new(atlas_ext::test_image::fixture("plain")));
+        let ext: Arc<dyn FileSystem> = Arc::new(
+            atlas_ext::mount_writable(
+                ext_target as Arc<dyn BlockTarget>,
+                atlas_ext::WriteOptions::default(),
+            )
+            .unwrap(),
+        );
+        let e = ext.writer().unwrap();
+        let dir = e
+            .create_dir(ext.root(), "linux", &NewTimes::default())
+            .unwrap();
+        for name in ["a:b", "note", "Note"] {
+            e.create_file(dir, name, &mut &body[..], 7, &NewTimes::default(), &mut go)
+                .unwrap();
+        }
+        let report = writer
+            .copy_between(&ext, to, &[(dir, "linux".into())], &|_| true)
+            .unwrap();
+        assert_eq!((report.folders, report.files), (1, 2));
+        assert_eq!(report.skipped_names, 1);
+        let linux = fs.lookup(to, "linux").unwrap().unwrap();
+        assert_eq!(HfsWriter::children(fs.as_ref(), linux).unwrap().len(), 2);
+
+        writer.close().unwrap();
+        let volume = target.snapshot();
+        save_for_windows("between.vhd", &image, at, &volume);
+        let report = disk_atlas_lib::fs::ntfs::check::check(Arc::new(
+            disk_atlas_lib::io::block::MemSource::new(volume),
+        ));
+        assert!(report.is_clean(), "{:?}", report.problems);
+    }
+
+    /// A copy from one open volume to another reads straight across: data, attributes, the
+    /// resource fork, a symbolic link and a hard-linked pair arrive, a taken name gets a number,
+    /// and the source is not touched.
+    #[test]
+    fn copy_between_apfs_volumes_reads_straight_across() {
+        use disk_atlas_lib::fs::{LinkKind, NewTimes, Stream};
+        let mount = |target| -> Arc<dyn FileSystem> {
+            disk_atlas_lib::fs::writable::mount_apfs_writable(target)
+                .unwrap()
+                .volume(0)
+                .unwrap()
+        };
+        let target = atlas_apfs::testing::fixture_target();
+        let from = mount(atlas_apfs::testing::fixture_target());
+        let to = mount(Arc::clone(&target));
+        let wr = from.writer().unwrap();
+        let t = NewTimes::default();
+        let docs = wr.create_dir(from.root(), "Docs", &t).unwrap();
+        let body = b"some bytes";
+        let file = wr
+            .create_file(docs, "a.txt", &mut &body[..], 10, &t, &mut |_| {
+                ControlFlow::Continue(())
+            })
+            .unwrap();
+        for (name, value) in [("user.note", &b"hello"[..]), ("AFP_Resource", b"the fork")] {
+            wr.write_xattr(file, name, &mut &value[..], value.len() as u64, &mut |_| {
+                ControlFlow::Continue(())
+            })
+            .unwrap();
+        }
+        wr.link(file, docs, "b.txt").unwrap();
+        wr.create_link(
+            docs,
+            "ln",
+            "a.txt",
+            LinkKind::Symlink { directory: false },
+            &t,
+        )
+        .unwrap();
+        let before = HfsWriter::children(from.as_ref(), docs).unwrap();
+        let w = HfsWriter::new(Arc::clone(&to)).unwrap();
+        to.writer()
+            .unwrap()
+            .create_dir(to.root(), "Docs", &t)
+            .unwrap();
+
+        let report = w
+            .copy_between(&from, to.root(), &[(docs, "Docs".to_owned())], &|_| true)
+            .unwrap();
+        assert_eq!(report.names, ["Docs (2)"]);
+        assert_eq!((report.folders, report.files), (1, 3));
+        assert_eq!((report.skipped_names, report.without_extras), (0, 0));
+        let find = |dir: NodeId, name: &str| {
+            HfsWriter::children(to.as_ref(), dir)
+                .unwrap()
+                .into_iter()
+                .find(|(_, n)| n == name)
+                .unwrap_or_else(|| panic!("{name} is missing"))
+                .0
+        };
+        let copy = find(to.root(), "Docs (2)");
+        let made = find(copy, "a.txt");
+        assert_eq!(made, find(copy, "b.txt"), "the pair is one file");
+        let read = |stream, len: usize| {
+            let source = to.open(made, stream).unwrap();
+            assert_eq!(source.len(), len as u64);
+            let mut data = vec![0u8; len];
+            source.read_at(0, &mut data).unwrap();
+            data
+        };
+        assert_eq!(read(Stream::Data, 10), body);
+        assert_eq!(read(Stream::Resource, 8), b"the fork");
+        assert_eq!(
+            to.read_xattr(made, "user.note", 64).unwrap().as_deref(),
+            Some(&b"hello"[..])
+        );
+        assert_eq!(
+            to.metadata(find(copy, "ln"))
+                .unwrap()
+                .link_target
+                .as_deref(),
+            Some("a.txt")
+        );
+        assert_eq!(HfsWriter::children(from.as_ref(), docs).unwrap(), before);
+        let judged = atlas_apfs::check::check(target).unwrap();
+        assert!(judged.errors.is_empty(), "{:?}", judged.errors);
+
+        // Cancelled before the first file: the copy says so and the source is as it was.
+        let cancelled = w.copy_between(&from, to.root(), &[(docs, "Docs".to_owned())], &|_| false);
+        assert!(matches!(cancelled, Err(Error::Cancelled)), "{cancelled:?}");
+    }
+
+    /// Between formats: two names that differ only by case meet in a volume that ignores it, and
+    /// what cannot go with a file is counted.
+    #[test]
+    fn copy_between_formats_numbers_clashing_names_and_counts_what_stays_behind() {
+        use disk_atlas_lib::fs::NewTimes;
+        use disk_atlas_lib::io::block::{BlockTarget, MemTarget};
+        let target = Arc::new(MemTarget::new(atlas_ext::test_image::fixture("plain")));
+        let from: Arc<dyn FileSystem> = Arc::new(
+            atlas_ext::mount_writable(
+                target as Arc<dyn BlockTarget>,
+                atlas_ext::WriteOptions::default(),
+            )
+            .unwrap(),
+        );
+        let to: Arc<dyn FileSystem> = disk_atlas_lib::fs::writable::mount_apfs_writable(
+            atlas_apfs::testing::fixture_target(),
+        )
+        .unwrap()
+        .volume(0)
+        .unwrap();
+        let wr = from.writer().unwrap();
+        let t = NewTimes::default();
+        let dir = wr.create_dir(from.root(), "src", &t).unwrap();
+        for (name, body) in [("note", &b"one"[..]), ("Note", b"two")] {
+            wr.create_file(dir, name, &mut &body[..], 3, &t, &mut |_| {
+                ControlFlow::Continue(())
+            })
+            .unwrap();
+        }
+        let tagged = from.lookup(dir, "note").unwrap().unwrap();
+        wr.write_xattr(tagged, "user.note", &mut &b"x"[..], 1, &mut |_| {
+            ControlFlow::Continue(())
+        })
+        .unwrap();
+        let w = HfsWriter::new(Arc::clone(&to)).unwrap();
+
+        let report = w
+            .copy_between(&from, to.root(), &[(dir, "src".to_owned())], &|_| true)
+            .unwrap();
+        assert_eq!((report.folders, report.files), (1, 2));
+        assert_eq!((report.skipped_names, report.without_extras), (0, 1));
+        let copy = to.lookup(to.root(), "src").unwrap().unwrap();
+        let mut names: Vec<String> = HfsWriter::children(to.as_ref(), copy)
+            .unwrap()
+            .into_iter()
+            .map(|(_, name)| name.to_lowercase())
+            .collect();
+        names.sort();
+        assert_eq!(names.len(), 2);
+        assert!(names[1].ends_with(" (2)"), "{names:?}");
+    }
+
     #[test]
     fn copy_within_an_ext_volume_keeps_mode_owner_and_attributes() {
         use disk_atlas_lib::fs::NewTimes;
@@ -2275,8 +2825,7 @@ mod tests {
             .unwrap();
         assert_eq!((report.folders, report.files), (1, 1));
         assert_eq!(report.names, vec!["e5src (2)".to_owned()]);
-        let copy = w
-            .children(root)
+        let copy = HfsWriter::children(fs.as_ref(), root)
             .unwrap()
             .into_iter()
             .find(|(_, name)| name == "e5src (2)")
@@ -2287,7 +2836,7 @@ mod tests {
             (owner.user, owner.group, owner.mode & 0o7777)
         };
         assert_eq!(facts(copy), (7, 8, 0o750));
-        let inside = w.children(copy).unwrap();
+        let inside = HfsWriter::children(fs.as_ref(), copy).unwrap();
         assert_eq!(inside.len(), 1);
         let (made, name) = &inside[0];
         assert_eq!(name, "a.txt");
@@ -2347,19 +2896,18 @@ mod tests {
             .copy_within(root, &[(folder, "lk".to_owned())], &|_| true)
             .unwrap();
         assert_eq!(report.skipped_links, 0);
-        let copy = w
-            .children(root)
+        let copy = HfsWriter::children(fs.as_ref(), root)
             .unwrap()
             .into_iter()
             .find(|(_, name)| name == "lk (2)")
             .expect("the copy")
             .0;
-        let inside: std::collections::HashMap<String, NodeId> = w
-            .children(copy)
-            .unwrap()
-            .into_iter()
-            .map(|(node, name)| (name, node))
-            .collect();
+        let inside: std::collections::HashMap<String, NodeId> =
+            HfsWriter::children(fs.as_ref(), copy)
+                .unwrap()
+                .into_iter()
+                .map(|(node, name)| (name, node))
+                .collect();
         assert_eq!(inside.len(), 3);
         // One inode with two names, not the source's and not two files.
         assert_eq!(inside["a"], inside["b"]);
@@ -3126,6 +3674,7 @@ mod tests {
         }
 
         writer.close().unwrap();
+        save_for_windows("within.vhd", &image, at, &target.snapshot());
         let report = disk_atlas_lib::fs::ntfs::check::check(Arc::new(
             disk_atlas_lib::io::block::MemSource::new(target.snapshot()),
         ));
@@ -3229,6 +3778,7 @@ mod tests {
         std::fs::remove_dir_all(&host).unwrap();
 
         writer.close().unwrap();
+        save_for_windows("copy-in.vhd", &image, at, &target.snapshot());
         let report = disk_atlas_lib::fs::ntfs::check::check(Arc::new(
             disk_atlas_lib::io::block::MemSource::new(target.snapshot()),
         ));
