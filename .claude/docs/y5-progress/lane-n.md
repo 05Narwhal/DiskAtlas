@@ -235,13 +235,30 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 - In one window a drag from a volume's listing onto a sidebar volume row or the other tab's header copies nothing and says nothing (the sidebar's rows accept drops only for Hop devices, the tab strip has none): question e121920270612e.
 - Ctrl+V pressed right after a click in the sidebar did nothing (focus was in the sidebar); the toolbar's Paste worked.
 
+**As specified, not open.** Drag-out, previews and Quick Look refuse encrypted files, also with a certificate loaded: the N2d row asks for exactly that.
+
 **Open.**
-- missing: a drop target for a volume row or tab in one window (the copy job exists) -> N2e (answer to e121920270612e; it also checks Ctrl+V right after a click in the sidebar)
-- unverified: the paste in light theme and the Transfers row of a disk-to-disk copy in flight (finished before a capture) -> N5
-- missing: drag-out of an encrypted file (`virtual_files.rs`), and a preview of one when its certificate is loaded (a deliberate refusal today) -> N5
-- unverified: the Windows-store provider run on this PC and the `icacls` wording -> Z
-- unverified: the wrong-certificate sentence in a copy's notice after its one-word fix ("the owner's certificate in Settings"; seen dark before the fix, not in light) -> N5
-- carried unchanged from the N2c block: two keys or a recovery agent (N5); attributes beyond hidden, holes, folder dates and the ungated source in a copy of rows (N5); DESX and 3DES on a real file (N5); version 1.1 log, index entries of a free record, alternate-stream cells, NTFS crash safety and RepairInWrite (N5); `health()` and `log_status()` in the app (N6)
+- missing: a drop target on a sidebar volume row in one window (the copy job exists) -> N2e
+- missing: a drop target on a tab header in one window -> N2e
+- missing: Ctrl+V does nothing right after a click in the sidebar -> N2e
+- unverified: the paste between disks in light theme -> N5
+- unverified: the Transfers row of a disk-to-disk copy in flight, which finished before a capture -> N5
+- unverified: the wrong-certificate sentence in a copy's notice since its one-word fix, seen only in dark before the fix -> N5
+- unverified: no image with two keys or a recovery agent, since `cipher /adduser` failed -> N5
+- missing: a copy between or inside NTFS volumes keeps only the hidden attribute and does not count the loss of read-only, system, archive and compressed -> N5
+- missing: a copy between disks does not keep holes, so a sparse file becomes fully allocated -> N5
+- missing: folders get a new modification date in a copy of rows -> N5
+- unverified: a direct delete or rename on a writable source while its copy job runs is not guarded against -> N5
+- unverified: DESX and 3DES files are named and refused, not tried on a real one -> N5
+- missing: a version 1.1 NTFS log is reported and not replayed -> N5
+- unverified: the reader lists index entries whose MFT record is free, which Windows hides -> N5
+- missing: NTFS alternate-stream create and remove cells -> N5
+- missing: the NTFS crash-safety cell -> N5
+- missing: RepairInWrite for NTFS, HFS, HFS+ and APFS -> N5
+- missing: `health()` for a volume read through a replay -> N6
+- missing: `log_status()` shown in the app -> N6
+- unverified: the Windows-store provider has not run on this PC -> Z
+- unverified: the `icacls` wording against our rows -> Z
 
 ```
 NEXT: N2e
