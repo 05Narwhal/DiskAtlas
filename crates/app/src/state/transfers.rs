@@ -522,7 +522,11 @@ pub fn notice_for(kind: Kind, job: JobId, dest: &Path, summary: &CopySummary) ->
         details: Some(Details {
             heading,
             lines: parts.iter().map(|part| capitalised(part)).collect(),
-            failures: summary.first_failures.clone(),
+            failures: summary
+                .first_failures
+                .iter()
+                .map(|(path, text)| (path.clone(), crate::state::efs_keys::reword_failure(text)))
+                .collect(),
             more: summary.failed.saturating_sub(listed),
         }),
     }

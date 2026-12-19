@@ -326,7 +326,12 @@ struct Wanted {
 /// The sentence for a failed load: the engine's errors are wrapped, the
 /// providers' own sentences are shown as they are.
 fn message(error: &anyhow::Error) -> SharedString {
-    if error.downcast_ref::<Error>().is_some() {
+    if let Some(refusal) = error
+        .downcast_ref::<Error>()
+        .and_then(crate::state::efs_keys::refusal)
+    {
+        refusal.into()
+    } else if error.downcast_ref::<Error>().is_some() {
         format!("This file could not be read ({error}).").into()
     } else {
         error.to_string().into()

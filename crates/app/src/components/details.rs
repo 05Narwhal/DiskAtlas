@@ -42,6 +42,7 @@ use crate::format;
 use crate::keymap::{BUTTON, controls, quick_look as actions};
 use crate::preview::highlight::{Span, Token};
 use crate::preview::{Preview, TextPreview};
+use crate::state::efs_keys::{Encryption, KeysChanged};
 use crate::state::facts::{Extra, facts, journal_text, selection_text, size_with_bytes, subtitle};
 use crate::state::listing::{Listing, ReachKey};
 use crate::state::quick_look::{LoadState, QuickLook};
@@ -115,7 +116,7 @@ pub struct Details {
     more_motion: Option<Disclosure>,
     /// The keyboard focus of "More…".
     more_focus: FocusHandle,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl Details {
@@ -131,6 +132,12 @@ impl Details {
             cx.notify();
         });
         let preview_subscription = cx.observe(&quick_look, |_, _, cx| cx.notify());
+        // A certificate added or removed changes what "key loaded" says: read the file again.
+        let keys_subscription = cx.observe_global::<KeysChanged>(|this, cx| {
+            this.requested = None;
+            this.follow_selection(cx);
+            cx.notify();
+        });
         let mut details = Self {
             listing,
             quick_look,
@@ -147,7 +154,7 @@ impl Details {
             more: false,
             more_motion: None,
             more_focus: cx.focus_handle().tab_stop(true),
-            _subscriptions: [subscription, preview_subscription],
+            _subscriptions: [subscription, preview_subscription, keys_subscription],
         };
         details.follow_selection(cx);
         details
@@ -212,7 +219,15 @@ impl Details {
                     let reach = reach.clone();
                     async move {
                         match reach.resolve(fs.as_ref())? {
-                            Some(node) => Ok(Some((node, fs.metadata(node)?))),
+                            Some(node) => {
+                                let metadata = fs.metadata(node)?;
+                                // An EFS file's certificates, read here with the rest of the disk work.
+                                let encryption = metadata
+                                    .flags
+                                    .contains(EntryFlags::ENCRYPTED)
+                                    .then(|| Encryption::of(fs.as_ref(), node));
+                                Ok(Some((node, metadata, encryption)))
+                            }
                             None => Ok::<_, Error>(None),
                         }
                     }
@@ -224,7 +239,7 @@ impl Details {
                     return;
                 }
                 match result {
-                    Ok(Some((node, metadata))) => {
+                    Ok(Some((node, metadata, encryption))) => {
                         this.listing
                             .update(cx, |listing, _| listing.remember_resolved(&reach, node));
                         let extra = Extra {
@@ -236,6 +251,7 @@ impl Details {
                             owner: metadata.owner,
                             attributes: metadata.attributes,
                             compressed: metadata.flags.contains(EntryFlags::COMPRESSED),
+                            encryption,
                         };
                         this.extra = Some((key, extra));
                         cx.notify();
@@ -703,6 +719,9 @@ impl Render for Details {
                 let well = self.preview_well(glyph, &colors, cx);
                 let rows = facts(subject.modified, extra.as_ref(), subject.local_times);
                 let compressed = extra.as_ref().is_some_and(|extra| extra.compressed);
+                let encrypted = extra
+                    .as_ref()
+                    .is_some_and(|extra| extra.encryption.is_some());
                 let codes = extra.as_ref().and_then(|extra| extra.finder_codes);
                 let line = subtitle(
                     &subject.name,
@@ -711,6 +730,7 @@ impl Render for Details {
                     subject.size,
                     subject.browsable,
                     compressed,
+                    encrypted,
                 );
                 if self.column.is_some() {
                     // The preview column: the thumbnail, the name centred, the dates, and the

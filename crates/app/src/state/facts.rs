@@ -33,6 +33,7 @@ use gpui::SharedString;
 use crate::components::storage_bar::{legend, piece_name};
 use crate::format;
 use crate::state::checksum::Checksum;
+use crate::state::efs_keys::Encryption;
 use crate::state::quick_look::FileDetails;
 use crate::state::sources::{DiskId, SourceId};
 
@@ -141,6 +142,8 @@ pub struct Extra {
     pub attributes: Option<u32>,
     /// The filesystem stores the content compressed.
     pub compressed: bool,
+    /// An EFS-encrypted file: whose certificate opens it and whether one is loaded.
+    pub encryption: Option<Encryption>,
 }
 
 /// The line under a name: the kind and, when there is one, the size, and ", compressed" when the
@@ -152,6 +155,7 @@ pub fn subtitle(
     size: Option<u64>,
     browsable: bool,
     compressed: bool,
+    encrypted: bool,
 ) -> String {
     let kind = kind_text(name, kind, codes);
     let mut line = match size.filter(|_| !browsable) {
@@ -160,6 +164,10 @@ pub fn subtitle(
     };
     if compressed {
         line.push_str(", compressed");
+    }
+    if encrypted {
+        line.push_str(", ");
+        line.push_str(crate::state::efs_keys::SUBTITLE_WORD);
     }
     line
 }
@@ -298,6 +306,12 @@ pub fn facts(
         .filter(|&count| count > 0)
     {
         rows.push(("Attributes", SharedString::from(attributes_text(count))));
+    }
+    if let Some(encryption) = extra.and_then(|extra| extra.encryption.as_ref()) {
+        rows.push(("Encrypted", encryption.line()));
+        if let Some(whose) = encryption.certificate() {
+            rows.push(("Certificate", whose));
+        }
     }
     rows
 }
@@ -1452,11 +1466,19 @@ mod tests {
     #[test]
     fn subtitle_for_a_file_with_a_size() {
         assert_eq!(
-            subtitle("a.png", NodeKind::File, None, Some(1_887_437), false, false),
+            subtitle(
+                "a.png",
+                NodeKind::File,
+                None,
+                Some(1_887_437),
+                false,
+                false,
+                false
+            ),
             "PNG image, 1.8 MB"
         );
         assert_eq!(
-            subtitle("README", NodeKind::File, None, Some(0), false, false),
+            subtitle("README", NodeKind::File, None, Some(0), false, false, false),
             "Document, 0 bytes"
         );
     }
@@ -1464,16 +1486,24 @@ mod tests {
     #[test]
     fn subtitle_without_a_size_is_the_kind_alone() {
         assert_eq!(
-            subtitle("a.png", NodeKind::File, None, None, false, false),
+            subtitle("a.png", NodeKind::File, None, None, false, false, false),
             "PNG image"
         );
         assert_eq!(
-            subtitle("Docs", NodeKind::Directory, None, None, true, false),
+            subtitle("Docs", NodeKind::Directory, None, None, true, false, false),
             "Folder"
         );
         // A folder never shows a size, even if the filesystem reports one.
         assert_eq!(
-            subtitle("Docs", NodeKind::Directory, None, Some(96), true, false),
+            subtitle(
+                "Docs",
+                NodeKind::Directory,
+                None,
+                Some(96),
+                true,
+                false,
+                false
+            ),
             "Folder"
         );
     }
@@ -1481,15 +1511,15 @@ mod tests {
     #[test]
     fn subtitle_for_links_and_special_files() {
         assert_eq!(
-            subtitle("l", NodeKind::Symlink, None, None, false, false),
+            subtitle("l", NodeKind::Symlink, None, None, false, false, false),
             "Link"
         );
         assert_eq!(
-            subtitle("l", NodeKind::Symlink, None, None, true, false),
+            subtitle("l", NodeKind::Symlink, None, None, true, false, false),
             "Link"
         );
         assert_eq!(
-            subtitle("dev", NodeKind::Other, None, None, false, false),
+            subtitle("dev", NodeKind::Other, None, None, false, false, false),
             "Special file"
         );
     }
@@ -1503,12 +1533,17 @@ mod tests {
                 None,
                 Some(33_233_920),
                 false,
-                true
+                true,
+                false
             ),
             "Document, 31.7 MB, compressed"
         );
         assert_eq!(
-            subtitle("a.png", NodeKind::File, None, None, false, true),
+            subtitle("a.doc", NodeKind::File, None, None, false, false, true),
+            "Word document, encrypted"
+        );
+        assert_eq!(
+            subtitle("a.png", NodeKind::File, None, None, false, true, false),
             "PNG image, compressed"
         );
     }
@@ -1587,6 +1622,7 @@ mod tests {
             owner: None,
             attributes: None,
             compressed: false,
+            encryption: None,
         }
     }
 
@@ -1710,7 +1746,15 @@ mod tests {
             creator: *b"MSWD",
         });
         assert_eq!(
-            subtitle("Word", NodeKind::File, codes, Some(2_048), false, false),
+            subtitle(
+                "Word",
+                NodeKind::File,
+                codes,
+                Some(2_048),
+                false,
+                false,
+                false
+            ),
             "Application, 2 KB"
         );
     }

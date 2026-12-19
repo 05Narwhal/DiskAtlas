@@ -31,7 +31,12 @@ use std::fmt;
 use std::sync::{Arc, OnceLock, RwLock};
 
 use atlas_fs_core::error::{Error, Result};
+use atlas_fs_core::fs::{FileSystem, NodeId};
 use atlas_ntfs::efs::{self, KeyProvider};
+
+/// The largest `.pfx` taken (a certificate with its chain is a few KiB; the file is hostile
+/// input until it parses).
+pub const MAX_PFX: usize = 1 << 20;
 
 thread_local! {
     static GRANTED: Cell<u32> = const { Cell::new(0) };
@@ -100,6 +105,49 @@ impl fmt::Debug for Keyring {
     }
 }
 
+/// Who can open an encrypted file, and whether the keyring has the key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileKeys {
+    /// The people whose certificates open the file: the name the file records and the
+    /// certificate's SHA-1 hash.
+    pub owners: Vec<(String, Vec<u8>)>,
+    /// The recovery agents' certificates (usually none).
+    pub recovery: usize,
+    /// The keyring holds a key for one of them: a copy out would be read.
+    pub key_held: bool,
+}
+
+/// The certificates the encrypted file `node` wants, read from its `$EFS` record. `None` for a
+/// file that is not encrypted, a volume without EFS, or a record that does not parse. Reading
+/// the record needs no key and unwraps nothing.
+pub fn describe(fs: &dyn FileSystem, node: NodeId) -> Option<FileKeys> {
+    let raw = fs.read_xattr(node, "$EFS", efs::MAX_STREAM).ok()??;
+    let info = efs::parse(&raw).ok()?;
+    let ring = keyring();
+    Some(FileKeys {
+        owners: info
+            .users
+            .iter()
+            .map(|e| (e.name.clone(), e.thumbprint.clone()))
+            .collect(),
+        recovery: info.recovery.len(),
+        key_held: info.entries().any(|e| ring.has_key(&e.thumbprint)),
+    })
+}
+
+/// The first eight hex digits of a certificate hash, to tell two certificates apart on screen.
+pub fn short_thumbprint(thumbprint: &[u8]) -> String {
+    efs::hex(thumbprint.get(..4).unwrap_or(thumbprint))
+}
+
+/// True when `error` is the engine saying an encrypted file has no key to open it with.
+pub fn is_key_error(error: &Error) -> bool {
+    efs::is_key_error(error)
+}
+
+/// What every refusal to read an EFS file for want of a key starts with.
+pub use atlas_ntfs::efs::KEY_ERROR_PREFIX;
+
 /// The process-wide keyring.
 pub fn keyring() -> &'static Arc<Keyring> {
     static KEYRING: OnceLock<Arc<Keyring>> = OnceLock::new();
@@ -141,6 +189,11 @@ impl Keyring {
     /// Adds the keys in a `.pfx` file. The password opens the file and is not kept. A wrong
     /// password is [`Error::WrongPassword`].
     pub fn add_pfx(&self, label: &str, data: &[u8], password: &str) -> Result<SourceInfo> {
+        if data.len() > MAX_PFX {
+            return Err(Error::Unsupported(
+                "that file is too large to be a certificate file".into(),
+            ));
+        }
         let keys = atlas_ntfs::efs_pfx::PfxKeys::from_pkcs12(data, password)?;
         let thumbprints: Vec<Vec<u8>> = keys.thumbprints().map(<[u8]>::to_vec).collect();
         let id = self.push(
@@ -280,6 +333,18 @@ mod tests {
         });
         assert!(!is_granted());
         granted(false, || assert!(!is_granted()));
+    }
+
+    #[test]
+    fn a_certificate_file_that_is_not_one_is_an_error_not_a_panic() {
+        let ring = Keyring::default();
+        assert!(ring.add_pfx("junk.pfx", b"not a pkcs12 file", "x").is_err());
+        assert!(ring.add_pfx("empty.pfx", &[], "").is_err());
+        assert!(
+            ring.add_pfx("huge.pfx", &vec![0x30; MAX_PFX + 1], "x")
+                .is_err()
+        );
+        assert!(ring.is_empty());
     }
 
     #[test]

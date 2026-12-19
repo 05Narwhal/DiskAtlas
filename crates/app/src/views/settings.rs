@@ -65,6 +65,7 @@ use crate::views::log_console::mix;
 /// The key the window's bounds are saved under.
 mod accent;
 mod cards;
+mod efs;
 mod hop;
 mod usage;
 
@@ -569,7 +570,7 @@ pub fn count_in(section: Section, query: &str) -> usize {
         Section::Browsing => actions_for(section, query).len(),
         Section::About => usize::from(about_matches(query)),
         Section::Appearance => usize::from(accent_matches(query)),
-        Section::Disks => usize::from(permission_matches(query)),
+        Section::Disks => usize::from(permission_matches(query)) + usize::from(efs::matches(query)),
         Section::Hop => usize::from(hop::matches(query)),
         Section::General => {
             integration_rows(query).len()
@@ -844,6 +845,8 @@ pub struct SettingsView {
     label_edit: Option<(u8, crate::state::rename::RenameEdit)>,
     /// Hop's name or a paired device's name being typed, and the buttons of the Hop page.
     hop: hop::HopPage,
+    /// The Encrypted files (EFS) card of the Disks page.
+    efs: efs::EfsPage,
     /// Accent picker: the hex being typed, the colour as hue/saturation/value, what is dragged,
     /// and where the square and the strip were last drawn.
     hex_edit: Option<crate::state::rename::RenameEdit>,
@@ -949,6 +952,7 @@ impl SettingsView {
             recorder: None,
             label_edit: None,
             hop: hop::HopPage::new(cx),
+            efs: efs::EfsPage::new(cx),
             hex_edit: None,
             accent_hsv: None,
             accent_drag: None,
@@ -1103,6 +1107,7 @@ impl SettingsView {
         self.recording = None;
         self.label_edit = None;
         self.hop.edit = None;
+        self.efs.cancel();
         self.hex_edit = None;
         self.recorder = None;
     }
@@ -3459,12 +3464,17 @@ over the lazy dog",
                     body = body.child(self.render_actions(Section::General, colors, cx));
                 }
             }
-            Section::Disks if permission_matches(&self.query) => {
-                body = body.child(
-                    Self::card(colors)
-                        .mt(space::S12)
-                        .child(self.render_permission(colors, cx)),
-                );
+            Section::Disks => {
+                if permission_matches(&self.query) {
+                    body = body.child(
+                        Self::card(colors)
+                            .mt(space::S12)
+                            .child(self.render_permission(colors, cx)),
+                    );
+                }
+                if efs::matches(&self.query) {
+                    body = body.child(self.render_efs(colors, cx));
+                }
             }
             _ => {}
         }

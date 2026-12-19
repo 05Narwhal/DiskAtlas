@@ -29,6 +29,7 @@ pub mod device_sizes;
 pub mod dnd;
 pub mod drag_flight;
 pub mod drag_stage;
+pub mod efs_keys;
 pub mod extras;
 pub mod facts;
 pub mod file_clipboard;

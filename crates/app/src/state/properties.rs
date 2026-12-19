@@ -2052,6 +2052,7 @@ impl Properties {
                 metadata.size,
                 browsable,
                 compressed,
+                metadata.flags.contains(EntryFlags::ENCRYPTED),
             )
             .into(),
             name: name.clone(),
@@ -2120,7 +2121,7 @@ impl Properties {
                 } else {
                     None
                 };
-                general_item(
+                let mut state = general_item(
                     &item,
                     &metadata,
                     on_disk.as_ref(),
@@ -2128,7 +2129,18 @@ impl Properties {
                     totals,
                     where_,
                     host,
-                )
+                );
+                // An EFS file says whose certificate opens it and whether one is loaded.
+                if metadata.flags.contains(EntryFlags::ENCRYPTED)
+                    && let SectionState::Ready(rows) = &mut state
+                {
+                    let encryption = crate::state::efs_keys::Encryption::of(fs.as_ref(), node);
+                    rows.push(Fact::new("Encrypted", encryption.line()));
+                    if let Some(whose) = encryption.certificate() {
+                        rows.push(Fact::new("Certificate", whose));
+                    }
+                }
+                state
             });
         }
         if !host {
