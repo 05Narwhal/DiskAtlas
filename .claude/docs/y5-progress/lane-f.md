@@ -122,13 +122,13 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: medium
 
 **Open.**
 
-- missing: UDF replay could drop the second name a cut file rename leaves, as it does for folders (signature: link count 1, two names, volume left open by us); a known limit by e12191812266ff unless the manager answers e1219181658d00 with a unit -> Z
+- missing: UDF replay could drop the second name a cut file rename leaves, as it does for folders (signature: link count 1, two names, volume left open by us); a known limit until then -> M4b
 - missing: the write preflight (`write_check`) of FAT and exFAT skips the whole-volume check -> M4
 - unverified: Windows `chkdsk` on a repaired FAT or exFAT image -> Z
 - unverified: no UDF disc written by macOS or by real Nero or ImgBurn tried (for the no-Mac list) -> Z
-- closed: UDF `RepairInWrite` stays not supported (carried from M1 and M2); the cell note says what is refused instead.
+- unverified: UDF `RepairInWrite` stays not supported (carried from M1 and M2; the cell note says what is refused instead), whether that is acceptable to Julian -> hand-check
 
-**Landed.** `dev` was ahead by W3 part 2 (only `lane-w.md` changed, so the regenerated `capabilities.md` and `Cargo.lock` stand); `y5-m-small` rebased and fast-forwarded into `dev` at 4928b458. `atlas-udf` `y5-m` is an ancestor of its `main` (e26c31a). No answer to e1219181658d00 seen; the cut-rename item stays owned by Z. The `-> M4` item is M4's own `write_check` gap, next to its `health()` verdicts.
+**Landed.** `dev` was ahead by W3 part 2 (only `lane-w.md` changed, so the regenerated `capabilities.md` and `Cargo.lock` stand); `y5-m-small` rebased and fast-forwarded into `dev` at 4928b458. `atlas-udf` `y5-m` is an ancestor of its `main` (e26c31a). The cut-rename item is owned by M4b (manager, e1219191305bbe). The `-> M4` item is M4's own `write_check` gap, next to its `health()` verdicts.
 
 NEXT: M4
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
