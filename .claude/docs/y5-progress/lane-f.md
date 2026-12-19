@@ -87,3 +87,31 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
 NEXT: M3
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+## M3: UDF (2026-12-19, session 2 of M3, stopped by the supervisor at the account limit)
+
+**Done (crate `atlas-udf`, worktree `atlas-udf-y5m`, branch `y5-m`, all committed, NOT yet in `main`):**
+- **Data-loss bug found and fixed:** a volume where two files share a block (bitmap agreeing) was accepted for writing, in place and on VAT discs; removing or overwriting one would free the other's blocks. `Scan` now claims each block once (`write/scan.rs`, `Marks::claim`), so `write_check`, the first write, `mount_append` and `check` all see it; `check_append`'s second pass is gone. Tests: `a_volume_with_two_files_on_one_block_is_refused` (failed before the fix), and `two_files_on_one_data_block_fail` now also asserts `ReadOnly` from `mount_append`.
+- **Images other tools wrote** (`src/tests_compat.rs`, ignored tests, images under `X:\disk-atlas-testing\y5-f\udf-compat` and `udf-kernel`, not in the repo): Windows IMAPI2 1.02 to 2.50 (plain, one bridge) and `genisoimage -udf` (plain, bridge) read back byte for byte and are refused for writing with nothing written; with `-J` genisoimage stores names cut at 64 characters and the kernel reads the same. Kernel-written symlinks and a sparse file read right; that volume passes `write_check`. `genisoimage -udf` stood in for Nero-style tools; no real Nero or ImgBurn image, and no macOS-written disc, was tried.
+- **Matrix and docs:** UDF Browse, ReadData, SparseFiles, SymLinks and the in-place write cells are `real images`; VAT, sparable and append stay `generated images`; coverage, revisions and refusals are in the notes, README ("What it has been tried on") and CHANGELOG. 2.60 in place is accepted but no rewritable 2.60 volume can be made here (mkudffs and Windows 11 cannot).
+- **RepairInWrite (carried from M1 and M2): closed**, it stays not supported and the cell note says what is refused instead.
+- **Known limit (manager decision e12191812266ff):** a cut during a rename or move can leave a file under both names; named in the crate's limits. My premise there was wrong (no intent record is needed, see Open); correction sent as e1219181658d00, not answered yet.
+- **Cells re-run for UDF, FAT, exFAT** (Linux checkers only, `chkdsk` not run this session): `check-linux.sh` on outside images FAT 3/3, exFAT 3/3, UDF 79/79 (with read-back); crash cuts FAT 18/18, exFAT 10/10, UDF 226/226. Every `release:` cell held; FAT and exFAT needed no matrix change.
+
+**Gates:** on the final code: fmt, clippy `-D warnings` (all features), kernel and foreign-image tests, capability test. Full `cargo test` 93 lib tests passed after the `Scan` fix (the timing test that failed last session passes). `clippy --lib` clean on the final writer code. Fuzz: two 10-minute runs on the final code (`/tmp/udf-final-udf_write.log`, `/tmp/udf-final-udf_append.log` in WSL, `-len_control=0`) were still running at this entry, no finding so far; earlier today `udf_write` 13,717 runs at `lim: 4096` and `udf_append` 93,433 runs, both without finding.
+
+**Not done (next session, landing only):**
+1. Read the two fuzz logs' `Done` lines (rerun if missing).
+2. `git -C X:\Documents\Coding\Projects\Libraries\Rust\atlas-udf merge --ff-only y5-m` (run from the main checkout; `git rebase main` in the worktree first).
+3. In `y5-m-small`: rebase on `dev`, regenerate `docs/capabilities.md`, run the capability tests, `cargo test -p disk-atlas-lib udf` and `a_copy_that_reads_back_wrong_stops_and_names_the_file` (in the background: a build took more than 10 minutes), commit, fast-forward `dev`.
+
+**Open.**
+
+- missing: landing of UDF (crate into its `main`, `docs/capabilities.md`, app UDF tests, `dev` fast-forward), steps above -> M3
+- missing: UDF replay could drop the second name a cut file rename leaves, as it does for folders (signature: link count 1, two names, volume left open by us); a known limit by e12191812266ff unless the manager answers e1219181658d00 with a unit -> Z
+- missing: the write preflight (`write_check`) of FAT and exFAT skips the whole-volume check -> M4
+- unverified: Windows `chkdsk` on a repaired FAT or exFAT image -> Z
+- unverified: no UDF disc written by macOS or by real Nero or ImgBurn tried (for the no-Mac list) -> Z
+
+NEXT: M3
+MODEL: sonnet   ADVISOR: opus   EFFORT: medium
