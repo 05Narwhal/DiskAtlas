@@ -47,3 +47,27 @@ Done:
 
 NEXT: V2
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+## V2: write-through checked in the window (2026-12-19, session 3)
+
+Found at the start: the previous session had already run the two app tests (`cargo test -p disk-atlas sets::`: 11 passed), clippy for both crates, regenerated `docs/capabilities.md` and committed (`3e94d521`); in `atlas-lvm` it had also made a raid1 leg that is still being rebuilt unreadable (`249c416`, test in `tests/lvm.rs`) and a group that names a disk or volume twice read only (`8b9b9d6`, test in `tests/write.rs`). Only the progress entry was missing.
+
+Done this session:
+- Built `--features test-driver` and drove a cloaked instance `y5-v` (scratch profile, `experimental.enabled = true` in its settings file; boolean settings are `true`/`false`) on copies of the lin2 images in `X:\disk-atlas-testing\y5-v\ui`. Right-click on the volume `data` of "vglin (LVM)": the menu offers Enable writing; the question names the volume group ("the disk images the group lies on are changed. Do not have the group active on another system while writing is on"); after Enable writing the header says "writing on" and the row "Writing on"; New folder through the pipe wrote "New folder" through the layer; Turn writing off. The two written copies passed `tools\check-ui.sh` (WSL root: `vgck`, `e2fsck -fn`, `big.bin` and `folder/note.txt` hashes, the other volume unchanged; `New folder` is in the listing) -> `check-ui.log` result 0.
+- Screenshots in `X:\disk-atlas-testing\y5-v\shots`: `lvm-write-question-dark/light.png`, `lvm-writing-on-dark/light.png`, `lvm-write-blocked-light.png` (a snapshot origin in `vgcow`: Enable writing is greyed). **Not got:** the tooltip with the reason and a dark blocked shot; hover needs the real mouse and the window is cloaked (PostMessage moves do not hover). The text itself is covered by `sets::tests::what_may_not_be_written_says_why`.
+- A light screenshot of an MD set was not taken (only the dark one exists); low value, left.
+- Gates: `cargo fmt --all --check` clean in both repos, both trees clean.
+
+Left on purpose (recorded, safe by refusal):
+- A PV made with `--pvmetadatacopies 0` carries no metadata, so the app cannot say which group it belongs to (LVM finds it by the UUID listed in the other PVs' metadata): its group shows degraded and is read only. Fix in `atlas-lvm::assemble` plus the grouping step in the app; no data risk.
+- A volume group on a physical disk is read only by Julian's decision (via manager).
+- Thin pools, thin volumes and copy-on-write snapshots are deferred (Julian).
+- TearSector crash cut on the striped volume was not run.
+
+**Open (current, 2026-12-19).**
+- missing: the commit-time advisor call for the writer change (made after this entry, see the next line) -> V2
+- unverified: a physical disk, a real device and a `gptpv` write have not been tried -> hand-check
+- later (not blocking): PV with no metadata copy; blocked tooltip screenshot; light MD set screenshot
+
+NEXT: V3
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
