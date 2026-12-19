@@ -172,3 +172,43 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 NEXT: N2c
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## N2c: the direct copy from one disk into another, built and checked by Windows (2026-12-19)
+
+**Done.** Item (8), Julian's e12161643244bd. Commits `968300e7` and `06f9928b` (rebased onto `dev`). No crate changed.
+- `HfsWriter::copy_between` (and `copy_within`) are one walk, `copy_rows`: read straight from the source volume, image or archive, no host folder. Owner, attributes and named streams go where both formats are equal; NTFS permissions between NTFS volumes (`reinherit`); a resource fork to APFS and NTFS (`AFP_Resource`). No clone across volumes. No new writer operation was added, so the Y4 release bar is not newly triggered.
+- Names the destination cannot store are left out before the first write; names that meet in a volume that ignores case become "name (2)"; EFS files are left out (never decrypted onto another disk).
+- What could not go is counted (`without_extras`) and said in the job's notice.
+- App: paste of a disk's rows into a writable disk, drag and drop between two disk windows or tabs, a `Work::CopyIn { from }` job that holds both devices. Inside one volume that cannot copy within itself (HFS+) the old refusal stays.
+- Two faults found and fixed on the way: a file's length came from its metadata (a source that reports no size would have made an empty copy that still verified), now from the opened stream; a symbolic link to a folder was copied as a link to a file, also in the copy inside one volume.
+- Tests: APFS to APFS (data, fork, attribute, link, hard link, our checker clean), ext to APFS (case clash, attribute counted), both devices held; ignored NTFS test on the Windows-made base (permissions, stream, ext names). Gates: fmt, clippy `-D warnings` with all features, focused tests (31 and 3 ignored NTFS tests run by hand).
+- **Windows** (admin job `20261219-175154-afc`, `X:\disk-atlas-testing\y5-n\oracle\summary.md`): the untouched base, a copy inside a volume, a copy in from a host folder and a copy between volumes are all CLEAN (`chkdsk` exit 0, 0 event 55, the file, stream and `icacls` expectations passed). Images made before the two fixes above; neither changes what those images hold.
+- **Fuzz:** `efs_parse`, WSL, 13,593,508 runs in 601 s, rc 0, no crash.
+
+**Changes during build.** The app side of EFS did not fit: split off as **N2d** (row in the plan, added with `ctl.ps1 -Do add-unit`). Julian's question e12191806137c3 (creative, not blocking): how a finished copy shows what could not go.
+
+**Open.**
+- fixed (2026-12-19): item (8), a direct volume-to-volume copy that carries permissions
+- fixed (2026-12-19): the 10-minute `efs_parse` fuzz run
+- fixed (2026-12-19): Windows' `chkdsk` and `icacls` on an image after a copy-in and a copy inside the volume
+- missing: the app side of EFS (state, certificate picker, `.pfx` password prompt, Settings and Properties lines, dark and light shots; drag-out, previews and Quick Look still refuse encrypted files) -> N2d
+- unverified: paste and drag and drop between volume tabs in the running app (no screenshot; the copy itself is tested below the window) -> N2d
+- missing: Julian's answer to e12191806137c3 applied -> N2d
+- unverified: no image with two keys or a recovery agent (`cipher /adduser` failed) -> N5
+- missing: a copy between or inside NTFS volumes carries only the hidden attribute: read-only, system, archive and compressed are not in `metadata()`, and the loss is not counted (a copy in from the host carries them) -> N5
+- missing: a copy between disks does not keep holes (a sparse file becomes fully allocated: space and speed, rule 11) -> N5
+- missing: folders get a new modification date in a copy of rows -> N5
+- unverified: the copy reads the source without holding its writer's gate, as copy-out does: a direct delete or rename on a writable source while the job runs is not guarded against -> N5
+- unverified: the Windows-store provider has not run on this PC (it needs a certificate import that raises a trust dialog) -> Z
+- unverified: DESX and 3DES files are named and refused, not tried on a real one -> N5
+- unverified: the ACL `icacls` wording against our rows -> Z
+- missing: a version 1.1 NTFS log is reported and not replayed -> N5
+- unverified: the reader lists index entries whose MFT record is free (a torn copy); Windows hides them -> N5
+- missing: NTFS alternate-stream create and remove cells -> N5
+- missing: the NTFS crash-safety cell, and RepairInWrite for NTFS, HFS, HFS+ and APFS -> N5
+- missing: `health()` for a volume read through a replay, and `log_status()` shown in the app -> N6
+
+```
+NEXT: N2d
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
