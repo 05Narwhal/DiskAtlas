@@ -89,3 +89,23 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
 NEXT: W2
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+## W2: Windows Dynamic Disks, part 3 (2026-12-19): done
+
+**Committed** in `Libraries\Rust\atlas-ldm` (`main`, `3331d81`, `c2f1e92`).
+- `tests/windows_write.rs` (ignored, needs the Windows-made images): `atlas-ntfs` writes each operation kind and a file of 60 % of the volume through all 7 writable volumes (simple, spanned, striped) of copies of the images; read back and `check` clean. Second test: each operation kind cut at every member-disk write on two volumes of each release: what is left is always a prefix of the volume's writes, and NTFS calls it crash-safe.
+- Outside checks of what was written (scripts in `X:\disk-atlas-testing\y5-w\`: `ldm-write-check.sh`, `ldm-write-read.sh`, `ldm-base-queue.sh`): `ldmtool` maps the written disks; all 522,455 changed sectors lie inside the written volumes and every extent took writes; Linux `ntfs3` and the Windows NTFS driver (check-win) read every file with the right hash, removed names gone.
+- `chkdsk` (read-only, admin jobs e1219172756a35 and e1219173641435; the queue grew from 7 to 18 images): the 7 written volumes and all 11 unwritten ones report the same single finding, "bad on-disk uppercase table" (these are Server 2003 R2 and 2008 R2 volumes seen by Windows 11), and nothing else. check-win therefore says FAILED for all 18.
+- The cut images were judged by `atlas-ntfs` only, not by an outside checker: the prefix property means the layer makes no state a single disk could not be left in, and the writer's own cuts are Y4's.
+- Write cell raised to *real images*; README and CHANGELOG say what is proven. New test-only dev-dependency: `atlas-ntfs` (MPL-2.0, path only, so publishing drops it).
+- Fuzz (`ldm_assemble`, WSL, `X:\disk-atlas-testing\y5-w\fuzz-ldm.sh`): two 10 minute runs, both exit 0, no crash. The first (12,028 runs) never grew past 17-byte inputs (at most two patches); the second, with `-len_control=0`, ran 13,592 inputs of up to 1536 bytes (cov 1368, ft 2790).
+
+NEXT: W3
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+**Open.**
+- missing: the app does not open dynamic disks, and `docs/capabilities.md` has no LDM row: layer probe in the open path once V1 is on `dev` -> W4
+- missing: writing mirrored volumes is dropped from Y5 (RAID-5 is read only too) -> Julian e1218135613e1e
+- unverified: every image has a clean database: the transaction log and in-between record states are read from the documentation only -> hand-check
+- unverified: sector sizes other than 512 are refused; no image to measure -> hand-check
+- unverified: no dynamic disk made by Windows 10 or 11 has been read; write-through has only been run on copies of the Server 2003 R2 and 2008 R2 images, never on a real disk -> hand-check
