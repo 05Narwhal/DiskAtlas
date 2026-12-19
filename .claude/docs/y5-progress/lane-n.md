@@ -223,24 +223,24 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 - Gates: fmt, clippy `-D warnings` (all features, app and lib), 4 EFS tests in the app (password never in Debug, an oversize or junk file is an error in words, the rows say whether a certificate is loaded).
 
 **Checked after the advisor's review (same day).**
-- **Drag and drop between volumes works between two Disk Atlas windows** (N2c's claim holds): `linux` dragged from a window on `b.vhd` onto the listing of a second window on `a.vhd` (writing on): "Copied 3 items to recycle-item", the folder is there. Dark only.
+- **Drag and drop between volumes: the two-windows part of N2c's claim holds, the two-tabs part does not** (correction to N2c's Done list: `tab_strip.rs` has no drop handling, a drop on a tab header copies nothing). Two windows: `linux` dragged from a window on `b.vhd` onto the listing of a second window on `a.vhd` (writing on): "Copied 3 items to recycle-item", the folder is there. Dark only.
 - **A paste of a 50 MB file from a host folder into `a.vhd`** finished before the first frame could be captured (under 3 s with verify): the toast "Copied 1 item to recycle-item" and the bottom notice are seen, the Transfers row in flight is not (not measured: no speed claim).
-- **Quick Look and the previews now say the true thing** when a certificate is loaded (a bug in my first version: it told the user to add a certificate that was already added): no certificate -> "Add the owner's certificate in Settings > Disks and writing"; a certificate loaded and the read not asked for -> "It is not previewed: copy it out to read it"; certificates loaded and none opens the file -> "None of the loaded certificates opens it". Seen in light with and without the key (shots). `atlas-ntfs` is unchanged by this; `disk-atlas-lib` gets `efs::NOT_ASKED`. Test added for the three wordings.
+- **Quick Look and the previews now say the true thing** when a certificate is loaded (a bug in my first version: it told the user to add a certificate that was already added): no certificate -> "Add the owner's certificate in Settings > Disks and writing"; a certificate loaded and the read not asked for -> "Encrypted files are not previewed" (no promise a copy works: the loaded key may be the wrong one); certificates loaded and none opens the file -> "None of the loaded certificates opens it". Seen in light with and without the key (shots). `atlas-ntfs` is unchanged by this; `disk-atlas-lib` gets `efs::NOT_ASKED`. Test added for the three wordings.
 - **Crate gates for `atlas-ntfs` `38a477a`** (`read_xattr("$EFS")`): `cargo fmt --check`, clippy `-D warnings` with all features and with `--lib` and no features, all clean; the commit changes no capability (a new way to read the same record), so the matrix and README are unchanged.
-- Julian-visible question e121920270612e (technical, not blocking): who adds a drop target on a volume row or tab for one-window use.
+- Question e121920270612e (technical, not blocking): who adds a drop on a tab and on a volume row for one-window use; it is unfinished N2c spec (\"between tabs\"), not a new feature. **Answered** (advisor, 20:29): lane N owns it, as the new unit **N2e** (in the plan).
 
 **Found and not fixed.**
 - In one window a drag from a volume's listing onto a sidebar volume row or the other tab's header copies nothing and says nothing (the sidebar's rows accept drops only for Hop devices, the tab strip has none): question e121920270612e.
 - Ctrl+V pressed right after a click in the sidebar did nothing (focus was in the sidebar); the toolbar's Paste worked.
 
 **Open.**
-- missing: a drop target for a volume row or tab in one window (the copy job exists) -> answer to e121920270612e (recommended: a unit in U)
+- missing: a drop target for a volume row or tab in one window (the copy job exists) -> N2e (answer to e121920270612e; it also checks Ctrl+V right after a click in the sidebar)
 - unverified: the paste in light theme and the Transfers row of a disk-to-disk copy in flight (finished before a capture) -> N5
 - missing: drag-out of an encrypted file (`virtual_files.rs`), and a preview of one when its certificate is loaded (a deliberate refusal today) -> N5
 - unverified: the Windows-store provider run on this PC and the `icacls` wording -> Z
 - carried unchanged from the N2c block: two keys or a recovery agent (N5); attributes beyond hidden, holes, folder dates and the ungated source in a copy of rows (N5); DESX and 3DES on a real file (N5); version 1.1 log, index entries of a free record, alternate-stream cells, NTFS crash safety and RepairInWrite (N5); `health()` and `log_status()` in the app (N6)
 
 ```
-NEXT: N3
+NEXT: N2e
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```

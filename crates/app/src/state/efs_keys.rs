@@ -139,11 +139,11 @@ pub const REFUSAL: &str = "Encrypted with EFS. Add the owner\u{2019}s certificat
 
 /// What a preview says about an encrypted file when a certificate is loaded: previews of
 /// encrypted files are never made on their own (nothing decrypted reaches a cache).
-pub const NOT_PREVIEWED: &str = "Encrypted with EFS. It is not previewed: copy it out to read it.";
+pub const NOT_PREVIEWED: &str = "Encrypted with EFS. Encrypted files are not previewed.";
 
 /// What a file says when certificates are loaded and none of them opens it.
-pub const WRONG_KEY: &str = "Encrypted with EFS. None of the loaded certificates opens it: add the owner\u{2019}s \
-     in Settings \u{203a} Disks and writing.";
+pub const WRONG_KEY: &str = "Encrypted with EFS. None of the loaded certificates opens it: add the \
+     owner\u{2019}s certificate in Settings \u{203a} Disks and writing.";
 
 /// The words for a refused read of an EFS file, from what the keyring holds and whether the
 /// engine refused because the read was not asked for.
@@ -317,6 +317,10 @@ mod tests {
         assert_eq!(words(false, true), REFUSAL);
         assert_eq!(words(false, false), REFUSAL);
         assert!(words(true, true).contains("not previewed"));
+        assert!(
+            !words(true, true).contains("copy"),
+            "no promise a copy would work"
+        );
         assert!(words(true, false).contains("None of the loaded"));
     }
 
