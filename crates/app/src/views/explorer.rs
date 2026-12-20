@@ -1032,6 +1032,8 @@ impl Explorer {
             self.hover = None;
             self.glide = None;
             self.typed.clear();
+            // A refusal belongs to the folder it was said about (another tab included).
+            self.ops_notice = None;
             self.scroll
                 .0
                 .borrow()
