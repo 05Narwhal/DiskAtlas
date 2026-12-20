@@ -70,7 +70,7 @@ use crate::state::sources::{
     is_quiet_role,
 };
 use crate::state::sources::{SourcesEvent, WriteOffer, confirm_text_for};
-use crate::state::view::ViewState;
+use crate::state::view::{ViewMode, ViewState};
 use crate::state::window_layout::WindowLayout;
 use crate::theme::Glyph;
 use crate::theme::{
@@ -1607,9 +1607,18 @@ impl Sidebar {
     }
 
     /// A click on a row leaves the keyboard with the file list, so Ctrl+V and the other file
-    /// keys work right after it. Not while a menu or edit mode needs the sidebar's keys.
-    fn return_focus(&self, window: &mut Window) {
-        if self.editing || self.menu.entity().is_some() || !self.focus.is_focused(window) {
+    /// keys work right after it. Not while a menu or edit mode needs the sidebar's keys, and
+    /// not when another view is where the list would be: focus on a list that is not drawn
+    /// reaches no key binding at all.
+    fn return_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = self.view.read(cx);
+        let list_shown =
+            !view.recycle() && view.disk().is_none() && view.mode() != ViewMode::SpaceMap;
+        if !list_shown
+            || self.editing
+            || self.menu.entity().is_some()
+            || !self.focus.is_focused(window)
+        {
             return;
         }
         if let Some(list) = &self.list_focus {
@@ -3564,7 +3573,10 @@ impl Render for Sidebar {
             .track_focus(&self.focus)
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, window, _| this.return_focus(window)),
+                // After the row's click has run, so the view it opens is the one asked about.
+                cx.listener(|_, _, window, cx| {
+                    cx.defer_in(window, |this, window, cx| this.return_focus(window, cx));
+                }),
             )
             .on_action(cx.listener(Self::open_menu))
             .on_action(cx.listener(Self::context_open))
