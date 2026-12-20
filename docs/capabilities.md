@@ -38,7 +38,7 @@ Each cell says how it is known, weakest first: **n/a** (the format has no such t
 | Windows Imaging (WIM) | archive | atlas-wim | generated images | no writer |
 | Archives (ZIP, TAR, 7z, RAR) | archive | atlas-archive | generated images | partial |
 | GPT, MBR and Apple Partition Map | partition map | atlas-partition | generated images | no writer |
-| Linux MD RAID | layer | atlas-raid | generated images | not supported |
+| Linux MD RAID | layer | atlas-raid | generated images | generated images |
 | LVM2 | layer | atlas-lvm | generated images | generated images |
 | Windows Dynamic Disks | layer | atlas-ldm | real images | real images |
 | Windows Storage Spaces | layer | atlas-spaces | real images | no writer |
@@ -127,8 +127,8 @@ Names: up to 255 UTF-16 units, UTF-16, decomposed form on disk; refused: colon i
 |---|---|---|
 | Browse | generated images (`release:APFS`) | - |
 | Read data | generated images (`release:APFS`) | - |
-| Snapshots | implemented: opened as read-only views | generated images (`release:APFS`) |
-| Clones | implemented: cloned extents | generated images (`release:APFS`) |
+| Snapshots | generated images (`test:a_snapshot_is_listed_and_reads_back`): opened as read-only views; files are restored by copying them out or into the volume | generated images (`release:APFS`): kept unchanged while the volume is written; snapshots are never created or deleted |
+| Clones | implemented: cloned extents | generated images (`release:APFS`): a copy inside one volume shares its blocks; volumes of one container share none, and a file of more than 4,096 extents is copied byte for byte |
 | Sparse files | implemented | - |
 | Compression | implemented: decmpfs through atlas-hfsplus | - |
 | Encryption | implemented: software encryption: password or recovery key; Secure Enclave keys are reported unreadable | generated images (`release:APFS Encrypted`): judged by our check and libfsapfs; no outside checker can exist |
@@ -275,11 +275,11 @@ Limits and unsupported features:
 |---|---|---|
 | Browse | generated images (`release:XFS`) | - |
 | Read data | generated images (`release:XFS`) | - |
-| Journal | not supported: mount() does not replay the log; a volume that was not unmounted cleanly may show the state before its last changes | generated images (`release:XFS`): every operation is one logged transaction; the writer replays what it logged itself |
-| Extended attributes | not supported: extended attributes are not read by the read-only mount | generated images (`release:XFS`) |
-| ACLs | n/a: POSIX ACLs are extended attributes | n/a |
+| Journal | partial (`test:the_reader_reports_a_log_only_linux_can_replay_and_takes_in_its_own`): the log is looked at on every mount: this crate's own unclosed log is taken in, in memory; a log the kernel wrote is reported (JournalState::NotReplayed) and not applied, so the volume shows the state before its last changes | generated images (`release:XFS`): every operation is one logged transaction; the writer replays what it logged itself |
+| Extended attributes | generated images (`test:attributes_and_acls_the_kernel_wrote_read_as_getfattr_shows_them`) | generated images (`release:XFS`) |
+| ACLs | generated images (`test:attributes_and_acls_the_kernel_wrote_read_as_getfattr_shows_them`) | generated images (`test:an_access_list_and_the_mode_stay_in_step`): set, removed and followed by chmod; a new file does not inherit its folder's default list |
 | Compression | n/a | n/a |
-| Encryption | not supported | - |
+| Encryption | n/a: XFS has no encryption feature; an encrypted volume is a layer below it (LUKS) | n/a |
 | Create | - | generated images (`release:XFS`): xfs_repair -n and the kernel mount |
 | Rename and move | - | generated images (`release:XFS`) |
 | Remove | - | generated images (`release:XFS`) |
@@ -704,10 +704,10 @@ Limits and unsupported features:
 
 | Feature | Read | Write |
 |---|---|---|
-| Read data | partial (`test:mdadm_arrays_match_what_mdadm_says`): RAID 1 only; other levels are recognised and reported, not read | - |
-| Multi-device | partial (`test:mdadm_arrays_match_what_mdadm_says`): superblocks 0.90, 1.0, 1.1 and 1.2; RAID 1 assembly, degraded too | - |
-| Check | generated images (`test:damaged_superblocks_stay_members_but_take_no_part`): superblock checksums, slot and data bounds, stale and rebuilding members | - |
-| Overwrite | - | not supported |
+| Read data | generated images (`test:every_level_reads_like_the_kernel_complete_and_degraded`): RAID 0, 1, 4, 5, 6 and 10, every layout mdadm makes, byte for byte against what the kernel read from 50 mdadm-made arrays, with every single member left out (every pair for RAID 6 and 10); a parity array that was not shut down cleanly is not rebuilt; reshaping, journals not yet replayed and unknown features are refused | - |
+| Multi-device | generated images (`test:mdadm_arrays_match_what_mdadm_says`): superblocks 0.90, 1.0, 1.1 and 1.2; members grouped by array, stale and rebuilding members left out, degraded arrays named | - |
+| Check | generated images (`test:damaged_superblocks_stay_members_but_take_no_part`): superblock checksums, slot, size and chunk bounds, stale and rebuilding members | - |
+| Overwrite | - | generated images (`test:random_writes_match_a_model_and_touch_only_the_data_areas`): RAID 0, 1 and 10 of a complete, clean array with no bitmap or journal, into the data areas only; RAID 1 and 10 are marked dirty (superblocks, all members alike) before the first write and clean after the flush, so a cut is resynchronised by Linux; the kernel's own check finds no mismatch; parity arrays and arrays with a write-intent bitmap stay read only |
 
 ### LVM2
 
@@ -869,9 +869,7 @@ Cells where the format has the feature and the crate lacks it or does it in part
 - ext2, ext3 and ext4 read Encryption: not supported: fscrypt folders are not opened
 - ext2, ext3 and ext4 write Crash safety: partial (`release:ext2`, `release:ext3`, `release:ext4`): a torn write of the 1 KiB superblock on a one-group volume has no backup and cannot be repaired (as for the kernel)
 - ext2, ext3 and ext4 write Repair inside a write: not supported: contract in Y5 A1, engine work later
-- XFS read Journal: not supported: mount() does not replay the log; a volume that was not unmounted cleanly may show the state before its last changes
-- XFS read Extended attributes: not supported: extended attributes are not read by the read-only mount
-- XFS read Encryption: not supported
+- XFS read Journal: partial (`test:the_reader_reports_a_log_only_linux_can_replay_and_takes_in_its_own`): the log is looked at on every mount: this crate's own unclosed log is taken in, in memory; a log the kernel wrote is reported (JournalState::NotReplayed) and not applied, so the volume shows the state before its last changes
 - XFS write Repair inside a write: not supported: contract in Y5 A1, engine work later
 - Btrfs read Journal: not supported: log tree replay: a volume not unmounted cleanly may show the state before its last changes
 - Btrfs read Encryption: not supported
@@ -905,9 +903,6 @@ Cells where the format has the feature and the crate lacks it or does it in part
 - QEMU qcow2 write Crash safety: partial (`release:qcow2`): qemu-img check reports leaks only after cuts (exit 3), as qemu's own writers do
 - Windows Imaging (WIM) read Symbolic links: partial: reparse points are listed with their target; never followed
 - Archives (ZIP, TAR, 7z, RAR) write Create: partial: creation exists in part (crates/lib/src/archive/write.rs): lane R finds out what, then builds ZIP, 7z and TAR
-- Linux MD RAID read Read data: partial (`test:mdadm_arrays_match_what_mdadm_says`): RAID 1 only; other levels are recognised and reported, not read
-- Linux MD RAID read Multi-device: partial (`test:mdadm_arrays_match_what_mdadm_says`): superblocks 0.90, 1.0, 1.1 and 1.2; RAID 1 assembly, degraded too
-- Linux MD RAID write Overwrite: not supported
 - Windows Dynamic Disks read Check: partial (`test:hostile_databases_are_refused`): header and table-of-contents checksums, record bounds, overlapping partitions
 - Windows Storage Spaces read Check: partial (`test:hostile_pools_are_refused`): header checksums, record bounds, extents inside their disks
 - Optical drives and burning write Burn on a real drive: not supported: a real burner is a hand-check (no burner to test on)
