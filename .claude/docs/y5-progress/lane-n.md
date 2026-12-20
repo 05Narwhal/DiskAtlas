@@ -278,10 +278,11 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
 **For the manager.** The supervisor's launch line for this unit arrived as a message inside the running session; it was not run (one lane N process, checked).
 
+**Seen, not changed (older than this unit).** A refusal line stays at the bottom after changing tab or folder, until the next file operation. Asked as e1220151623960 (creative, not blocking): clear it on a folder change, or leave it.
+
 **Open.**
 - unverified: a drag from another program onto a volume row or tab header was not driven (a drag of this computer's files from our own listing was) -> Z
 - unverified: a drop onto a phone or camera row, which takes files of this computer only, needs a device -> Z
-- missing: a refusal line stays on screen after changing tab or folder, until the next file operation (seen with the read-only line, older than this unit) -> Z
 
 ```
 NEXT: N3
