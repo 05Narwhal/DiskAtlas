@@ -308,7 +308,7 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 - No clone from a snapshot into the live volume: restore copies the bytes (macOS offers no per-file clone across a snapshot mount either). It would be a new writer operation with the Y4 bar; the advisor's note: the +1 `KIND_UPDATE` path is unmeasured with apfsck.
 - No "Restore" menu command (put back into the original folder): that would be new behaviour; a next session may ask Julian as `-Category scope`, not blocking.
 
-**Left for the next N3 session.** Rebase `y5-n-ntfs` onto `dev` (now at 2f8a430a, W4) and re-run the gates, then the hand-off to N4. The advisor's approach call was made; no commit-time call is needed (no writer change).
+**Finished (2026-12-20, second session).** `y5-n-ntfs` rebased onto `dev` (2f8a430a, W4) without conflicts; fmt, clippy `-D warnings` (workspace, all targets, all features: clean; the one cargo note is a dependency's future-incompat), 7 `capab` tests and the snapshot test pass. Hand-off to N4.
 
 **Open.**
 - unverified: "Copy to this computer" from a snapshot was not driven on screen -> N5
