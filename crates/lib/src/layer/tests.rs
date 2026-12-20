@@ -265,7 +265,11 @@ fn a_mirror_is_written_through_both_legs_and_an_unclean_one_says_why_not() {
             sb.role = u16::from(n);
             sb.device = [n + 1; 16];
             let leg = Arc::new(MemTarget::new(sb.image()));
-            (probe(&*leg).unwrap().unwrap(), leg as Arc<dyn BlockTarget>)
+            let as_source: Arc<dyn BlockSource> = leg.clone();
+            (
+                probe(&as_source).unwrap().unwrap(),
+                leg as Arc<dyn BlockTarget>,
+            )
         })
         .collect();
     let set = assemble_writable(&legs).unwrap();
