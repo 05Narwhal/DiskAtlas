@@ -3083,6 +3083,12 @@ impl Sources {
                     Some(existing) => existing,
                     None => this.add_snapshot(&parent, id, opened),
                 };
+                // Writing went on or off while it opened: it was opened from the old view.
+                if let Some(now) = this.source(volume).map(|source| Arc::clone(&source.fs))
+                    && !Arc::ptr_eq(&now, &parent.fs)
+                {
+                    this.reopen_snapshots(volume, &now, cx);
+                }
                 cx.emit(SourcesEvent::Changed);
                 if this.snapshot_request == request {
                     cx.emit(SourcesEvent::Selected(added));
@@ -3143,6 +3149,16 @@ impl Sources {
         });
         self.snapshot_sources.insert((parent.id, id), source_id);
         source_id
+    }
+
+    /// The snapshot source `id` could not be opened again: it says so instead of reading a view
+    /// that goes stale.
+    fn fail_snapshot(&mut self, id: SourceId, error: &Error) {
+        if let Some(source) = self.items.iter_mut().find(|source| source.id == id) {
+            source.fs = Unavailable::arc(&source.label);
+            source.availability =
+                Availability::Failed(format!("This snapshot could not be read ({error}).").into());
+        }
     }
 
     /// Asks every browsable volume in `volumes` for its snapshots, on the background executor,
@@ -5585,6 +5601,25 @@ mod tests {
         sources.update(cx, |sources, cx| sources.open_snapshot(volume, 3, cx));
         assert_eq!(selected.borrow().last(), Some(&failed));
         assert_eq!(cx.update(|cx| sources.read(cx).items().len()), count);
+
+        // Writing turned on or off gives the volume another filesystem: its open snapshots are
+        // opened again from it.
+        let before = cx.update(|cx| Arc::clone(&sources.read(cx).source(opened).unwrap().fs));
+        sources.update(cx, |sources, cx| {
+            let fs: Arc<dyn FileSystem> = Arc::new(Snapshotted);
+            sources
+                .items
+                .iter_mut()
+                .find(|source| source.id == volume)
+                .unwrap()
+                .fs = Arc::clone(&fs);
+            sources.swap_fs_in_windows(volume, &fs, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let now = &sources.read(cx).source(opened).unwrap().fs;
+            assert!(!Arc::ptr_eq(&before, now));
+        });
     }
 
     #[test]

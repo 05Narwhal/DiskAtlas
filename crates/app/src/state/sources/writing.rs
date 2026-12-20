@@ -40,6 +40,8 @@ use disk_atlas_lib::fs::writable::{
 use disk_atlas_lib::io::block::{BlockTarget, Slice, WritableSlice};
 use gpui::App;
 
+use crate::platform::guarded::SpawnCaught;
+
 use super::sets::{self, SetTarget};
 
 use super::{
@@ -3000,6 +3002,59 @@ impl Sources {
                 }
             });
         }
+        self.reopen_snapshots(id, fs, cx);
+    }
+
+    /// Opens the snapshots of `volume` that are open again, from `fs`, its new filesystem. A
+    /// snapshot is read through the volume's maps, which writing copies and reuses: one held
+    /// on the view from before would come to read other blocks.
+    pub(in crate::state) fn reopen_snapshots(
+        &mut self,
+        volume: SourceId,
+        fs: &Arc<dyn FileSystem>,
+        cx: &mut Context<Self>,
+    ) {
+        let open: Vec<(SourceId, u64)> = self
+            .items
+            .iter()
+            .filter(|source| source.availability.is_browsable())
+            .filter_map(|source| {
+                let of = source.snapshot.filter(|of| of.volume == volume)?;
+                Some((source.id, of.id))
+            })
+            .collect();
+        if open.is_empty() {
+            return;
+        }
+        let fs = Arc::clone(fs);
+        cx.spawn(async move |this, cx| {
+            let reader = Arc::clone(&fs);
+            let opened = cx
+                .background_executor()
+                .spawn_caught("snapshot reopen", async move {
+                    open.into_iter()
+                        .map(|(source, id)| (source, reader.open_snapshot(id)))
+                        .collect::<Vec<_>>()
+                })
+                .await
+                .unwrap_or_default();
+            this.update(cx, |this, cx| {
+                // The volume moved on again: the reopening for that one does it.
+                if !this.source(volume).is_some_and(|v| Arc::ptr_eq(&v.fs, &fs)) {
+                    return;
+                }
+                for (source, opened) in opened {
+                    match opened {
+                        Ok(snapshot) => this.put_fs(source, snapshot, cx),
+                        Err(error) => this.fail_snapshot(source, &error),
+                    }
+                }
+                cx.emit(SourcesEvent::Changed);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Takes the writers of the volumes of `disk` out of the list, for a closing that is done
