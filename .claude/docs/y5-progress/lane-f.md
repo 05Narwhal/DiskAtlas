@@ -183,3 +183,23 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
 NEXT: M4b
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+## M4b: UDF cut file rename (2026-12-20, session 2 of M4b)
+
+**Done (crate `atlas-udf` 763f9c6 on `main`; app f0ef4f28 on `y5-m-small`):**
+- Replay keeps exactly one name of a file a cut rename left under two (link count 1, two names): the name the file had or the one it was getting, as it already did for folders. `remove_name` never takes the other name of such a file. Tests: the replay itself cut at every step (`a_cut_file_rename_loses_one_name_and_never_the_file` and the replay cut suites), an outside-written cut image (`fixtures/cut-rename.img.zst`, marked two-name), and the `udf_write` fuzz target now lays a volume with a file under two names.
+- Capability cells (`Rename and move`, `Crash safety`) are now `real images` with the test named; the crate limit, README and `docs/capabilities.md` say the next write's replay keeps one name. The app page was regenerated after the rebase onto V2 (the conflict in `docs/capabilities.md` was the generated file; taken from `dev` and regenerated, V2's rows are intact).
+- Gates: crate fmt, clippy `-D warnings` (all features and `--lib`), `cargo test --lib`; app: fmt, `capabilit` (7).
+- Fuzz (WSL kali-linux, `atlas-udf` 763f9c6, 300 s each, `lim: 1048576`, no crash): `udf_mount` 205,578 runs, `udf_write` 13,976, `udf_append` 58,163.
+
+**Open.**
+
+- unverified: the sampled branch of the FAT change marker (a FAT over 64 MiB) and a large exFAT bitmap have no test -> Z
+- unverified: `identity` for a UDF volume in the app (saved index round trip) -> Z
+- unverified: the preflight's cost on a large volume, and that `read_check` runs off the UI thread -> Z
+- unverified: a sparable UDF volume whose packets are not whole sectors of the target is `Allowed` by `health()` and refused by the mount -> Z
+- unverified: Windows `chkdsk` on a repaired FAT or exFAT image -> Z
+- unverified: no UDF disc written by macOS or by real Nero or ImgBurn tried (no-Mac list) -> Z
+- unverified: UDF `RepairInWrite` stays not supported, whether that is acceptable to Julian -> hand-check
+
+**Hand-off.** NEXT: LANE-DONE (the cut-rename item is closed).
