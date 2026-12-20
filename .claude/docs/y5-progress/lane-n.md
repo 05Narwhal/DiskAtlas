@@ -264,3 +264,26 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 NEXT: N2e
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## N2e: drop between volumes in one window (2026-12-20)
+
+**Done.** The app side, seen in the running window, dark and light (shots in `X:\disk-atlas-testing\y5-n\shots-n2e\`, two scratch NTFS images, scratch profile).
+- A drag from a volume's listing drops on another volume's **sidebar row** (`d06`/`d07`, `l01`/`l02`) and on a **tab header** (`d11`/`d12`, `l05`/`l06`): the existing copy job and notice. The paste's refusals: a read-only target says "... is read-only: nothing can be added to it." (`d15`, `l07`).
+- A tab showing a folder of this computer takes rows as a copy out (`d21`: "Copied 3 items to drop-host-n2e"). Files of this computer dropped on a volume row copy in (`l12`). Dark only for the first, light only for the second.
+- The fill **fades in** (`motion::QUICK`, 90 ms): the screen pixel of the row polled while a held drag entered it showed in-between colours in two runs.
+- **Ctrl+V right after a click in the sidebar** pastes (`d08`, `l03`). The sidebar hands the keyboard back only when the file list is on screen; after a click on a disk row, Ctrl+T still works (`l09`).
+- Gates: fmt, clippy `-D warnings` (app, all features), 6 `dnd` tests. Only `crates/app` changed, no write path.
+
+**As specified, not open.** A drop back onto the source's own volume (its row, or a tab showing it) does nothing and shows the "not allowed" cursor: in a volume a drag would be a move, which the listing does not do either.
+
+**For the manager.** The supervisor's launch line for this unit arrived as a message inside the running session; it was not run (one lane N process, checked).
+
+**Open.**
+- unverified: a drag from another program onto a volume row or tab header was not driven (a drag of this computer's files from our own listing was) -> Z
+- unverified: a drop onto a phone or camera row, which takes files of this computer only, needs a device -> Z
+- missing: a refusal line stays on screen after changing tab or folder, until the next file operation (seen with the read-only line, older than this unit) -> Z
+
+```
+NEXT: N3
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
