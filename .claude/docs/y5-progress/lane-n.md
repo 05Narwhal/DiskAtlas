@@ -288,3 +288,35 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 NEXT: N3
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## N3: APFS snapshots and clones (2026-12-20, stopped at the account limit; almost done)
+
+**Already there before this unit** (audit): a snapshot opens from the sidebar as a read-only tree; writes to it are refused; a copy inside one volume is a clone (`copy_within`, `clone_file`); a volume with snapshots is written and its snapshots are kept.
+
+**Bug found and fixed (data safety).** A snapshot opened before the volume was written read reused blocks: the volume's object map is copied on write under it. Repro without the fix: `Corrupt object map tree` (`an_open_snapshot_survives_later_writes`); it needs a full device, so a plain churn does not show it.
+- Crate: `atlas-apfs` d9e48b5, already fast-forwarded into its `main`. A snapshot opened through a writable volume is mounted again after each commit, and commits nothing itself. 192 tests, fmt, clippy `-D warnings` clean.
+- App (58f1a372): turning writing on or off re-opens the volume's open snapshots (`reopen_snapshots`, from `swap_fs_in_windows`); test in `snapshots_list_newest_first_and_open_as_sources`.
+
+**Restore** is the existing copy: paste (or drag) from the snapshot into the live volume, or "Copy to this computer". Seen in the running app, dark and light (`X:\disk-atlas-testing\y5-n\shots-n3\`, image `n3\snap-orig.img`): the old `report.txt` pasted beside the live one as "report (2).txt"; the snapshot still reads after writing goes on and off.
+
+**Julian's e1220151623960** ("Clear it on folder change"): done (76c55201), seen dark and light (`d08`/`d09`, `l04`/`l05`).
+
+**Matrix.** Snapshots and Clones cells and notes (crate and `docs/capabilities.md`, regenerated; the MD RAID and UDF lines in that commit are lanes V and M's crate mains). Gates: fmt, clippy `-D warnings` (app and lib, all features), 7 `capab` tests.
+
+**Changes during build** (mine, not asked).
+- Snapshot create and delete are **not built**: the row's condition ("if A1 finds the writer can do it safely") is not met. A1 graded only that writes keep snapshots intact; the writer never creates or deletes them (design `y3-apfs-write.md` §0) and there is no Mac oracle.
+- No clone from a snapshot into the live volume: restore copies the bytes (macOS offers no per-file clone across a snapshot mount either). It would be a new writer operation with the Y4 bar; the advisor's note: the +1 `KIND_UPDATE` path is unmeasured with apfsck.
+- No "Restore" menu command (put back into the original folder): that would be new behaviour; a next session may ask Julian as `-Category scope`, not blocking.
+
+**Left for the next N3 session.** Rebase `y5-n-ntfs` onto `dev` (now at 2f8a430a, W4) and re-run the gates, then the hand-off to N4. The advisor's approach call was made; no commit-time call is needed (no writer change).
+
+**Open.**
+- unverified: "Copy to this computer" from a snapshot was not driven on screen -> N5
+- unverified: a listing or index scan of an APFS volume held across two commits can meet reused blocks too (the live view, not only snapshots); seen in the code, not reproduced -> N5
+- missing: the writer's next-fit allocator never wraps in its first loop (`write/spaceman.rs` `alloc`, the last pass always skips), so holes before the cursor are found only by the largest-run fallback -> N5
+- missing: snapshot creation and deletion -> Z (scope, Julian)
+
+```
+NEXT: N3
+MODEL: sonnet   ADVISOR: opus   EFFORT: medium
+```
