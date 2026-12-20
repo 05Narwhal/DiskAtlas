@@ -338,9 +338,6 @@ fn what_may_not_be_written_says_why() {
     let mut nested = set.clone();
     nested.depth = 2;
     assert!(why(&nested, Some("ext"), false).contains("another set"));
-    let mut raid = set.clone();
-    raid.key.kind = LayerKind::MdRaid;
-    assert!(why(&raid, Some("ext"), false).contains("RAID"));
     let mut refused = set.clone();
     refused.spans[0].read_only = Some("it holds a snapshot's changes".into());
     assert!(why(&refused, Some("ext"), false).contains("snapshot"));
@@ -449,4 +446,41 @@ fn a_simple_dynamic_volume_on_images_can_be_written() {
     // Only the first disk holds that sector.
     let (path, before) = &images[1];
     assert!(&std::fs::read(path).unwrap() == before);
+}
+
+#[test]
+fn a_mirror_on_images_is_written_into_both_and_an_unclean_one_says_why_not() {
+    let dir = scratch("mirror");
+    let make = |clean: bool| -> Vec<(PathBuf, Vec<u8>)> {
+        (0..2u8)
+            .map(|n| {
+                let mut sb = Sb::new(Version::V12);
+                sb.number = u32::from(n);
+                sb.role = u16::from(n);
+                sb.device = [n + 1; 16];
+                sb.clean = clean;
+                let path = dir.join(format!("leg{n}-{clean}.img"));
+                let image = sb.image();
+                std::fs::write(&path, &image).unwrap();
+                (path, image)
+            })
+            .collect()
+    };
+    let clean = make(true);
+    let (_, set) = scanned(&clean);
+    let (target, offset) = write_in(&set, 0, Some("ext"), false).unwrap();
+    assert_eq!((target.volume.as_str(), offset), ("", 0));
+    let bytes = target.open_writable().unwrap();
+    bytes.write_at(4096, b"both legs").unwrap();
+    bytes.flush().unwrap();
+    drop(bytes);
+    for (path, _) in &clean {
+        let leg = std::fs::read(path).unwrap();
+        let start = 64 * 512 + 4096;
+        assert_eq!(&leg[start..start + 9], b"both legs");
+    }
+
+    let (_, dirty) = scanned(&make(false));
+    let why = write_in(&dirty, 0, Some("ext"), false).unwrap_err();
+    assert!(why.contains("not shut down cleanly"), "{why}");
 }

@@ -101,7 +101,7 @@ pub(super) fn write_in(
             LayerKind::CoreStorage | LayerKind::ApfsFusion => {
                 "Disk Atlas cannot write to a Fusion Drive yet"
             }
-            _ => "Disk Atlas cannot write to a RAID set yet",
+            _ => "Disk Atlas cannot write to this kind of set yet",
         }
         .into());
     }
@@ -147,6 +147,7 @@ pub(super) fn write_in(
 fn group_word(kind: LayerKind) -> &'static str {
     match kind {
         LayerKind::Ldm => "dynamic disk group",
+        LayerKind::MdRaid => "RAID set",
         _ => "volume group",
     }
 }
@@ -232,9 +233,13 @@ impl SetTarget {
             |path| Ok(image::open(path)?.source),
             |whole, start, len| Ok(Arc::new(Slice::new(whole, start, len)?)),
         )?;
-        self.pick(layer::assemble(&members)?)?
-            .source
-            .ok_or_else(|| Error::unsupported("the volume can no longer be read"))
+        let set = layer::assemble(&members)?;
+        let source = if self.key.kind == LayerKind::MdRaid {
+            set.source
+        } else {
+            self.pick(set)?.source
+        };
+        source.ok_or_else(|| Error::unsupported("the volume can no longer be read"))
     }
 
     /// The volume's bytes for writing. The group is put together again from what the images hold
@@ -249,8 +254,14 @@ impl SetTarget {
             },
             |whole, start, len| Ok(Arc::new(WritableSlice::new(whole, start, len)?)),
         )?;
-        let volume = self.pick(layer::assemble_writable(&members)?)?;
-        match (volume.target, volume.read_only) {
+        let set = layer::assemble_writable(&members)?;
+        let (target, read_only) = if self.key.kind == LayerKind::MdRaid {
+            (set.target, set.read_only)
+        } else {
+            let volume = self.pick(set)?;
+            (volume.target, volume.read_only)
+        };
+        match (target, read_only) {
             (Some(target), _) => Ok(target),
             (None, why) => Err(Error::ReadOnly {
                 reason: why
@@ -466,7 +477,7 @@ pub(super) fn scan_set(wanted: &Wanted, cache: &Arc<ChunkCache>) -> (PreparedDis
         wanted.key.id
     ));
     let fresh = fresh_members(wanted, cache);
-    let (name, level, state, present, slots, source, volumes, containers) =
+    let (name, level, state, present, slots, source, volumes, containers, read_only) =
         match layer::assemble(fresh.as_deref().unwrap_or(&wanted.members)) {
             Ok(set) => (
                 set.name,
@@ -477,6 +488,7 @@ pub(super) fn scan_set(wanted: &Wanted, cache: &Arc<ChunkCache>) -> (PreparedDis
                 set.source,
                 set.volumes,
                 set.containers,
+                set.read_only,
             ),
             Err(error) => {
                 let level = wanted.members.first().map_or("RAID", |(m, _)| m.level());
@@ -489,6 +501,7 @@ pub(super) fn scan_set(wanted: &Wanted, cache: &Arc<ChunkCache>) -> (PreparedDis
                     None,
                     Vec::new(),
                     Vec::new(),
+                    None,
                 )
             }
         };
@@ -503,6 +516,15 @@ pub(super) fn scan_set(wanted: &Wanted, cache: &Arc<ChunkCache>) -> (PreparedDis
     };
     let found = Found::plain(wanted.group, label, path, size);
     let mut spans = Vec::new();
+    // An MD array is one volume of its own: what may not be written of it is said once.
+    if wanted.key.kind == LayerKind::MdRaid && source.is_some() {
+        spans.push(SetSpan {
+            base: 0,
+            len: size,
+            name: String::new(),
+            read_only,
+        });
+    }
     let prepared = match (source, &state) {
         (Some(source), _) => prepare(found, Ok(source)),
         (None, SetState::Unreadable(why)) => prepare(

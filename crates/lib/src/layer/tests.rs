@@ -254,3 +254,47 @@ fn the_two_halves_of_an_apfs_fusion_drive_mount_together_and_are_never_written()
         Err(Error::ReadOnly { .. })
     ));
 }
+
+#[test]
+fn a_mirror_is_written_through_both_legs_and_an_unclean_one_says_why_not() {
+    use crate::io::block::MemTarget;
+    let legs: Vec<(Member, Arc<dyn BlockTarget>)> = (0..2u8)
+        .map(|n| {
+            let mut sb = Sb::new(Version::V12);
+            sb.number = u32::from(n);
+            sb.role = u16::from(n);
+            sb.device = [n + 1; 16];
+            let leg = Arc::new(MemTarget::new(sb.image()));
+            (probe(&*leg).unwrap().unwrap(), leg as Arc<dyn BlockTarget>)
+        })
+        .collect();
+    let set = assemble_writable(&legs).unwrap();
+    assert!(set.read_only.is_none());
+    let target = set.target.clone().expect("a mirror may be written");
+    target.write_at(1000, b"through both legs").unwrap();
+    target.flush().unwrap();
+    drop((target, set));
+    // Each leg alone holds what was written, and the array is clean again.
+    for (_, leg) in &legs {
+        let member = atlas_raid::probe(&**leg).unwrap().unwrap();
+        assert!(member.clean);
+        let again =
+            assemble(&[(Member::Md(member), Arc::clone(leg) as Arc<dyn BlockSource>)]).unwrap();
+        let mut got = [0u8; 17];
+        again.source.unwrap().read_at(1000, &mut got).unwrap();
+        assert_eq!(&got, b"through both legs");
+    }
+    // A set read the ordinary way says whether it could be written.
+    let pair: Vec<_> = (0..2u8)
+        .map(|n| {
+            member(|sb| {
+                sb.clean = false;
+                sb.number = u32::from(n);
+                sb.role = u16::from(n);
+                sb.device = [n + 1; 16];
+            })
+        })
+        .collect();
+    let set = assemble(&pair).unwrap();
+    assert!(set.read_only.unwrap().contains("not shut down cleanly"));
+}

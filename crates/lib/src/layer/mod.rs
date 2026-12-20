@@ -25,9 +25,11 @@
 //! writing to it, would corrupt the set.
 //!
 //! [`assemble`] reads. [`assemble_writable`] is for the layers with a writer: LVM, whose linear
-//! and striped volumes are written through, and Dynamic Disks, whose simple, spanned and striped
-//! volumes are. A write reaches the volume's own extents and the layer's metadata is never
-//! changed. A member on its own is never written.
+//! and striped volumes are written through, Dynamic Disks, whose simple, spanned and striped
+//! volumes are, and MD, whose RAID 0, 1 and 10 arrays are (RAID 1 and 10 flip the clean flag of
+//! every member's superblock around the writing and change nothing else outside the data
+//! areas). A write reaches the volume's own extents and the layer's metadata is never changed.
+//! A member on its own is never written.
 
 use std::sync::Arc;
 
@@ -90,7 +92,7 @@ impl LayerKind {
     /// True for the layers [`assemble_writable`] takes.
     #[must_use]
     pub fn is_writable(self) -> bool {
-        matches!(self, Self::Lvm | Self::Ldm)
+        matches!(self, Self::Lvm | Self::Ldm | Self::MdRaid)
     }
 }
 
@@ -368,6 +370,10 @@ pub struct Set {
     pub volumes: Vec<SetVolume>,
     /// The mounted volumes of a container that spans the members (Fusion Drive).
     pub containers: Vec<ContainerVolume>,
+    /// The assembled disk for writing, from [`assemble_writable`] for an MD set that may be written.
+    pub target: Option<Arc<dyn BlockTarget>>,
+    /// Why the assembled disk may not be written (MD); `None` when it may.
+    pub read_only: Option<String>,
 }
 
 /// One volume of a set that holds several.
@@ -394,6 +400,19 @@ pub struct SetVolume {
 /// Fails with [`Error::ReadOnly`] for a layer that has no writer.
 pub fn assemble_writable(members: &[(Member, Arc<dyn BlockTarget>)]) -> Result<Set> {
     let key = common_key(members.iter().map(|(member, _)| member))?;
+    if key.kind == LayerKind::MdRaid {
+        let md: Vec<(atlas_raid::Member, Arc<dyn BlockTarget>)> = members
+            .iter()
+            .filter_map(|(member, target)| match member {
+                Member::Md(member) => Some((member.clone(), Arc::clone(target))),
+                _ => None,
+            })
+            .collect();
+        let name = members
+            .first()
+            .map_or_else(String::new, |(member, _)| member.set_name().to_owned());
+        return Ok(md_set(key, name, atlas_raid::assemble_writable(&md)?));
+    }
     if !key.kind.is_writable() {
         return Err(Error::ReadOnly {
             reason: "Disk Atlas does not write through this kind of set yet".into(),
@@ -437,6 +456,32 @@ fn common_key<'a>(mut members: impl Iterator<Item = &'a Member>) -> Result<SetKe
     Ok(key)
 }
 
+fn md_set(key: SetKey, name: String, array: atlas_raid::Array) -> Set {
+    let state = match array.state {
+        atlas_raid::State::Complete => SetState::Complete,
+        atlas_raid::State::Degraded => SetState::Degraded,
+        _ => SetState::Unreadable(
+            array
+                .why_unreadable
+                .clone()
+                .unwrap_or_else(|| "the set cannot be read".to_owned()),
+        ),
+    };
+    Set {
+        key,
+        name,
+        level: array.level.label(),
+        slots: array.slots,
+        present: array.present,
+        state,
+        source: array.source,
+        volumes: Vec::new(),
+        containers: Vec::new(),
+        target: array.target,
+        read_only: array.why_not_writable,
+    }
+}
+
 fn lvm_set(key: SetKey, group: atlas_lvm::VolumeGroup) -> Set {
     let state = match group.state {
         atlas_lvm::State::Complete => SetState::Complete,
@@ -470,6 +515,8 @@ fn lvm_set(key: SetKey, group: atlas_lvm::VolumeGroup) -> Set {
         source: None,
         volumes,
         containers: Vec::new(),
+        target: None,
+        read_only: None,
     }
 }
 
@@ -504,6 +551,8 @@ fn ldm_set(key: SetKey, given: usize, group: atlas_ldm::DiskGroup) -> Set {
         source: None,
         volumes,
         containers: Vec::new(),
+        target: None,
+        read_only: None,
     }
 }
 
@@ -551,6 +600,8 @@ fn spaces_set(key: SetKey, sources: Vec<Arc<dyn BlockSource>>) -> Result<Set> {
         source: None,
         volumes,
         containers: Vec::new(),
+        target: None,
+        read_only: None,
     })
 }
 
@@ -570,6 +621,8 @@ fn fusion_set_of(key: SetKey, slots: u32, given: u32, containers: Vec<ContainerV
         source: None,
         volumes: Vec::new(),
         containers,
+        target: None,
+        read_only: None,
     }
 }
 
@@ -589,27 +642,7 @@ pub fn assemble(members: &[(Member, Arc<dyn BlockSource>)]) -> Result<Set> {
                 })
                 .collect();
             let array = atlas_raid::assemble(&md)?;
-            let state = match array.state {
-                atlas_raid::State::Complete => SetState::Complete,
-                atlas_raid::State::Degraded => SetState::Degraded,
-                _ => SetState::Unreadable(
-                    array
-                        .why_unreadable
-                        .clone()
-                        .unwrap_or_else(|| "the set cannot be read".to_owned()),
-                ),
-            };
-            Ok(Set {
-                key,
-                name: first.set_name().to_owned(),
-                level: array.level.label(),
-                slots: array.slots,
-                present: array.present,
-                state,
-                source: array.source,
-                volumes: Vec::new(),
-                containers: Vec::new(),
-            })
+            Ok(md_set(key, first.set_name().to_owned(), array))
         }
         LayerKind::Lvm => {
             let pvs: Vec<(atlas_lvm::Member, Arc<dyn BlockSource>)> = members

@@ -38,6 +38,7 @@ use disk_atlas_lib::fs::writable::{
     unlock_bitlocker_writable, unlock_luks_writable,
 };
 use disk_atlas_lib::io::block::{BlockTarget, Slice, WritableSlice};
+use disk_atlas_lib::layer::LayerKind;
 use gpui::App;
 
 use crate::platform::guarded::SpawnCaught;
@@ -799,12 +800,20 @@ pub fn confirm_text_for(label: &str, found: &Preflight) -> (String, String) {
         detail.push_str("\n\n");
         detail.push_str(note);
     }
-    if found.layered {
+    if let Some(kind) = found.layered {
         detail.push_str("\n\n");
-        detail.push_str(LAYERED_NOTE);
+        detail.push_str(match kind {
+            LayerKind::MdRaid => RAID_NOTE,
+            _ => LAYERED_NOTE,
+        });
     }
     (question, detail)
 }
+
+/// What the question adds for a volume of a RAID set.
+const RAID_NOTE: &str = "This volume is part of a Linux RAID set: the disk images the set lies on \
+     are changed, and their superblocks are marked as not shut down cleanly until writing is \
+     turned off. Do not have the set active on another system while writing is on.";
 
 /// What the question adds for a volume of a volume group.
 const LAYERED_NOTE: &str = "This volume is part of an LVM volume group: the disk images the \
@@ -878,8 +887,8 @@ pub struct Preflight {
     pub rebuild: Option<RebuildFormat>,
     /// What the image adds to the question: how a compressed or signed DMG is saved (Y4 F6).
     pub image_note: Option<String>,
-    /// The volume lies in an LVM volume group, on the images of its members.
-    pub layered: bool,
+    /// The volume lies in a volume group or RAID set, on the images of its members.
+    pub layered: Option<LayerKind>,
     /// The volume is classic HFS, which has no journal and can be left unrepairable by a cut
     /// (Julian accepted that limit, e1214144610ea3): the question says so.
     pub classic_hfs: bool,
@@ -928,7 +937,7 @@ fn preflight(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Prefli
                 return found;
             }
         }
-        found.layered = true;
+        found.layered = Some(set.key.kind);
     }
     if let Some(format) = RebuildFormat::from_name(target.format) {
         found.rebuild = Some(format);
@@ -1923,7 +1932,7 @@ impl Sources {
                 })
             {
                 return Some(WriteOffer::Blocked(format!(
-                    "Writing is on for \u{201c}{other}\u{201d} of this volume group: turn it off first"
+                    "Writing is on for \u{201c}{other}\u{201d} of this set: turn it off first"
                 )));
             }
             // What is written are the images the group lies on.
