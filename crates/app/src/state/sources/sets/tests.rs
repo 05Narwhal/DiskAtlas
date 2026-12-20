@@ -29,7 +29,7 @@ fn member(change: impl FnOnce(&mut Sb)) -> MemberAt {
     let mut sb = Sb::new(Version::V12);
     change(&mut sb);
     let source: Arc<dyn BlockSource> = Arc::new(MemSource::new(sb.image()));
-    (layer::probe(&*source).unwrap().unwrap(), source, 0)
+    (layer::probe(&source).unwrap().unwrap(), source, 0)
 }
 
 fn leg(number: u32) -> MemberAt {
@@ -168,7 +168,7 @@ fn pv(id: &str, fill: u8) -> MemberAt {
     let text = atlas_lvm::testing::text(1, [PV0, PV1], 2, 1);
     let image = atlas_lvm::testing::pv(id, &text, 4 << 20, fill);
     let source: Arc<dyn BlockSource> = Arc::new(MemSource::new(image));
-    (layer::probe(&*source).unwrap().unwrap(), source, 0)
+    (layer::probe(&source).unwrap().unwrap(), source, 0)
 }
 
 #[test]
@@ -220,7 +220,7 @@ fn a_physical_volume_with_no_metadata_copy_is_listed_under_its_group() {
     ];
     let image = atlas_lvm::testing::bare_pv(PV1, 4 << 20, 0xB2);
     let bare: Arc<dyn BlockSource> = Arc::new(MemSource::new(image));
-    let member = layer::probe(&*bare).unwrap().unwrap();
+    let member = layer::probe(&bare).unwrap().unwrap();
     assert!(member.key().is_none());
     let mut members = HashMap::new();
     members.insert(DiskId(1), vec![pv(PV0, 0xA1)]);
@@ -240,7 +240,7 @@ fn a_physical_volume_in_no_group_makes_no_set() {
     // No metadata text: the label and an empty metadata area.
     let image = atlas_lvm::testing::pv(PV0, "", 4 << 20, 0);
     let source: Arc<dyn BlockSource> = Arc::new(MemSource::new(image));
-    let member = layer::probe(&*source).unwrap().unwrap();
+    let member = layer::probe(&source).unwrap().unwrap();
     assert!(member.key().is_none());
     assert!(member_text(&member).starts_with("An LVM physical volume"));
     let mut members = HashMap::new();
@@ -355,4 +355,98 @@ fn what_may_not_be_written_says_why() {
     std::fs::write(&images[1].0, &other).unwrap();
     assert!(target.open_writable().is_err());
     assert!(std::fs::read(&images[1].0).unwrap() == other);
+}
+
+/// The two devices of an APFS Fusion Drive, each a whole image.
+fn fusion_pair() -> [MemberAt; 2] {
+    use atlas_apfs::fusion_testkit::{FusionOpts, make_fusion};
+    use atlas_apfs::test_container::{ContainerBuilder, FsSpec, VolumeSpec};
+    let mut fs = FsSpec::new();
+    fs.file(2, "plain.txt", b"on the main device");
+    let mut volume = VolumeSpec::new("Atlas");
+    volume.fs = fs;
+    let built = ContainerBuilder::new()
+        .volumes(vec![volume])
+        .free_blocks(16)
+        .build();
+    let pair = make_fusion(&built, &FusionOpts::default());
+    [pair.main, pair.tier2].map(|bytes| {
+        let source: Arc<dyn BlockSource> = Arc::new(MemSource::new(bytes));
+        (layer::probe(&source).unwrap().unwrap(), source, 0)
+    })
+}
+
+#[test]
+fn a_fusion_drive_lists_its_volumes_and_is_never_written() {
+    let disks = [
+        disk(1, SourceGroup::DiskImages, None),
+        disk(2, SourceGroup::DiskImages, None),
+    ];
+    let [main, tier2] = fusion_pair();
+    // The half on its own is never offered as APFS: that name would offer writing.
+    assert_eq!(main.0.kind().member_format(), "Fusion Drive");
+    let mut members = HashMap::new();
+    members.insert(DiskId(1), vec![main]);
+    members.insert(DiskId(2), vec![tier2]);
+    let wanted = wanted_sets(&members, &disks);
+    assert_eq!(wanted.len(), 1);
+    let (prepared, set) = scan_set(&wanted[0], &no_cache());
+    assert_eq!(prepared.found.label, "Fusion Drive");
+    let [row] = prepared.volumes.as_slice() else {
+        panic!("one volume, got {}", prepared.volumes.len());
+    };
+    assert_eq!(row.plan.label, "Atlas");
+    assert!(row.fs.is_some());
+    assert_eq!(
+        write_in(&set, row.plan.start, Some("APFS"), false).unwrap_err(),
+        "Disk Atlas cannot write to a Fusion Drive yet"
+    );
+
+    members.remove(&DiskId(2));
+    let wanted = wanted_sets(&members, &disks);
+    let (prepared, set) = scan_set(&wanted[0], &no_cache());
+    assert_eq!(
+        missing_text(&set).as_deref(),
+        Some("1 of 2 members missing")
+    );
+    assert!(prepared.volumes.is_empty());
+    assert!(prepared.whole.is_some());
+}
+
+#[test]
+fn a_simple_dynamic_volume_on_images_can_be_written() {
+    use atlas_ldm::testing::{Group, Vol, part};
+    let dir = scratch("ldm");
+    let group = Group::new(
+        2,
+        vec![Vol::concat(
+            "Volume1",
+            vec![part(0, 0, 40, 0), part(1, 0, 16, 40)],
+        )],
+    );
+    let images: Vec<(PathBuf, Vec<u8>)> = group
+        .filled()
+        .into_iter()
+        .enumerate()
+        .map(|(n, image)| {
+            let path = dir.join(format!("dyn{n}.img"));
+            std::fs::write(&path, &image).unwrap();
+            (path, image)
+        })
+        .collect();
+    let (prepared, set) = scanned(&images);
+    assert_eq!(prepared.volumes.len(), 1);
+    assert_eq!(set.key.kind, LayerKind::Ldm);
+    let (target, offset) = write_in(&set, 0, Some("NTFS"), false).unwrap();
+    assert_eq!((target.volume.as_str(), offset), ("Volume1", 0));
+    let volume = target.open_writable().unwrap();
+    volume.write_at(0, &[0x5A; 512]).unwrap();
+    volume.flush().unwrap();
+    drop(volume);
+    let mut back = [0u8; 512];
+    target.open_read().unwrap().read_at(0, &mut back).unwrap();
+    assert_eq!(back, [0x5A; 512]);
+    // Only the first disk holds that sector.
+    let (path, before) = &images[1];
+    assert!(&std::fs::read(path).unwrap() == before);
 }

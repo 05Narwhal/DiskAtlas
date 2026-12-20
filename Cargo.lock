@@ -2506,6 +2506,7 @@ dependencies = [
  "atlas-ext",
  "atlas-fat",
  "atlas-hop",
+ "atlas-ldm",
  "atlas-lvm",
  "atlas-raid",
  "atlas-squashfs",

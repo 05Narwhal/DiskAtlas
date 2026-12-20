@@ -1240,7 +1240,7 @@ fn lay_out(source: &Arc<dyn BlockSource>, disk_label: &str, layers: bool) -> Lay
     // itself, and it must not be mounted or written as one.
     if layers
         && let Some(member) = member_of(layer::probe_whole(
-            source.as_ref(),
+            source,
             map.as_ref().ok().and_then(Option::as_ref),
         ))
     {
@@ -1285,14 +1285,16 @@ fn lay_out(source: &Arc<dyn BlockSource>, disk_label: &str, layers: bool) -> Lay
                             },
                             str::to_owned,
                         );
-                    let slice = partition.slice(Arc::clone(source));
+                    let slice = partition
+                        .slice(Arc::clone(source))
+                        .map(|slice| Arc::new(slice) as Arc<dyn BlockSource>);
                     let member = slice
                         .as_ref()
                         .ok()
                         .filter(|_| layers)
                         .and_then(|slice| member_of(layer::probe(slice)));
                     let content = match (&member, &slice) {
-                        (None, Ok(slice)) => content_of(slice),
+                        (None, Ok(slice)) => content_of(slice.as_ref()),
                         _ => Content::Unknown,
                     };
                     VolumePlan {

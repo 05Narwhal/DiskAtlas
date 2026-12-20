@@ -48,7 +48,12 @@ fn assembled_for_writing(disk: &Arc<dyn BlockTarget>, name: &str) -> SetVolume {
         .map(|n| {
             let pv: Arc<dyn BlockTarget> =
                 Arc::new(WritableSlice::new(Arc::clone(disk), n * PV_LEN, PV_LEN).unwrap());
-            (probe(&*pv).unwrap().expect("a PV"), pv)
+            (
+                probe(&(pv.clone() as Arc<dyn BlockSource>))
+                    .unwrap()
+                    .expect("a PV"),
+                pv,
+            )
         })
         .collect();
     let mut members = members;
@@ -70,7 +75,7 @@ fn readable_volume(image: &[u8], name: &str) -> Arc<dyn BlockSource> {
         .map(|n| {
             let pv: Arc<dyn BlockSource> =
                 Arc::new(Slice::new(Arc::clone(&disk), n * PV_LEN, PV_LEN).unwrap());
-            (probe(&*pv).unwrap().expect("a PV"), pv)
+            (probe(&pv).unwrap().expect("a PV"), pv)
         })
         .collect();
     let mut members = members;
@@ -274,7 +279,9 @@ fn a_volume_on_a_partition_writes_inside_the_partition_and_nowhere_else() {
     let target = Arc::new(MemTarget::new(before.clone()));
     let disk: Arc<dyn BlockTarget> = target.clone();
     let pv: Arc<dyn BlockTarget> = Arc::new(WritableSlice::new(disk, start, len).unwrap());
-    let member = probe(&*pv).unwrap().expect("a PV");
+    let member = probe(&(pv.clone() as Arc<dyn BlockSource>))
+        .unwrap()
+        .expect("a PV");
     let set = assemble_writable(&[(member, pv)]).unwrap();
     assert_eq!(set.state, SetState::Complete);
     let volume = set.volumes.into_iter().find(|v| v.name == "data").unwrap();
@@ -356,7 +363,12 @@ fn a_group_on_fixed_vhd_members_is_written_through_and_the_footers_stay() {
             .iter()
             .map(|path| {
                 let pv = open_image_writable(path, 0, PV_LEN).unwrap();
-                (probe(&*pv).unwrap().expect("a PV"), pv)
+                (
+                    probe(&(Arc::clone(&pv) as Arc<dyn BlockSource>))
+                        .unwrap()
+                        .expect("a PV"),
+                    pv,
+                )
             })
             .collect();
         let set = assemble_writable(&members).unwrap();
@@ -433,7 +445,12 @@ fn a_group_on_qcow2_members_is_written_through_and_reads_back() {
             .iter()
             .map(|path| {
                 let pv = open_image_writable(path, 0, PV_LEN).unwrap();
-                (probe(&*pv).unwrap().expect("a PV"), pv)
+                (
+                    probe(&(Arc::clone(&pv) as Arc<dyn BlockSource>))
+                        .unwrap()
+                        .expect("a PV"),
+                    pv,
+                )
             })
             .collect();
         adopt_orphans(&mut members.iter_mut().map(|(m, _)| m).collect::<Vec<_>>());

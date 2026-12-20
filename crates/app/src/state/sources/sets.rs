@@ -18,9 +18,11 @@
 //! is never opened; its volumes mount on the assembled bytes. Members are never mounted on their
 //! own.
 //!
-//! Writing: a linear or striped volume of an LVM group whose members are disk images is written
-//! through (Y5 V2). [`write_in`] says which rows may be, and [`SetTarget`] opens their bytes again
-//! from the images.
+//! A Fusion Drive's set lists the volumes its container reader mounted (Y5 W4). It is read only.
+//!
+//! Writing: a linear or striped volume of an LVM group, and a simple, spanned or striped volume of
+//! a Dynamic Disk group, whose members are disk images is written through (Y5 V2, W4).
+//! [`write_in`] says which rows may be, and [`SetTarget`] opens their bytes again from the images.
 //!
 //! [`Sources::reassemble`] runs after every change of the disk list. Grouping is pure and runs on
 //! the UI thread; assembling and mounting run on the background executor, and a result for a set
@@ -93,38 +95,43 @@ pub(super) fn write_in(
     format: Option<&str>,
     encrypted: bool,
 ) -> Result<(SetTarget, u64), String> {
-    if set.key.kind != LayerKind::Lvm {
-        return Err("Disk Atlas cannot write to a RAID set yet".into());
+    if !set.key.kind.is_writable() {
+        return Err(match set.key.kind {
+            LayerKind::Spaces => "Disk Atlas cannot write to Storage Spaces yet",
+            LayerKind::CoreStorage | LayerKind::ApfsFusion => {
+                "Disk Atlas cannot write to a Fusion Drive yet"
+            }
+            _ => "Disk Atlas cannot write to a RAID set yet",
+        }
+        .into());
     }
+    let group = group_word(set.key.kind);
     if set.depth > 1 {
-        return Err(
-            "Disk Atlas cannot write to a volume group that lies on another set yet".into(),
-        );
+        return Err(format!(
+            "Disk Atlas cannot write to a {group} that lies on another set yet"
+        ));
     }
     if set
         .parts
         .iter()
         .any(|part| part.group != SourceGroup::DiskImages)
     {
-        return Err(
-            "Writing to a volume group on a physical disk is not supported yet: disk images only"
-                .into(),
-        );
+        return Err(format!(
+            "Writing to a {group} on a physical disk is not supported yet: disk images only"
+        ));
     }
     if encrypted {
-        return Err(
-            "Disk Atlas cannot write to an encrypted volume inside a volume group yet".into(),
-        );
+        return Err(format!(
+            "Disk Atlas cannot write to an encrypted volume inside a {group} yet"
+        ));
     }
     if let Some(format) = format
         && (format == "APFS" || RebuildFormat::from_name(format).is_some())
     {
-        return Err(format!(
-            "Disk Atlas cannot write {format} inside a volume group"
-        ));
+        return Err(format!("Disk Atlas cannot write {format} inside a {group}"));
     }
     let (target, offset) =
-        target_in(set, start).ok_or("This volume is not part of the volume group")?;
+        target_in(set, start).ok_or_else(|| format!("This volume is not part of the {group}"))?;
     let refusal = set
         .spans
         .iter()
@@ -136,8 +143,16 @@ pub(super) fn write_in(
     }
 }
 
+/// What the user reads for a set that can be written.
+fn group_word(kind: LayerKind) -> &'static str {
+    match kind {
+        LayerKind::Ldm => "dynamic disk group",
+        _ => "volume group",
+    }
+}
+
 /// Each image of `parts` opened once by `open`, and the member of the set `key` on each part.
-fn members_again<S: ?Sized + BlockSource>(
+fn members_again<S: ?Sized + BlockSource + 'static>(
     target: &SetTarget,
     open: impl Fn(&Path) -> EngineResult<Arc<S>>,
     slice: impl Fn(Arc<S>, u64, u64) -> EngineResult<Arc<S>>,
@@ -146,7 +161,7 @@ fn members_again<S: ?Sized + BlockSource>(
     let mut found = Vec::new();
     for part in &target.parts {
         if part.group != SourceGroup::DiskImages {
-            return Err(Error::unsupported("a volume group on a physical disk"));
+            return Err(Error::unsupported("a set on a physical disk"));
         }
         let whole = match images.get(part.path.as_path()) {
             Some(whole) => Arc::clone(whole),
@@ -158,7 +173,7 @@ fn members_again<S: ?Sized + BlockSource>(
         };
         let bytes = slice(whole, part.start, part.len)?;
         let member = member_on(&bytes)?.ok_or_else(|| {
-            Error::unsupported("the disks of the volume group changed since it was listed")
+            Error::unsupported("the disks of the set changed since it was listed")
         })?;
         found.push((member, bytes));
     }
@@ -173,14 +188,15 @@ fn members_again<S: ?Sized + BlockSource>(
         .any(|(member, _)| member.key().as_ref() != Some(&target.key))
     {
         return Err(Error::unsupported(
-            "the disks of the volume group changed since it was listed",
+            "the disks of the set changed since it was listed",
         ));
     }
     Ok(found)
 }
 
-fn member_on<S: ?Sized + BlockSource>(bytes: &Arc<S>) -> EngineResult<Option<Member>> {
-    layer::probe(&AsSource(Arc::clone(bytes)))
+fn member_on<S: ?Sized + BlockSource + 'static>(bytes: &Arc<S>) -> EngineResult<Option<Member>> {
+    let source: Arc<dyn BlockSource> = Arc::new(AsSource(Arc::clone(bytes)));
+    layer::probe(&source)
 }
 
 /// A source or a target seen as a source.
@@ -206,7 +222,7 @@ impl SetTarget {
         set.volumes
             .into_iter()
             .find(|volume| volume.name == self.volume)
-            .ok_or_else(|| Error::unsupported("the volume is no longer in the volume group"))
+            .ok_or_else(|| Error::unsupported("the volume is no longer in the set"))
     }
 
     /// The volume's bytes, read from the images as they are now. Blocking.
@@ -383,6 +399,20 @@ pub(super) fn member_text(member: &Member) -> String {
             "An LVM physical volume that is in no volume group.".to_owned()
         };
     }
+    match member {
+        Member::Spaces(_) => {
+            return "Part of a Storage Spaces pool. Its spaces are under that pool.".to_owned();
+        }
+        Member::CoreStorage(_) | Member::ApfsFusion(_) => {
+            return "One disk of a Fusion Drive. Its files are under the Fusion Drive.".to_owned();
+        }
+        Member::Ldm(_) => {
+            return format!(
+                "Part of the dynamic disk group \u{201c}{name}\u{201d}. Its volumes are under that group."
+            );
+        }
+        _ => {}
+    }
     let set = if name.is_empty() {
         format!("a {} set", member.level())
     } else {
@@ -409,7 +439,7 @@ fn fresh_members(
     wanted: &Wanted,
     cache: &Arc<ChunkCache>,
 ) -> Option<Vec<(Member, Arc<dyn BlockSource>)>> {
-    if wanted.key.kind != LayerKind::Lvm || wanted.depth > 1 {
+    if !wanted.key.kind.is_writable() || wanted.depth > 1 {
         return None;
     }
     let target = SetTarget {
@@ -436,7 +466,7 @@ pub(super) fn scan_set(wanted: &Wanted, cache: &Arc<ChunkCache>) -> (PreparedDis
         wanted.key.id
     ));
     let fresh = fresh_members(wanted, cache);
-    let (name, level, state, present, slots, source, volumes) =
+    let (name, level, state, present, slots, source, volumes, containers) =
         match layer::assemble(fresh.as_deref().unwrap_or(&wanted.members)) {
             Ok(set) => (
                 set.name,
@@ -446,6 +476,7 @@ pub(super) fn scan_set(wanted: &Wanted, cache: &Arc<ChunkCache>) -> (PreparedDis
                 set.slots,
                 set.source,
                 set.volumes,
+                set.containers,
             ),
             Err(error) => {
                 let level = wanted.members.first().map_or("RAID", |(m, _)| m.level());
@@ -457,11 +488,19 @@ pub(super) fn scan_set(wanted: &Wanted, cache: &Arc<ChunkCache>) -> (PreparedDis
                     0,
                     None,
                     Vec::new(),
+                    Vec::new(),
                 )
             }
         };
     let label = set_label(&name, level, &state);
-    let size = source.as_ref().map_or(0, |source| source.len());
+    let size = match &source {
+        Some(source) => source.len(),
+        // A container spans its members.
+        None => wanted
+            .members
+            .iter()
+            .fold(0, |sum: u64, (_, bytes)| sum.saturating_add(bytes.len())),
+    };
     let found = Found::plain(wanted.group, label, path, size);
     let mut spans = Vec::new();
     let prepared = match (source, &state) {
@@ -472,8 +511,11 @@ pub(super) fn scan_set(wanted: &Wanted, cache: &Arc<ChunkCache>) -> (PreparedDis
                 format!("This set cannot be read: {why}.").into(),
             )),
         ),
-        (None, _) if wanted.key.kind == LayerKind::Lvm => {
-            prepare_volumes(found, volumes, &mut spans)
+        (None, _) if wanted.key.kind.has_volumes() => {
+            prepare_volumes(found, wanted.key.kind, volumes, &mut spans)
+        }
+        (None, _) if !containers.is_empty() => {
+            prepare_container(found, wanted.key.kind, containers)
         }
         (None, _) => prepare(
             found,
@@ -494,11 +536,40 @@ pub(super) fn scan_set(wanted: &Wanted, cache: &Arc<ChunkCache>) -> (PreparedDis
     (prepared, set)
 }
 
-/// Lists the named volumes of a set (LVM) as the volumes of its disk. Each is laid out and
+/// Lists the volumes of a container that spans a set's members (Fusion Drive).
+fn prepare_container(
+    found: Found,
+    kind: LayerKind,
+    containers: Vec<ContainerVolume>,
+) -> PreparedDisk {
+    let (format, content) = match kind {
+        LayerKind::CoreStorage => ("Core Storage", Content::CoreStorage),
+        _ => ("APFS", Content::Apfs),
+    };
+    let plan = VolumePlan {
+        label: found.label.clone(),
+        start: 0,
+        len: found.size,
+        format,
+        content,
+        system: None,
+        member: None,
+    };
+    PreparedDisk {
+        volumes: container_volumes(&plan, containers),
+        found,
+        scheme: None,
+        whole: None,
+        members: Vec::new(),
+    }
+}
+
+/// Lists the named volumes of a set (LVM, Dynamic Disks, a pool's spaces) as the volumes of its disk. Each is laid out and
 /// mounted on its own bytes, then placed after the one before it: two volumes of a disk must not
 /// share a place, or they would be taken for one partition. Blocking.
 fn prepare_volumes(
     mut found: Found,
+    kind: LayerKind,
     volumes: Vec<SetVolume>,
     spans: &mut Vec<SetSpan>,
 ) -> PreparedDisk {
@@ -512,7 +583,7 @@ fn prepare_volumes(
                 members.extend(members_of(source, &layout.volumes));
                 let partitioned = layout.scheme.is_some();
                 match layout.failure {
-                    Some(failure) => vec![unmounted(&volume, failure)],
+                    Some(failure) => vec![unmounted(kind, &volume, failure)],
                     None => {
                         let mut mounted: Vec<PreparedVolume> = layout
                             .volumes
@@ -541,6 +612,7 @@ fn prepare_volumes(
                     .strip_prefix(&format!("{}: ", volume.name))
                     .unwrap_or(why);
                 vec![unmounted(
+                    kind,
                     &volume,
                     Availability::Failed(format!("This volume cannot be read: {why}.").into()),
                 )]
@@ -559,9 +631,12 @@ fn prepare_volumes(
         base = base.saturating_add(volume.len);
     }
     found.size = base;
-    let whole = rows
-        .is_empty()
-        .then(|| Availability::Failed("This volume group holds no volumes.".into()));
+    let whole = rows.is_empty().then(|| {
+        Availability::Failed(match kind {
+            LayerKind::Spaces => "This pool holds no spaces.".into(),
+            _ => format!("This {} holds no volumes.", group_word(kind)).into(),
+        })
+    });
     PreparedDisk {
         found,
         scheme: None,
@@ -572,13 +647,13 @@ fn prepare_volumes(
 }
 
 /// The row of a volume that has nothing to mount.
-fn unmounted(volume: &SetVolume, availability: Availability) -> PreparedVolume {
+fn unmounted(kind: LayerKind, volume: &SetVolume, availability: Availability) -> PreparedVolume {
     PreparedVolume {
         plan: VolumePlan {
             label: volume.name.clone(),
             start: 0,
             len: volume.len,
-            format: LayerKind::Lvm.member_format(),
+            format: kind.member_format(),
             content: Content::Unknown,
             system: None,
             member: None,

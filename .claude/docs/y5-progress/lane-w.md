@@ -210,3 +210,17 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: medium
 
 NEXT: W4
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+## W4: the app's open path (2026-12-20)
+
+**Done.**
+- `crates/lib/src/layer`: `LayerKind` and `Member` gain Ldm, Spaces, CoreStorage and ApfsFusion; `probe` takes an `Arc<dyn BlockSource>` and finds each; `assemble` builds the Dynamic Disk group, the pool's spaces (read only) and the Fusion containers (`atlas_corestorage::mount_group`, `atlas_apfs::mount_fusion`); `assemble_writable` takes LVM and Dynamic Disks. Fusion needs both devices; one alone is listed as degraded and unreadable.
+- `crates/app/src/state/sources/sets.rs`: the sets list their volumes (Ldm, Spaces) or their containers' volumes (Fusion); `write_in` refuses Spaces and both Fusion kinds ("Disk Atlas cannot write to a Fusion Drive yet"), so a two-device APFS pair is refused by the write path (test `a_fusion_drive_lists_its_volumes_and_is_never_written`).
+- Tests: lib `layer` 12 passed; app `sets` 24 passed; clippy `--all-features -D warnings` and `--lib` with no features clean; fmt clean; capability page regenerated (Fusion row now says the app opens it, read only).
+
+**Open.**
+- unverified: the open path was tested on generated and built images only; no real Fusion Drive or Windows dynamic disk was opened in the running app -> hand-check
+- missing: an encrypted Fusion boot volume (`0x0505` extent table) is refused; no published sample exists -> hand-check
+
+NEXT: none, lane W done
+LANE-DONE

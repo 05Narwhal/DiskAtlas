@@ -30,7 +30,7 @@ fn member(change: impl FnOnce(&mut Sb)) -> (Member, Arc<dyn BlockSource>) {
     let mut sb = Sb::new(Version::V12);
     change(&mut sb);
     let source = source(sb.image());
-    (probe(&*source).unwrap().unwrap(), source)
+    (probe(&source).unwrap().unwrap(), source)
 }
 
 /// `bytes` with an MBR holding one Linux partition of `count` sectors from sector `start`.
@@ -51,12 +51,12 @@ fn a_superblock_inside_a_partition_does_not_make_the_disk_a_member() {
     let image = Sb::new(Version::V090).image();
     let (disk, map) = partitioned(image.clone(), 256, 256);
     assert!(
-        probe_whole(&*disk, Some(&map)).unwrap().is_none(),
+        probe_whole(&disk, Some(&map)).unwrap().is_none(),
         "it belongs to the partition"
     );
     let (disk, map) = partitioned(image.clone(), 8, 8);
-    assert!(probe_whole(&*disk, Some(&map)).unwrap().is_some());
-    assert!(probe_whole(&*source(image), None).unwrap().is_some());
+    assert!(probe_whole(&disk, Some(&map)).unwrap().is_some());
+    assert!(probe_whole(&source(image), None).unwrap().is_some());
 }
 
 #[test]
@@ -101,13 +101,13 @@ fn a_change_that_matters_changes_the_fingerprint() {
 fn a_leg_that_also_reads_as_a_physical_volume_is_a_raid_member() {
     let text = atlas_lvm::testing::text(1, [PV0, PV1], 2, 1);
     let pv = atlas_lvm::testing::pv(PV0, &text, 2 << 20, 0);
-    let alone = probe(&*source(pv.clone())).unwrap().expect("a PV");
+    let alone = probe(&source(pv.clone())).unwrap().expect("a PV");
     assert_eq!(alone.kind(), LayerKind::Lvm);
     let mut leg = Sb::new(Version::V090).image();
     leg[..4096].copy_from_slice(&pv[..4096]);
     let as_pv = atlas_lvm::probe(&*source(leg.clone())).unwrap();
     assert!(as_pv.is_some(), "the leg does read as a physical volume");
-    let member = probe(&*source(leg)).unwrap().expect("a member");
+    let member = probe(&source(leg)).unwrap().expect("a member");
     assert_eq!(member.kind(), LayerKind::MdRaid);
 }
 
@@ -115,7 +115,142 @@ fn a_leg_that_also_reads_as_a_physical_volume_is_a_raid_member() {
 fn a_disk_with_partitions_is_not_a_physical_volume() {
     let text = atlas_lvm::testing::text(1, [PV0, PV1], 2, 1);
     let pv = atlas_lvm::testing::pv(PV0, &text, 2 << 20, 0);
-    assert!(probe_whole(&*source(pv.clone()), None).unwrap().is_some());
+    assert!(probe_whole(&source(pv.clone()), None).unwrap().is_some());
     let (disk, map) = partitioned(pv, 2048, 1024);
-    assert!(probe_whole(&*disk, Some(&map)).unwrap().is_none());
+    assert!(probe_whole(&disk, Some(&map)).unwrap().is_none());
+}
+
+/// Each of `disks` probed as a whole disk, with its bytes.
+fn members(disks: Vec<Vec<u8>>) -> Vec<(Member, Arc<dyn BlockSource>)> {
+    disks
+        .into_iter()
+        .map(|bytes| {
+            let source = source(bytes);
+            let map = crate::partition::read(&*source).ok().flatten();
+            (
+                probe_whole(&source, map.as_ref())
+                    .unwrap()
+                    .expect("a member"),
+                source,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn dynamic_disks_are_one_group_and_can_be_written() {
+    use atlas_ldm::testing::{Group, Vol, part};
+    let group = Group::new(
+        2,
+        vec![Vol::concat(
+            "Volume1",
+            vec![part(0, 0, 40, 0), part(1, 0, 16, 40)],
+        )],
+    );
+    let found = members(group.filled());
+    assert_eq!(found[0].0.kind(), LayerKind::Ldm);
+    assert_eq!(found[0].0.key(), found[1].0.key());
+    let set = assemble(&found).unwrap();
+    assert_eq!(set.state, SetState::Complete);
+    assert_eq!((set.present, set.slots), (2, 2));
+    assert_eq!(set.volumes[0].name, "Volume1");
+    assert_eq!(set.volumes[0].source.as_ref().unwrap().len(), 56 * 512);
+    let degraded = assemble(&found[..1]).unwrap();
+    assert_eq!(degraded.state, SetState::Degraded);
+    assert!(degraded.volumes[0].source.is_none());
+
+    let targets: Vec<(Member, Arc<dyn BlockTarget>)> = found
+        .iter()
+        .zip(group.filled())
+        .map(|((member, _), bytes)| {
+            let target: Arc<dyn BlockTarget> = Arc::new(crate::io::block::MemTarget::new(bytes));
+            (member.clone(), target)
+        })
+        .collect();
+    let writable = assemble_writable(&targets).unwrap();
+    assert!(writable.volumes[0].target.is_some());
+}
+
+#[test]
+fn a_storage_spaces_pool_lists_its_spaces_read_only() {
+    use atlas_spaces::testing::{Extent, Plan, pool};
+    let extent = |copy, disk| Extent {
+        first: 0,
+        count: 1,
+        column: 0,
+        copy,
+        disk,
+        slab: 0,
+        tier: None,
+    };
+    let mirror = Plan {
+        resiliency: 2,
+        size: 1 << 20,
+        columns: 1,
+        copies: 2,
+        shift: 16,
+        extents: vec![extent(0, 0), extent(1, 1)],
+        tiers: Vec::new(),
+    };
+    let found = members(pool(2, &[mirror]));
+    assert_eq!(found[0].0.kind(), LayerKind::Spaces);
+    let set = assemble(&found).unwrap();
+    assert_eq!(set.state, SetState::Complete);
+    assert_eq!(set.volumes[0].len, 1 << 20);
+    assert!(set.volumes[0].source.is_some());
+    assert!(set.volumes[0].read_only.is_some());
+    let degraded = assemble(&found[..1]).unwrap();
+    assert_eq!(degraded.state, SetState::Degraded);
+    assert!(degraded.volumes[0].source.is_some());
+    let targets: Vec<(Member, Arc<dyn BlockTarget>)> = vec![(
+        found[0].0.clone(),
+        Arc::new(crate::io::block::MemTarget::new(vec![0; 4096])),
+    )];
+    assert!(assemble_writable(&targets).is_err());
+}
+
+#[test]
+fn the_two_disks_of_a_core_storage_fusion_drive_mount_together() {
+    use atlas_corestorage::testkit::{Spec, build_group};
+    let found = members(build_group(&Spec::default(), 0).images);
+    assert_eq!(found[0].0.kind(), LayerKind::CoreStorage);
+    assert_eq!(found[0].0.key(), found[1].0.key());
+    let set = assemble(&found).unwrap();
+    assert_eq!(set.state, SetState::Complete);
+    assert!(!set.containers.is_empty());
+    let degraded = assemble(&found[..1]).unwrap();
+    assert_eq!(degraded.state, SetState::Degraded);
+    assert_eq!((degraded.present, degraded.slots), (1, 2));
+}
+
+#[test]
+fn the_two_halves_of_an_apfs_fusion_drive_mount_together_and_are_never_written() {
+    use atlas_apfs::fusion_testkit::{FusionOpts, make_fusion};
+    use atlas_apfs::test_container::{ContainerBuilder, FsSpec, VolumeSpec};
+    let mut fs = FsSpec::new();
+    fs.file(2, "plain.txt", b"on the main device");
+    let mut volume = VolumeSpec::new("Atlas");
+    volume.fs = fs;
+    let built = ContainerBuilder::new()
+        .volumes(vec![volume])
+        .free_blocks(16)
+        .build();
+    let pair = make_fusion(&built, &FusionOpts::default());
+    let found = members(vec![pair.main, pair.tier2]);
+    assert_eq!(found[0].0.kind(), LayerKind::ApfsFusion);
+    assert_eq!(found[0].0.key(), found[1].0.key());
+    let set = assemble(&found).unwrap();
+    assert_eq!(set.containers.len(), 1);
+    assert_eq!(set.containers[0].name, "Atlas");
+    let half = assemble(&found[..1]).unwrap();
+    assert!(matches!(half.state, SetState::Unreadable(_)));
+    assert_eq!((half.present, half.slots), (1, 2));
+    let targets: Vec<(Member, Arc<dyn BlockTarget>)> = vec![(
+        found[0].0.clone(),
+        Arc::new(crate::io::block::MemTarget::new(vec![0; 4096])),
+    )];
+    assert!(matches!(
+        assemble_writable(&targets),
+        Err(Error::ReadOnly { .. })
+    ));
 }

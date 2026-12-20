@@ -376,7 +376,9 @@ fn mount_inside_bitlocker(payload: Arc<dyn BlockSource>) -> Result<Arc<dyn FileS
 }
 
 /// The mounter the Core Storage reader runs on a logical volume it has opened.
-fn mount_inside_core_storage(payload: Arc<dyn BlockSource>) -> Result<Arc<dyn FileSystem>> {
+pub(crate) fn mount_inside_core_storage(
+    payload: Arc<dyn BlockSource>,
+) -> Result<Arc<dyn FileSystem>> {
     mount_unlocked(payload, "Core Storage")
 }
 

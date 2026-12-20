@@ -769,7 +769,7 @@ Not supported yet.
 
 Limits and unsupported features:
 
-- Read in atlas-apfs (two-device containers) and atlas-corestorage (volume groups), generated images, no oracle; the app does not group the two disks yet (open path, lane W W4).
+- Read in atlas-apfs (two-device containers) and atlas-corestorage (volume groups), generated images, no oracle; the app groups the two disks and lists the volumes read only (Y5 W4); an encrypted boot volume is refused.
 
 ### Macintosh File System (MFS)
 

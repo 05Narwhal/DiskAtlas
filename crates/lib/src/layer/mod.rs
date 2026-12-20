@@ -13,23 +13,26 @@
 //
 // See the LICENSE file for the full license text.
 
-//! Storage layers under filesystems (Y5 V1): the members of multi-device sets (Linux MD RAID and
-//! LVM2 now; ZFS, Storage Spaces, Dynamic Disks and Fusion as their crates land) and putting them
-//! together into block sources a filesystem opens on like any disk. A layer makes either one
-//! assembled disk (MD) or several named volumes (LVM).
+//! Storage layers under filesystems (Y5 V1 and W4): the members of multi-device sets (Linux MD
+//! RAID, LVM2, Windows Dynamic Disks, Storage Spaces and the two kinds of Fusion Drive) and
+//! putting them together. A layer makes one assembled disk (MD), several named volumes each a disk
+//! of its own (LVM, Dynamic Disks, the spaces of a pool), or the mounted filesystems of a
+//! container that spans devices (Fusion Drive).
 //!
 //! Each layer's parser is its own `atlas-*` crate; this module is the adapter between them and the
 //! app. Looking for members comes **before** reading a partition map or probing a filesystem: a
 //! mirror leg can start with the filesystem itself, and mounting one leg as that filesystem, or
 //! writing to it, would corrupt the set.
 //!
-//! [`assemble`] reads. [`assemble_writable`] is for the one layer with a writer, LVM, whose linear
-//! and striped volumes are written through: a write reaches the volume's own extents and the
-//! layer's metadata is never changed. A member on its own is never written.
+//! [`assemble`] reads. [`assemble_writable`] is for the layers with a writer: LVM, whose linear
+//! and striped volumes are written through, and Dynamic Disks, whose simple, spanned and striped
+//! volumes are. A write reaches the volume's own extents and the layer's metadata is never
+//! changed. A member on its own is never written.
 
 use std::sync::Arc;
 
 use crate::error::{Error, Result};
+use crate::fs::ContainerVolume;
 use crate::io::block::{BlockSource, BlockTarget};
 use crate::partition::PartitionMap;
 
@@ -41,6 +44,14 @@ pub enum LayerKind {
     MdRaid,
     /// Linux LVM2.
     Lvm,
+    /// Windows Dynamic Disks (LDM).
+    Ldm,
+    /// Windows Storage Spaces.
+    Spaces,
+    /// An Apple Core Storage volume group over several disks (a Fusion Drive).
+    CoreStorage,
+    /// An APFS container over two devices (a Fusion Drive).
+    ApfsFusion,
 }
 
 impl LayerKind {
@@ -50,6 +61,10 @@ impl LayerKind {
         match self {
             Self::MdRaid => "md",
             Self::Lvm => "lvm",
+            Self::Ldm => "ldm",
+            Self::Spaces => "spaces",
+            Self::CoreStorage => "corestorage",
+            Self::ApfsFusion => "fusion",
         }
     }
 
@@ -59,7 +74,23 @@ impl LayerKind {
         match self {
             Self::MdRaid => "Linux RAID",
             Self::Lvm => "LVM",
+            Self::Ldm => "Dynamic Disk",
+            Self::Spaces => "Storage Spaces",
+            // Not "APFS" or "Core Storage": those names offer writing.
+            Self::CoreStorage | Self::ApfsFusion => "Fusion Drive",
         }
+    }
+
+    /// True for the layers whose sets hold several named volumes, each a block device of its own.
+    #[must_use]
+    pub fn has_volumes(self) -> bool {
+        matches!(self, Self::Lvm | Self::Ldm | Self::Spaces)
+    }
+
+    /// True for the layers [`assemble_writable`] takes.
+    #[must_use]
+    pub fn is_writable(self) -> bool {
+        matches!(self, Self::Lvm | Self::Ldm)
     }
 }
 
@@ -80,6 +111,36 @@ pub enum Member {
     Md(atlas_raid::Member),
     /// An LVM2 physical volume.
     Lvm(atlas_lvm::Member),
+    /// A Windows dynamic disk.
+    Ldm(atlas_ldm::Member),
+    /// A disk of a Storage Spaces pool.
+    Spaces(atlas_spaces::Member),
+    /// A physical volume of a Core Storage group that lists more than one.
+    CoreStorage(CoreStorageMember),
+    /// One half of an APFS Fusion container.
+    ApfsFusion(FusionHalf),
+}
+
+/// A physical volume of a Core Storage group over several disks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoreStorageMember {
+    /// The volume group's UUID.
+    pub group: [u8; 16],
+    /// This physical volume's UUID.
+    pub volume: [u8; 16],
+    /// The group's physical volumes, as its metadata lists them.
+    pub listed: Vec<[u8; 16]>,
+}
+
+/// One half of an APFS Fusion container.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FusionHalf {
+    /// What both halves of one Fusion Drive share.
+    pub set: [u8; 16],
+}
+
+fn hex(id: &[u8; 16]) -> String {
+    id.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 impl Member {
@@ -91,6 +152,10 @@ impl Member {
             Self::Md(member) => member.array.to_string(),
             Self::Lvm(member) if member.vg_uuid.is_empty() => return None,
             Self::Lvm(member) => member.vg_uuid.clone(),
+            Self::Ldm(member) => member.group_guid.to_ascii_lowercase(),
+            Self::Spaces(member) => hex(&member.pool),
+            Self::CoreStorage(member) => hex(&member.group),
+            Self::ApfsFusion(member) => hex(&member.set),
         };
         Some(SetKey {
             kind: self.kind(),
@@ -104,6 +169,10 @@ impl Member {
         match self {
             Self::Md(_) => LayerKind::MdRaid,
             Self::Lvm(_) => LayerKind::Lvm,
+            Self::Ldm(_) => LayerKind::Ldm,
+            Self::Spaces(_) => LayerKind::Spaces,
+            Self::CoreStorage(_) => LayerKind::CoreStorage,
+            Self::ApfsFusion(_) => LayerKind::ApfsFusion,
         }
     }
 
@@ -117,6 +186,8 @@ impl Member {
                 .rsplit_once(':')
                 .map_or(member.name.as_str(), |(_, name)| name),
             Self::Lvm(member) => &member.vg_name,
+            Self::Ldm(member) => &member.group_name,
+            Self::Spaces(_) | Self::CoreStorage(_) | Self::ApfsFusion(_) => "",
         }
     }
 
@@ -126,6 +197,9 @@ impl Member {
         match self {
             Self::Md(member) => member.level.label(),
             Self::Lvm(_) => "LVM",
+            Self::Ldm(_) => "Dynamic Disks",
+            Self::Spaces(_) => "Storage Spaces",
+            Self::CoreStorage(_) | Self::ApfsFusion(_) => "Fusion Drive",
         }
     }
 
@@ -134,6 +208,9 @@ impl Member {
         match self {
             Self::Md(member) => member.super_offset,
             Self::Lvm(member) => member.super_offset,
+            // Never asked of the others: they say what they are by their first bytes or by the
+            // partition map, which is not something a partition can cover.
+            Self::Ldm(_) | Self::Spaces(_) | Self::CoreStorage(_) | Self::ApfsFusion(_) => 0,
         }
     }
 
@@ -157,6 +234,13 @@ impl Member {
                 member.damaged_copies,
                 member.damage.is_some()
             ),
+            Self::Ldm(member) => format!("{}/{}", member.disk_guid, member.group_guid),
+            Self::Spaces(member) => format!("{}/{}", hex(&member.disk), member.len),
+            Self::CoreStorage(member) => {
+                format!("{}/{}", hex(&member.volume), member.listed.len())
+            }
+            // The two halves cannot be told apart here; the path tells them apart.
+            Self::ApfsFusion(member) => hex(&member.set),
         }
     }
 }
@@ -169,7 +253,7 @@ pub fn adopt_orphans(members: &mut [&mut Member]) {
         .iter_mut()
         .filter_map(|member| match &mut **member {
             Member::Lvm(pv) => Some(pv),
-            Member::Md(_) => None,
+            _ => None,
         })
         .collect();
     atlas_lvm::adopt_orphans(&mut pvs);
@@ -180,11 +264,48 @@ pub fn adopt_orphans(members: &mut [&mut Member]) {
 /// MD is looked for first: a leg of a mirror with its superblock at the end starts with whatever
 /// the array holds, so each leg of an array carrying a physical volume would also read as that
 /// physical volume.
-pub fn probe(source: &dyn BlockSource) -> Result<Option<Member>> {
-    if let Some(member) = atlas_raid::probe(source)? {
+pub fn probe(source: &Arc<dyn BlockSource>) -> Result<Option<Member>> {
+    let bytes: &dyn BlockSource = &**source;
+    if let Some(member) = atlas_raid::probe(bytes)? {
         return Ok(Some(Member::Md(member)));
     }
-    Ok(atlas_lvm::probe(source)?.map(Member::Lvm))
+    if let Some(member) = atlas_lvm::probe(bytes)? {
+        return Ok(Some(Member::Lvm(member)));
+    }
+    if let Some(member) = atlas_ldm::probe(bytes)? {
+        return Ok(Some(Member::Ldm(member)));
+    }
+    if let Some(member) = atlas_spaces::probe(bytes)? {
+        return Ok(Some(Member::Spaces(member)));
+    }
+    if let Some(member) = probe_core_storage(source)? {
+        return Ok(Some(Member::CoreStorage(member)));
+    }
+    Ok(atlas_apfs::fusion_set(bytes)?.map(|set| Member::ApfsFusion(FusionHalf { set })))
+}
+
+/// A Core Storage physical volume is a member only when its metadata lists others: a group on one
+/// disk mounts where it lies.
+fn probe_core_storage(source: &Arc<dyn BlockSource>) -> Result<Option<CoreStorageMember>> {
+    let mut head = [0u8; 512];
+    if source.len() < head.len() as u64 {
+        return Ok(None);
+    }
+    source.read_at(0, &mut head)?;
+    if !atlas_corestorage::is_core_storage(&head) {
+        return Ok(None);
+    }
+    let opened = match atlas_corestorage::open(Arc::clone(source)) {
+        Ok(opened) => opened,
+        Err(error @ (Error::Io { .. } | Error::AccessDenied { .. })) => return Err(error),
+        // Mounting it where it lies says what is wrong with it.
+        Err(_) => return Ok(None),
+    };
+    Ok(opened.is_group().then(|| CoreStorageMember {
+        group: opened.header().group_uuid,
+        volume: opened.header().volume_uuid,
+        listed: opened.group_members().to_vec(),
+    }))
 }
 
 /// The member the whole disk is, if it is one, given its partition map when it has one. A
@@ -192,7 +313,10 @@ pub fn probe(source: &dyn BlockSource) -> Result<Option<Member>> {
 /// partition that ends where the disk ends would otherwise be read as a whole-disk member too).
 /// A disk with partitions is never a whole-disk physical volume: LVM refuses such a disk, so a
 /// label there is left over from before it was partitioned.
-pub fn probe_whole(source: &dyn BlockSource, map: Option<&PartitionMap>) -> Result<Option<Member>> {
+pub fn probe_whole(
+    source: &Arc<dyn BlockSource>,
+    map: Option<&PartitionMap>,
+) -> Result<Option<Member>> {
     let Some(member) = probe(source)? else {
         return Ok(None);
     };
@@ -202,6 +326,10 @@ pub fn probe_whole(source: &dyn BlockSource, map: Option<&PartitionMap>) -> Resu
             at >= partition.start && at.checked_sub(partition.start) < Some(partition.len)
         }),
         LayerKind::Lvm => !map.partitions.is_empty(),
+        // A dynamic disk and a pool member have a partition map by nature, and a disk with a
+        // map does not start with a Core Storage or APFS superblock.
+        LayerKind::Ldm | LayerKind::Spaces => false,
+        LayerKind::CoreStorage | LayerKind::ApfsFusion => !map.partitions.is_empty(),
     });
     Ok((!covered).then_some(member))
 }
@@ -238,6 +366,8 @@ pub struct Set {
     pub source: Option<Arc<dyn BlockSource>>,
     /// The named volumes, when the layer holds several (LVM), in the order its metadata lists.
     pub volumes: Vec<SetVolume>,
+    /// The mounted volumes of a container that spans the members (Fusion Drive).
+    pub containers: Vec<ContainerVolume>,
 }
 
 /// One volume of a set that holds several.
@@ -257,23 +387,37 @@ pub struct SetVolume {
     pub read_only: Option<String>,
 }
 
-/// Assembles an LVM set over `members` opened for writing, giving each volume that may be written
+/// Assembles an LVM set or a Dynamic Disk group over `members` opened for writing, giving each volume that may be written
 /// a [`SetVolume::target`]. The members must all carry the same [`SetKey`], each on bytes the
 /// caller has to itself. Nothing is written.
 ///
 /// Fails with [`Error::ReadOnly`] for a layer that has no writer.
 pub fn assemble_writable(members: &[(Member, Arc<dyn BlockTarget>)]) -> Result<Set> {
     let key = common_key(members.iter().map(|(member, _)| member))?;
-    if key.kind != LayerKind::Lvm {
+    if !key.kind.is_writable() {
         return Err(Error::ReadOnly {
             reason: "Disk Atlas does not write through this kind of set yet".into(),
         });
+    }
+    if key.kind == LayerKind::Ldm {
+        let disks: Vec<(atlas_ldm::Member, Arc<dyn BlockTarget>)> = members
+            .iter()
+            .filter_map(|(member, target)| match member {
+                Member::Ldm(member) => Some((member.clone(), Arc::clone(target))),
+                _ => None,
+            })
+            .collect();
+        return Ok(ldm_set(
+            key,
+            members.len(),
+            atlas_ldm::assemble_writable(&disks)?,
+        ));
     }
     let pvs: Vec<(atlas_lvm::Member, Arc<dyn BlockTarget>)> = members
         .iter()
         .filter_map(|(member, target)| match member {
             Member::Lvm(member) => Some((member.clone(), Arc::clone(target))),
-            Member::Md(_) => None,
+            _ => None,
         })
         .collect();
     Ok(lvm_set(key, atlas_lvm::assemble_writable(&pvs)?))
@@ -325,6 +469,107 @@ fn lvm_set(key: SetKey, group: atlas_lvm::VolumeGroup) -> Set {
         state,
         source: None,
         volumes,
+        containers: Vec::new(),
+    }
+}
+
+fn count(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+fn ldm_set(key: SetKey, given: usize, group: atlas_ldm::DiskGroup) -> Set {
+    let state = match group.state {
+        atlas_ldm::State::Complete => SetState::Complete,
+        _ => SetState::Degraded,
+    };
+    let volumes = group
+        .volumes
+        .into_iter()
+        .map(|volume| SetVolume {
+            name: volume.name,
+            len: volume.len,
+            source: volume.source,
+            unavailable: volume.unavailable,
+            target: volume.target,
+            read_only: volume.read_only,
+        })
+        .collect();
+    Set {
+        key,
+        name: group.name,
+        level: "Dynamic Disks",
+        slots: count(given.saturating_add(group.missing.len())),
+        present: count(given),
+        state,
+        source: None,
+        volumes,
+        containers: Vec::new(),
+    }
+}
+
+fn spaces_set(key: SetKey, sources: Vec<Arc<dyn BlockSource>>) -> Result<Set> {
+    let pool = atlas_spaces::assemble(sources)?
+        .into_iter()
+        .find(|pool| hex(&pool.id) == key.id)
+        .ok_or_else(|| Error::unsupported("a Storage Spaces pool that cannot be read"))?;
+    let present = count(pool.disks.iter().filter(|disk| disk.present).count());
+    let slots = count(pool.disks.len());
+    let mut degraded = present < slots;
+    let volumes = pool
+        .spaces
+        .into_iter()
+        .map(|space| {
+            let unavailable = match space.state {
+                atlas_spaces::State::Complete => None,
+                atlas_spaces::State::Degraded => {
+                    degraded = true;
+                    None
+                }
+                atlas_spaces::State::Unavailable(why) => Some(why.to_owned()),
+            };
+            SetVolume {
+                name: space.name,
+                len: space.size,
+                source: space.source,
+                unavailable,
+                target: None,
+                read_only: Some("Storage Spaces are read only in Disk Atlas".into()),
+            }
+        })
+        .collect();
+    Ok(Set {
+        key,
+        name: pool.name,
+        level: "Storage Spaces",
+        slots,
+        present,
+        state: if degraded {
+            SetState::Degraded
+        } else {
+            SetState::Complete
+        },
+        source: None,
+        volumes,
+        containers: Vec::new(),
+    })
+}
+
+/// A set that spans a Fusion Drive: its filesystems are mounted by the reader of its format.
+fn fusion_set_of(key: SetKey, slots: u32, given: u32, containers: Vec<ContainerVolume>) -> Set {
+    Set {
+        key,
+        name: String::new(),
+        level: "Fusion Drive",
+        slots,
+        present: given.min(slots),
+        state: if given < slots {
+            SetState::Degraded
+        } else {
+            SetState::Complete
+        },
+        source: None,
+        volumes: Vec::new(),
+        containers,
     }
 }
 
@@ -340,7 +585,7 @@ pub fn assemble(members: &[(Member, Arc<dyn BlockSource>)]) -> Result<Set> {
                 .iter()
                 .filter_map(|(member, source)| match member {
                     Member::Md(member) => Some((member.clone(), Arc::clone(source))),
-                    Member::Lvm(_) => None,
+                    _ => None,
                 })
                 .collect();
             let array = atlas_raid::assemble(&md)?;
@@ -363,6 +608,7 @@ pub fn assemble(members: &[(Member, Arc<dyn BlockSource>)]) -> Result<Set> {
                 state,
                 source: array.source,
                 volumes: Vec::new(),
+                containers: Vec::new(),
             })
         }
         LayerKind::Lvm => {
@@ -370,11 +616,58 @@ pub fn assemble(members: &[(Member, Arc<dyn BlockSource>)]) -> Result<Set> {
                 .iter()
                 .filter_map(|(member, source)| match member {
                     Member::Lvm(member) => Some((member.clone(), Arc::clone(source))),
-                    Member::Md(_) => None,
+                    _ => None,
                 })
                 .collect();
             Ok(lvm_set(key, atlas_lvm::assemble(&pvs)?))
         }
+        LayerKind::Ldm => {
+            let disks: Vec<(atlas_ldm::Member, Arc<dyn BlockSource>)> = members
+                .iter()
+                .filter_map(|(member, source)| match member {
+                    Member::Ldm(member) => Some((member.clone(), Arc::clone(source))),
+                    _ => None,
+                })
+                .collect();
+            Ok(ldm_set(key, disks.len(), atlas_ldm::assemble(&disks)?))
+        }
+        LayerKind::Spaces => spaces_set(
+            key,
+            members
+                .iter()
+                .map(|(_, source)| Arc::clone(source))
+                .collect(),
+        ),
+        LayerKind::CoreStorage => {
+            let slots = match first {
+                Member::CoreStorage(member) => count(member.listed.len()),
+                _ => 0,
+            };
+            let volumes = atlas_corestorage::mount_group(
+                members
+                    .iter()
+                    .map(|(_, source)| Arc::clone(source))
+                    .collect(),
+                crate::fs::probe::mount_inside_core_storage,
+            )?;
+            Ok(fusion_set_of(key, slots, count(members.len()), volumes))
+        }
+        LayerKind::ApfsFusion => match members {
+            [(_, one), (_, other)] => {
+                let volumes = atlas_apfs::mount_fusion(Arc::clone(one), Arc::clone(other))?;
+                Ok(fusion_set_of(key, 2, 2, volumes))
+            }
+            [_] => Ok(Set {
+                state: SetState::Unreadable(
+                    "the other device of the Fusion Drive is missing (open the SSD and the hard drive together)"
+                        .into(),
+                ),
+                ..fusion_set_of(key, 2, 1, Vec::new())
+            }),
+            _ => Err(Error::unsupported(
+                "more than two devices say they belong to this Fusion Drive",
+            )),
+        },
     }
 }
 
