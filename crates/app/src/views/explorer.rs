@@ -310,6 +310,14 @@ fn empty_folder_detail(folder: &str, volume: &str, at_root: bool) -> String {
     }
 }
 
+/// The row of `len` that `is_target`, looking where it was first.
+fn moved_row(was: usize, len: usize, is_target: impl Fn(usize) -> bool) -> Option<usize> {
+    if was < len && is_target(was) {
+        return Some(was);
+    }
+    (0..len).find(|&position| is_target(position))
+}
+
 /// The title over a volume of a format with no reader.
 fn unsupported_title(format: &str) -> String {
     match format {
@@ -575,7 +583,10 @@ const MAX_OP_ITEMS: usize = 10_000;
 /// A name being edited in place.
 struct Renaming {
     target: RenameTarget,
+    /// The row the editor is drawn on. [`Explorer::follow_rename`] keeps it on `target`.
     position: usize,
+    /// The row's name when the edit began.
+    name: String,
     edit: RenameEdit,
 }
 
@@ -927,6 +938,7 @@ impl Explorer {
                     this.label_task = None;
                     this.mac_labels.clear();
                 }
+                this.follow_rename(&listing, cx);
                 this.start_label_pass(&listing, cx);
                 this.apply_pending_select(&listing, window, cx);
                 this.apply_pending_menu(window, cx);
@@ -4028,10 +4040,38 @@ impl Explorer {
             target,
             position,
             edit: RenameEdit::new(&name),
+            name,
         });
         window.focus(&self.focus);
         self.reveal_cursor(cx);
         cx.notify();
+    }
+
+    /// Rows move under an open editor when the folder changes outside (a download finishes):
+    /// the editor goes with its item, and closes when the item is gone.
+    fn follow_rename(&mut self, listing: &Entity<Listing>, cx: &App) {
+        let Some(renaming) = &self.renaming else {
+            return;
+        };
+        let shown = listing.read(cx);
+        let is_target = |position| {
+            shown.row(position).is_some_and(|row| {
+                row.entry.name == renaming.name
+                    && match &renaming.target {
+                        RenameTarget::Host(path) => HostPath::of_hit(shown, position, cx)
+                            .is_some_and(|at| at.path() == path.path()),
+                        RenameTarget::Volume { node, .. } => row.entry.node == *node,
+                    }
+            })
+        };
+        let found = moved_row(renaming.position, shown.len(), is_target);
+        let ready = *shown.state() == LoadState::Ready;
+        if found.is_none() && ready {
+            self.renaming = None;
+        } else if let Some(renaming) = &mut self.renaming {
+            // Still listing: on no row until the item comes back.
+            renaming.position = found.unwrap_or(usize::MAX);
+        }
     }
 
     /// The name editor when `position` is the row being renamed.
@@ -7022,5 +7062,14 @@ mod tests {
     fn a_partition_with_nothing_on_it_is_not_called_a_format() {
         assert_eq!(unsupported_title("Empty"), "Nothing is stored here");
         assert_eq!(unsupported_title("MFS"), "Disk Atlas cannot read MFS yet");
+    }
+
+    #[test]
+    fn an_open_name_editor_follows_its_item() {
+        let rows = |names: &'static [&'static str]| move |at: usize| names[at] == "new.txt";
+        assert_eq!(moved_row(1, 3, rows(&["m", "new.txt", "z"])), Some(1));
+        assert_eq!(moved_row(1, 4, rows(&["a", "m", "new.txt", "z"])), Some(2));
+        assert_eq!(moved_row(2, 1, rows(&["new.txt"])), Some(0));
+        assert_eq!(moved_row(1, 2, rows(&["m", "z"])), None);
     }
 }
