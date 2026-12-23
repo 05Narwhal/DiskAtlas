@@ -2958,6 +2958,16 @@ impl Sources {
     /// covers it (its root is a path prefix of `id`'s root), and the folder names from the
     /// drive's root down to `id`'s root (S3: Home is answered from `C:\`'s index).
     pub fn covering_drive(&self, id: SourceId) -> Option<(SourceId, Vec<String>)> {
+        let found = self.drive_around(id);
+        // A confined test instance may not index the drive, so the folder stands alone: a
+        // search in it would otherwise wait for an index that never comes.
+        #[cfg(feature = "test-driver")]
+        let found = found.filter(|(drive, _)| self.may_scan(*drive));
+        found
+    }
+
+    /// [`Self::covering_drive`], whether or not the drive's index may be built.
+    fn drive_around(&self, id: SourceId) -> Option<(SourceId, Vec<String>)> {
         if let Some(drive) = self.same_volume_drive(id) {
             return Some((drive, Vec::new()));
         }

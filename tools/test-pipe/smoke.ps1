@@ -78,6 +78,9 @@ try {
         if ([DateTime]::UtcNow -gt $deadline) { throw 'the app never answered' }
         Start-Sleep -Milliseconds 200
     }
+    # A confined instance never lists the real Home: its first folder is the test root.
+    $s = Wait-AtlasIdle
+    Check 'starts in the test root' ($s.crumbs[-1] -eq (Split-Path -Leaf $env:DISK_ATLAS_TEST_ROOT))
     $null = Send-Atlas @{ cmd = 'open'; path = "$scratch\files" }
     $s = Wait-AtlasIdle
     Check 'folder lists 3 rows' ($s.rows -eq 3)

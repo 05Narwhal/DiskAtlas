@@ -1604,6 +1604,10 @@ impl Properties {
                         if !std::fs::symlink_metadata(path).is_ok_and(|found| found.is_dir()) {
                             return None;
                         }
+                        #[cfg(feature = "test-driver")]
+                        if !crate::platform::test_pipe::scans(Some(path)) {
+                            return None;
+                        }
                         tree.request(path, Priority::Visible);
                         tree.dir(path)
                     })

@@ -219,6 +219,17 @@ pub fn test_root() -> Option<&'static Path> {
     .as_deref()
 }
 
+/// Where a window of an instance confined to `root` starts: `wanted` when it lies below the
+/// root, else the root, so the computer's own Home or drive is never listed or measured.
+pub fn start_folder_in(root: Option<&Path>, wanted: Option<PathBuf>) -> Option<PathBuf> {
+    match root {
+        Some(root) if !wanted.as_deref().is_some_and(|at| at.starts_with(root)) => {
+            Some(root.to_path_buf())
+        }
+        _ => wanted,
+    }
+}
+
 /// [`may_scan`] for this process.
 pub fn scans(at: Option<&Path>) -> bool {
     let drives_too = std::env::var(INDEX_DRIVES_ENV).is_ok_and(|value| value == "1");
@@ -1121,6 +1132,18 @@ mod tests {
         // An image or a device has no folder of this computer.
         assert!(allowed(Some(&root), None, false).is_err());
         assert!(allowed(None, Some(&below), false).is_err());
+    }
+
+    #[test]
+    fn a_confined_instance_starts_below_its_root() {
+        let root = Path::new(r"C:\scratch\root");
+        let inside = PathBuf::from(r"C:\scratch\root\sub");
+        let home = PathBuf::from(r"C:\Users\someone");
+        let start = |wanted| start_folder_in(Some(root), wanted);
+        assert_eq!(start(Some(inside.clone())), Some(inside));
+        assert_eq!(start(Some(home.clone())), Some(root.to_path_buf()));
+        assert_eq!(start(None), Some(root.to_path_buf()));
+        assert_eq!(start_folder_in(None, Some(home.clone())), Some(home));
     }
 
     #[test]

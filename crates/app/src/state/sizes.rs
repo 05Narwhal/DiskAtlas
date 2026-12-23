@@ -1207,6 +1207,11 @@ impl HostTrees {
                     // folder's successor.
                     if latest.load(Ordering::SeqCst) == turn {
                         for (path, priority) in &plan.requests {
+                            // A confined test instance walks nothing outside its folder.
+                            #[cfg(feature = "test-driver")]
+                            if !crate::platform::test_pipe::scans(Some(path)) {
+                                continue;
+                            }
                             sizes.request(path, *priority);
                         }
                         if let Some(keep) = &plan.refocus {

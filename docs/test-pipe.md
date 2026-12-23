@@ -22,8 +22,8 @@ Client: `tools/test-pipe/pipe.ps1`.
   running Disk Atlas (the single instance), and the pipe is `disk-atlas-test`; with it the pipe is
   `disk-atlas-test-<tag>`.
 - `DISK_ATLAS_TEST_ROOT=<folder>`: `open` and `select` then only reach paths below that folder
-  (checked again after links are resolved). Set it to the scratch folder. The app then also
-  scans only what lies below it (drives and volumes are not indexed or measured and the index
+  (checked again after links are resolved). Set it to the scratch folder. The app then starts
+  in it instead of Home, and scans only what lies below it (drives and volumes are not indexed or measured and the index
   service is not asked; a search in a folder walks that folder). `DISK_ATLAS_TEST_INDEX_DRIVES=1` indexes the drives all the
   same, for what only shows while one is being indexed.
 - Point `APPDATA` and `LOCALAPPDATA` at scratch folders: a dev run writes the real settings.

@@ -1145,7 +1145,13 @@ impl Workspace {
             _ => None,
         };
         let home = settings.choice_of("start_at") != "this_computer";
-        match target.or_else(|| home.then(std::env::home_dir).flatten()) {
+        let folder = target.or_else(|| home.then(std::env::home_dir).flatten());
+        #[cfg(feature = "test-driver")]
+        let folder = crate::platform::test_pipe::start_folder_in(
+            crate::platform::test_pipe::test_root(),
+            folder,
+        );
+        match folder {
             Some(folder) => self.open_host_folder(folder, cx),
             None => self.show_first_source(cx),
         }
