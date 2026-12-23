@@ -766,8 +766,8 @@ mod capture {
     };
     use windows_sys::Win32::Storage::Xps::PrintWindow;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetWindowRect, IsIconic, IsWindow, IsWindowVisible, SWP_NOACTIVATE, SWP_NOZORDER,
-        SWP_SHOWWINDOW, SetWindowPos,
+        GetClientRect, GetWindowPlacement, GetWindowRect, IsIconic, IsWindow, IsWindowVisible,
+        SW_SHOWNOACTIVATE, SetWindowPlacement, WINDOWPLACEMENT,
     };
 
     /// `PW_RENDERFULLCONTENT`: asks DWM for the whole composed window, GPU-drawn content too.
@@ -800,22 +800,38 @@ mod capture {
         }
     }
 
-    /// Shows the window at `[x, y, width, height]` in device pixels, leaving the foreground, the
-    /// focus and the order of the windows as they are.
+    /// Shows the window with its content at `[x, y, width, height]` in device pixels, leaving the
+    /// foreground and the focus as they are. Placed as GPUI places a window it shows itself: in
+    /// workspace coordinates, with the borders around the content. Anything else would shrink or
+    /// move the window each time its bounds are remembered and restored.
     #[allow(unsafe_code)]
     pub(super) fn show_without_activating(hwnd: isize, [x, y, width, height]: [i32; 4]) {
-        // SAFETY: moves and shows a window of this process; no pointers are passed, and a handle
-        // that has gone since makes the call fail.
+        let hwnd = hwnd as HWND;
+        // SAFETY: reads and sets the place of a window of this process. The structures are plain
+        // data that outlive each call, their size is set as the API asks, and a handle that has
+        // gone since makes the calls fail.
         unsafe {
-            SetWindowPos(
-                hwnd as HWND,
-                std::ptr::null_mut(),
-                x,
-                y,
-                width,
-                height,
-                SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
-            );
+            let mut outer: RECT = std::mem::zeroed();
+            let mut inner: RECT = std::mem::zeroed();
+            let mut placement: WINDOWPLACEMENT = std::mem::zeroed();
+            placement.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+            if GetWindowRect(hwnd, &mut outer) == 0
+                || GetClientRect(hwnd, &mut inner) == 0
+                || GetWindowPlacement(hwnd, &mut placement) == 0
+            {
+                return;
+            }
+            let border_x = (outer.right - outer.left) - (inner.right - inner.left);
+            let border_y = (outer.bottom - outer.top) - (inner.bottom - inner.top);
+            let (left, top) = (x - border_x / 2, y - border_y / 2);
+            placement.showCmd = SW_SHOWNOACTIVATE as u32;
+            placement.rcNormalPosition = RECT {
+                left,
+                top,
+                right: left + width + border_x,
+                bottom: top + height + border_y,
+            };
+            SetWindowPlacement(hwnd, &placement);
         }
     }
 

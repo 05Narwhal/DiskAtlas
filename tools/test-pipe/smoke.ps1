@@ -111,6 +111,18 @@ try {
         $shot = Send-Atlas @{ cmd = 'shot'; name = "smoke-$window"; window = $window }
         Check "$window shot is a PNG file" ((Get-Item $shot.path).Length -gt 5000)
     }
+    # A window opened again is as big as before: its bounds are remembered and restored.
+    $sizes = foreach ($round in 1..3) {
+        $null = Send-Atlas @{ cmd = 'command'; id_of = 'quick_look' }
+        Start-Sleep -Milliseconds 1500
+        if (@((Send-Atlas @{ cmd = 'state' }).other_windows) -notcontains 'quick_look') {
+            $null = Send-Atlas @{ cmd = 'command'; id_of = 'quick_look' }
+            Start-Sleep -Milliseconds 1500
+        }
+        $shot = Send-Atlas @{ cmd = 'shot'; name = "smoke-again-$round"; window = 'quick_look' }
+        "$($shot.width)x$($shot.height)"
+    }
+    Check "a window opened again keeps its size ($($sizes -join ', '))" (@($sizes | Select-Object -Unique).Count -eq 1)
     # Asking for Settings again must not bring it forward.
     $null = Send-Atlas @{ cmd = 'command'; id_of = 'open_settings' }
     Start-Sleep -Milliseconds 500
