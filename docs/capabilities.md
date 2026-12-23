@@ -312,7 +312,7 @@ Limits and unsupported features:
 | Snapshots | generated images (`test:a_snapshot_opens_as_it_was`): snapshots listed with path and creation time and opened read only, as btrfs subvolume list -s lists them (checked on a kernel-made image); copying out restores | not supported: snapshots are not created, deleted or rolled back; files in a writable snapshot are written like any others |
 | Extended attributes | generated images (`test:every_profile_reads_with_all_its_devices`): read and listed, in every namespace; checked on kernel-made images | implemented (`test:attributes_are_set_replaced_listed_and_removed`): set, replaced and removed; the namespaces user., trusted. and security. |
 | Multi-device | generated images (`test:every_profile_reads_with_all_its_devices`): RAID0, RAID1, RAID10, RAID1C3, RAID1C4, RAID5, RAID6, DUP and SINGLE read from kernel-made images, with devices missing where the profile allows it (RAID5 and RAID6: one); read only, writing a volume of several devices is refused | not supported: writing a volume of several devices is refused |
-| Journal | not supported: log tree replay: a volume not unmounted cleanly may show the state before its last changes | - |
+| Journal | generated images (`test:a_mixed_log_reads_as_the_kernel_recovers_it`): the log tree (what fsync saved after the last commit) is replayed in memory on reading, checked against what kernel 7.2 shows after its own replay; logs of older kernels (name-hash folder items) are reported and not replayed; nothing is written | - |
 | Encryption | not supported | - |
 | ACLs | generated images (`test:every_profile_reads_with_all_its_devices`): POSIX ACLs are extended attributes, read in the version 2 form programs see (checked on a kernel-made setfacl); an invalid ACL is refused on write | implemented (`test:access_control_lists_are_kept_in_the_form_the_kernel_reads`): either POSIX ACL attribute, version 2 form, checked before it is stored |
 | Create | - | generated images (`release:Btrfs`): btrfs check and the kernel mount |
@@ -875,7 +875,6 @@ Cells where the format has the feature and the crate lacks it or does it in part
 - XFS read Journal: partial (`test:the_reader_reports_a_log_only_linux_can_replay_and_takes_in_its_own`): the log is looked at on every mount: this crate's own unclosed log is taken in, in memory; a log the kernel wrote is reported (JournalState::NotReplayed) and not applied, so the volume shows the state before its last changes
 - XFS write Multi-device: not supported (`test:a_volume_with_a_realtime_section_is_refused_for_writing_and_left_untouched`): a volume with a realtime section is never written
 - XFS write Repair inside a write: not supported: contract in Y5 A1, engine work later
-- Btrfs read Journal: not supported: log tree replay: a volume not unmounted cleanly may show the state before its last changes
 - Btrfs read Encryption: not supported
 - Btrfs write Snapshots: not supported: snapshots are not created, deleted or rolled back; files in a writable snapshot are written like any others
 - Btrfs write Multi-device: not supported: writing a volume of several devices is refused

@@ -360,7 +360,7 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
 ## L5 (2026-12-23, session 1): Btrfs log tree replay on read; two bugs fixed; the rest of L5 split into L7 to L9
 
-`atlas-btrfs` `main` is fast-forwarded to 'a530ca1' (from `776223c`, nothing pushed). App: `docs/capabilities.md` Btrfs rows regenerated.
+`atlas-btrfs` `main` is fast-forwarded to `a530ca1` (from `776223c`, nothing pushed). App: `docs/capabilities.md` Btrfs rows regenerated.
 
 **Done**
 - **Log tree replay on read** (Julian's rule: replay as the native drivers do): what `fsync` saved after the last commit is merged in memory (the writer's copy-on-write transaction on addresses no chunk maps, `write/replay.rs`); `VolumeInfo::journal` says `Replayed`; a log of an older kernel (name-hash folder items), one with unknown items or a damaged one is `NotReplayed` and the volume reads as committed. Writing such a volume is still refused, byte for byte untouched. Checked against what kernel 7.2 shows after its own replay, on eleven crashed volumes made in QEMU (`X:\disk-atlas-testing\y5-l\btrfs\log\`: `run.sh`, `mk.sh`, `changes-*.sh`): data, names, renames, reflinks, two subvolumes with zstd, a 120-file log.
