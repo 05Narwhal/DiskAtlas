@@ -47,7 +47,7 @@ use crate::assets::icon;
 use crate::components::html_pane::{HtmlPane, html_view};
 use crate::components::markdown as markdown_view;
 use crate::components::menu::{MenuItem, MenuSlot};
-use crate::components::middle_text::file_name;
+use crate::components::middle_text::{end_line, file_name};
 use crate::components::selectable_text::TextSelect;
 use crate::format;
 use crate::keymap::{self, QUICK_LOOK, QUICK_LOOK_BUTTON, controls, quick_look as actions};
@@ -1101,14 +1101,7 @@ impl QuickLookPanel {
                     .gap(space::S8)
                     .text_size(text::SMALL.size)
                     .text_color(colors.ink2)
-                    // The text needs a box with a width of its own to be cut with an ellipsis.
-                    .child(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .when(!fork_switch, |wrap| wrap.flex_1())
-                            .child(div().w_full().truncate().child(meta)),
-                    )
+                    .child(end_line(meta).when(!fork_switch, |line| line.flex_1()))
                     .when(fork_switch, |line| {
                         line.child(
                             div()

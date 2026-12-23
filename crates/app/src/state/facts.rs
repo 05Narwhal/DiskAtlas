@@ -2720,6 +2720,7 @@ mod tests {
                     ("Kind", "Folder"),
                     ("Size", size),
                     ("Contains", contains),
+                    ("", HARD_LINKS_NOTE),
                     ("Where", "Photos")
                 ]
             );

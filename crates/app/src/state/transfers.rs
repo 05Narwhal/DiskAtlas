@@ -2609,6 +2609,18 @@ mod tests {
     // ---- the words -----------------------------------------------------------------------
 
     #[test]
+    fn the_finished_toast_names_the_links_left_out() {
+        let text = |action, left_out| finished_text(action, left_out);
+        assert_eq!(text(Some("Copy"), 0).as_deref(), Some("Copy"));
+        assert_eq!(text(None, 0), None);
+        assert_eq!(
+            text(Some("Duplicate"), 1).as_deref(),
+            Some("Duplicate. 1 link not copied")
+        );
+        assert_eq!(text(None, 1_204).as_deref(), Some("1,204 links not copied"));
+    }
+
+    #[test]
     fn the_progress_line_counts_items_and_bytes() {
         assert_eq!(
             progress_text(Kind::Copy, 0, 0, None, 0),

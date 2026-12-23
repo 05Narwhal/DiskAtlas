@@ -300,6 +300,43 @@ mod tests {
         assert!(source.join("a.bin").exists() && source.join("inner/b.bin").exists());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_copy_counts_the_links_it_leaves_out_and_a_picked_link_makes_nothing() {
+        let temp = Temp::new("job-link");
+        let (tree, outside) = (temp.0.join("tree"), temp.0.join("outside"));
+        let dest = temp.0.join("dest");
+        for folder in [&tree, &outside, &dest.join("j")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(dest.join("j/mine.txt"), b"mine").unwrap();
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(tree.join("j"))
+            .arg(&outside)
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        let into = HostPath::for_test(dest.clone());
+        let copy = |from: PathBuf| {
+            let items = [HostPath::for_test(from)];
+            run(&items, &into, HostOp::Copy, Conflict::Replace, &mut |_| {
+                true
+            })
+        };
+
+        let done = copy(tree.clone());
+        assert_eq!(done.links_left_out, 1);
+        assert_eq!(done.copied, [dest.join("tree")]);
+        assert!(!dest.join("tree/j").exists());
+
+        // The link by itself: nothing is made, and its namesake is left as it was.
+        let done = copy(tree.join("j"));
+        assert_eq!(done.links_left_out, 1);
+        assert!(done.copied.is_empty() && done.replaced.is_empty() && done.error.is_none());
+        assert!(dest.join("j/mine.txt").exists());
+    }
+
     #[test]
     fn a_move_within_a_volume_counts_nothing_and_renames() {
         let temp = Temp::new("jobmove");
