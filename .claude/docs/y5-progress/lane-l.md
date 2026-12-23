@@ -315,8 +315,8 @@ The crashed session left the realtime read **committed** (`2e2921e`, `a066f32` o
 **Open.**
 
 - missing: XFS attribute node form is not written (hundreds of attributes, or about 140 hard links with parent pointers) -> L5
-- missing: the app never calls `mount_with_realtime`, so realtime files are refused by name in the app; a classic realtime device has no superblock to find it by, so this needs a "choose the device" flow (adding it is a scope decision for Julian) -> Z
-- unverified: kernel `getfacl` on an ACL image our writer made (WSL root blocked; remake the image with the ignored test `acls_on_an_image`) -> Z
+- missing: the app never calls `mount_with_realtime`, so realtime files are refused by name in the app; a classic realtime device has no superblock to find it by (checked on the `rt_dev` fixture: file data starts at byte 0), so this needs a "choose the device" flow (adding it is a scope decision for Julian) -> Z
+- unverified: kernel `getfacl` on an ACL image our writer made (WSL root blocked; make a plain copy of `x_attr5` with `src/fixtures/make_attr_fixtures.sh`, root in WSL, then `XFS_ACL_IMAGE=<copy> cargo test --lib acls_on_an_image -- --ignored`) -> Z
 - missing: a new XFS file does not inherit its folder's default ACL -> L5
 - missing: replay of a log the kernel wrote -> L5
 - missing: XFS repair inside a confirmed write -> L5
