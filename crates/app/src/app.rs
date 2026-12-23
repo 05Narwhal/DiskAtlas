@@ -407,12 +407,6 @@ impl Workspace {
             #[cfg(windows)]
             crate::platform::shell_window::show(cx.entity_id().as_u64(), path.clone());
             this.run_command_search(path.as_deref(), cx);
-            if let Some(path) = path.and_then(|path| path.to_str().map(str::to_owned))
-                && crate::state::settings::Settings::get(cx).dynamic("start.last")
-                    != Some(path.as_str())
-            {
-                crate::state::settings::Settings::set_dynamic(cx, "start.last", Some(path));
-            }
         }));
 
         let pictures = thumbnails.clone();
@@ -472,8 +466,7 @@ impl Workspace {
                     // An image the user opened: show it.
                     SourcesEvent::Selected(id) => {
                         // The sources are shared: only the window the user is in follows.
-                        let active = crate::views::aux_window::main_window(cx);
-                        if active.is_some_and(|active| Some(active) != this.main.map(Into::into)) {
+                        if this.is_background_window(cx) {
                             return;
                         }
                         let to = sources.read(cx).source(*id).map(Location::root);
@@ -581,8 +574,9 @@ impl Workspace {
         ));
         // A navigation ends the search from underneath the field: it must not keep stale text.
         subscriptions.push(cx.subscribe(&search, |this, search, _: &SearchEvent, cx| {
-            // A tab showing results takes no drop.
-            this.sync_tabs(cx);
+            // A tab showing results takes no drop. Nothing to save: every settings write brings
+            // an index event back here.
+            this.draw_tabs(cx);
             if !search.read(cx).is_active() && !this.search_field.read(cx).is_empty() {
                 this.search_field
                     .update(cx, |field, cx| field.set_text("", cx));
@@ -626,6 +620,8 @@ impl Workspace {
             if window.is_window_active() {
                 // This is now the main window Properties and the aux windows answer to.
                 crate::views::aux_window::activate_main(cx, window.window_handle());
+                // "Last location" follows the window in use.
+                this.save_session_tabs(cx);
                 PropertiesWindows::install(
                     PropertiesEnv::new(
                         this.sources.clone(),
@@ -1681,6 +1677,90 @@ fn confirm_quit_while_copying(
 fn flip(cx: &mut gpui::App, key: &'static str) {
     let on = Settings::get(cx).bool_of(key);
     Settings::set(cx, key, SettingValue::Bool(!on));
+}
+
+/// Two main windows of one process, which share the settings.
+#[cfg(test)]
+mod two_windows {
+    use std::cell::Cell;
+    use std::path::Path;
+    use std::rc::Rc;
+
+    use gpui::{TestAppContext, WindowHandle};
+
+    use super::*;
+    use crate::keymap;
+    use crate::theme;
+    use crate::views::aux_window;
+
+    /// Far more settings writes than opening two folders takes. Past it, the windows are answering
+    /// each other: without the panic the test would hang, as the app did.
+    const WRITES: u32 = 60;
+
+    fn window(cx: &mut TestAppContext, folder: &Path) -> WindowHandle<Workspace> {
+        let main = cx.add_window(Workspace::new);
+        cx.update(|cx| aux_window::register_main(cx, main.into()));
+        cx.run_until_parked();
+        let folder = folder.to_path_buf();
+        main.update(cx, |workspace, _, cx| {
+            workspace.open_host_folder(folder, cx);
+        })
+        .expect("the window is open");
+        cx.run_until_parked();
+        main
+    }
+
+    fn saved(cx: &mut TestAppContext, key: &str) -> String {
+        cx.update(|cx| {
+            Settings::get(cx)
+                .dynamic(key)
+                .unwrap_or_default()
+                .to_owned()
+        })
+    }
+
+    #[gpui::test]
+    fn two_windows_on_two_folders_settle_and_the_one_in_use_is_saved(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let base = std::env::temp_dir().join(format!("disk-atlas-two-{}", std::process::id()));
+        let (left, right) = (base.join("left"), base.join("right"));
+        std::fs::create_dir_all(&left).expect("a scratch folder");
+        std::fs::create_dir_all(&right).expect("a scratch folder");
+        let writes = Rc::new(Cell::new(0));
+        let counter = Rc::clone(&writes);
+        cx.update(|cx| {
+            cx.set_global(Settings::defaults());
+            theme::init(cx).ok();
+            keymap::init(cx);
+            cx.observe_global::<Settings>(move |_| {
+                counter.set(counter.get() + 1);
+                assert!(
+                    counter.get() < WRITES,
+                    "the windows keep writing the settings"
+                );
+            })
+            .detach();
+        });
+
+        let first = window(cx, &left);
+        assert!(saved(cx, "start.last").ends_with("left"));
+        window(cx, &right);
+        assert!(saved(cx, "start.last").ends_with("right"));
+        assert!(saved(cx, "start.tabs").ends_with("right"));
+
+        // Back to the first window: what is saved follows it.
+        first
+            .update(cx, |_, window, _| window.activate_window())
+            .expect("the window is open");
+        cx.run_until_parked();
+        assert!(
+            saved(cx, "start.last").ends_with("left"),
+            "{}",
+            saved(cx, "start.last")
+        );
+        assert!(saved(cx, "start.tabs").ends_with("left"));
+        std::fs::remove_dir_all(&base).ok();
+    }
 }
 
 /// Quick Look in a window of its own, driven through a real workspace.

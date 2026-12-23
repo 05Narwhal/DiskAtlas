@@ -209,9 +209,16 @@ impl Workspace {
         self.sync_tabs(cx);
     }
 
+    /// Draws the strip again and saves where "Last location" reopens: after a change of tabs or
+    /// of place. A change that moves nothing (a search, an index) only draws the strip.
+    pub(super) fn sync_tabs(&mut self, cx: &mut Context<Self>) {
+        self.draw_tabs(cx);
+        self.save_session_tabs(cx);
+    }
+
     /// Tells the strip what the tabs are: the active one by the folder shown, the others by
     /// their snapshots.
-    pub(super) fn sync_tabs(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn draw_tabs(&mut self, cx: &mut Context<Self>) {
         let active = self.tabs.active_id();
         let live = title_of(self.navigation.read(cx).current());
         let live_icon = icon_of(
@@ -259,7 +266,6 @@ impl Workspace {
             .collect();
         self.tab_strip
             .update(cx, |strip, cx| strip.set_items(items, cx));
-        self.save_session_tabs(cx);
     }
 
     /// The folder a drop on the header of tab `id` goes into, as the header was drawn.
@@ -460,10 +466,25 @@ impl Workspace {
             paths.push(path);
         }
         let value = (!paths.is_empty()).then(|| format!("{shown}|{}", paths.join("|")));
+        let last = live
+            .as_ref()
+            .and_then(|here| sources.host_path_of(here))
+            .and_then(|path| path.to_str().map(str::to_owned));
         let settings = crate::state::settings::Settings::get(cx);
         if settings.dynamic("start.tabs") != value.as_deref() {
             crate::state::settings::Settings::set_dynamic(cx, "start.tabs", value);
         }
+        if let Some(last) = last
+            && crate::state::settings::Settings::get(cx).dynamic("start.last") != Some(&last)
+        {
+            crate::state::settings::Settings::set_dynamic(cx, "start.last", Some(last));
+        }
+    }
+
+    /// True while another main window is the one the user is in.
+    pub(super) fn is_background_window(&self, cx: &gpui::App) -> bool {
+        crate::views::aux_window::main_window(cx)
+            .is_some_and(|active| Some(active) != self.main.map(Into::into))
     }
 
     /// A new window's start: "Last location" with no place handed over reopens the tabs the last
