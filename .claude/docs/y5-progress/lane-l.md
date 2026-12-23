@@ -295,3 +295,35 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
 NEXT: L3
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+## L3 (2026-12-23, session 3): XFS realtime read and two refusal tests; merged; unit done
+
+The crashed session left the realtime read **committed** (`2e2921e`, `a066f32` on `atlas-xfs` `y5-l`), fuzzed but not merged or recorded. `atlas-xfs` `main` is now fast-forwarded to `d894d0b`.
+
+**Done**
+- **Realtime volume read**: `mount_with_realtime(data, Some(rt))` reads realtime files (holes, unwritten extents; fixtures `rt_data` / `rt_dev`, kernel-made). `mount` alone refuses a realtime file by name; the writer refuses the whole volume and writes nothing (`a_volume_with_a_realtime_section_is_refused_for_writing_and_left_untouched`).
+- **Log header search bounded** (`write/log.rs` `MAX_SEARCH`): the previous session measured 0.5 s for 1.5 GB of zeros before the bound (code comment; not re-measured). New test `a_record_header_beyond_the_search_bound_is_not_taken` (fails with the bound removed).
+- **Attribute list too large for one leaf** (node form, not written): refused, nothing written, list and check unchanged: `an_attribute_list_too_large_for_a_leaf_is_refused_and_nothing_changes`.
+- **A2's carried test** (a log only Linux can replay is refused): `a_volume_with_a_log_only_linux_can_replay_is_refused_and_left_untouched`.
+- **Fuzz** (10 min each, no finding): `xfs_log` 209090 and `xfs_write` 11782 runs on the `2e2921e` tree, `xfs_mount` 322211 runs after `a066f32`. The two commits after that add tests and capability text only.
+- **Capability page**: XFS rows only (Multi-device read and write, the attribute limit, realtime in the limits).
+
+**Gates**: fmt, clippy `-D warnings` all targets all features and `--lib`, 65 lib tests and the capabilities test; app: capability tests 7, XFS tests 4 (1 ignored). The app tests did not compile against the working copy of `atlas-spaces` (lane W's uncommitted change), so they ran against its commit `5f6737a` through a temporary worktree (removed; `Cargo.toml` restored).
+
+**Test data**: deleted this unit's XFS images, XFS fuzz corpus and build (WSL), the frozen fuzz worktree, `atlas-xfs-y5l/target` and the app worktree's `target`; scripts, reports and logs kept.
+
+**Open.**
+
+- missing: XFS attribute node form is not written (hundreds of attributes, or about 140 hard links with parent pointers) -> L5
+- missing: the app never calls `mount_with_realtime`, so realtime files are refused by name in the app; a classic realtime device has no superblock to find it by, so this needs a "choose the device" flow (adding it is a scope decision for Julian) -> Z
+- unverified: kernel `getfacl` on an ACL image our writer made (WSL root blocked; remake the image with the ignored test `acls_on_an_image`) -> Z
+- missing: a new XFS file does not inherit its folder's default ACL -> L5
+- missing: replay of a log the kernel wrote -> L5
+- missing: XFS repair inside a confirmed write -> L5
+- missing: XFS realtime writing -> L5
+- missing: XFS `capabilities()`, `volume_uuid()`, `link_count()`, `health()` on the trait -> L6
+- unverified: `disk-atlas-lib` tests against lane W's finished `atlas-spaces` change (`testing::Plan` gained `cache` and `thin`) -> W
+- missing: L1's and L2's test data is still there (`y5-l\ext` 1.9 GB, `y5-l\btrfs` 5.1 GB; WSL `~/y5l-fuzz` about 7 GB) -> Z
+
+NEXT: L4
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
