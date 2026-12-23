@@ -902,7 +902,8 @@ fn run(args: &Args) -> Result<bool, String> {
         .filter(|v| {
             matches!(
                 v.content,
-                Content::HfsPlus
+                Content::Hfs
+                    | Content::HfsPlus
                     | Content::Hfsx
                     | Content::HfsWrapped
                     | Content::Apfs
