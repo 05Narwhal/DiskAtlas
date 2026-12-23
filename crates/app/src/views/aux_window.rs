@@ -483,8 +483,8 @@ pub fn open<V: Render + Focusable>(
                 metrics::AUX_TRAFFIC_LIGHT_Y,
             )),
         }),
-        focus: true,
-        show: true,
+        focus: !crate::platform::opens_hidden(),
+        show: !crate::platform::opens_hidden(),
         kind: WindowKind::Normal,
         is_movable: true,
         is_resizable: true,
@@ -498,7 +498,7 @@ pub fn open<V: Render + Focusable>(
         crate::platform::window_icon::apply_current(window, cx);
         crate::platform::close_filter::allow(window);
         #[cfg(feature = "test-driver")]
-        crate::platform::test_pipe::cloak_if_wanted(window);
+        crate::platform::test_pipe::present_cloaked(window, bounds, cx);
         let body = build(window, cx);
         window.focus(&body.focus_handle(cx));
         cx.new(|cx| {

@@ -48,12 +48,14 @@ public static uint Front() { uint pid; GetWindowThreadProcessId(GetForegroundWin
 static volatile bool watching;
 static System.Threading.Thread watcher;
 public static int ShownSeen, FrontSeen;
-public static void Watch(uint pid) {
+public static volatile uint Target;
+public static void Watch() {
     watching = true;
     watcher = new System.Threading.Thread(() => {
         while (watching) {
-            if (Shown(pid) > 0) ShownSeen++;
-            if (Front() == pid) FrontSeen++;
+            uint pid = Target;
+            if (pid != 0 && Shown(pid) > 0) ShownSeen++;
+            if (pid != 0 && Front() == pid) FrontSeen++;
             System.Threading.Thread.Sleep(1);
         }
     });
@@ -63,7 +65,10 @@ public static void Watch(uint pid) {
 public static void Stop() { watching = false; if (watcher != null) watcher.Join(); }
 '@
 
+# Watched from before the launch: the main window is the first that could show or take the front.
+[AtlasSmoke.Win]::Watch()
 $proc = Start-Process -FilePath (Resolve-Path $Exe) -PassThru
+[AtlasSmoke.Win]::Target = $proc.Id
 $fail = @()
 function Check($what, $ok) { if ($ok) { "ok   $what" } else { $script:fail += $what; "FAIL $what" } }
 try {
@@ -97,7 +102,6 @@ try {
     Check 'paste refused' (Refused @{ cmd = 'command'; id_of = 'paste' })
     # The other windows: each opens cloaked, and shows in `other_windows` and in a shot.
     $null = Send-Atlas @{ cmd = 'select'; name = 'beta.txt' }
-    [AtlasSmoke.Win]::Watch($proc.Id)
     foreach ($one in @(@('quick_look', 'quick_look'), @('open_settings', 'settings'), @('properties', 'properties'))) {
         $command, $window = $one
         $null = Send-Atlas @{ cmd = 'command'; id_of = $command }
@@ -125,6 +129,7 @@ try {
     $cache = (Get-ChildItem -Recurse -File "$scratch\local" -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
     Check 'no drive was indexed (cache under 5 MB)' ($cache -lt 5MB)
 } finally {
+    [AtlasSmoke.Win]::Stop()
     if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
     Remove-Item -Recurse -Force $scratch -ErrorAction SilentlyContinue
 }

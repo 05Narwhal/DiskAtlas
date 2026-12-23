@@ -76,3 +76,12 @@ pub fn raise(window: &mut gpui::Window) {
     }
     window.activate_window();
 }
+
+/// Whether a new window is opened hidden and unfocused, to be shown by
+/// `test_pipe::present_cloaked`: only in a cloaked test instance.
+pub fn opens_hidden() -> bool {
+    #[cfg(feature = "test-driver")]
+    return test_pipe::cloak_wanted();
+    #[cfg(not(feature = "test-driver"))]
+    false
+}

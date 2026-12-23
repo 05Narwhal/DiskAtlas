@@ -550,14 +550,31 @@ pub fn cloak_wanted() -> bool {
     std::env::var("DISK_ATLAS_TEST_CLOAK").is_ok_and(|value| value == "1")
 }
 
-/// In a cloaked test instance a new window is cloaked at once, so it is never on screen, never in
-/// front and never minimised. Called as each window is made.
-pub fn cloak_if_wanted(window: &gpui::Window) {
-    if cloak_wanted()
-        && let Some(hwnd) = capture::hwnd(window)
-    {
-        capture::cloak(hwnd);
+/// Shows a window of a cloaked instance, which the caller opened hidden (`show` and `focus`
+/// false): cloaked first, then shown at `bounds` without being activated. So it is never on
+/// screen, never in front and never minimised. A window GPUI shows itself is shown before the
+/// app can cloak it, and takes the foreground with it. Does nothing in any other instance.
+/// Called as each window is made.
+pub fn present_cloaked(window: &gpui::Window, bounds: gpui::Bounds<gpui::Pixels>, cx: &mut App) {
+    if !cloak_wanted() {
+        return;
     }
+    let Some(hwnd) = capture::hwnd(window) else {
+        return;
+    };
+    capture::cloak(hwnd);
+    let scale = window.scale_factor();
+    let pixels = |length: gpui::Pixels| (f32::from(length) * scale).round() as i32;
+    let at = [
+        pixels(bounds.origin.x),
+        pixels(bounds.origin.y),
+        pixels(bounds.size.width),
+        pixels(bounds.size.height),
+    ];
+    // Showing sends messages to the window at once, and GPUI cannot take them while the app is
+    // borrowed, as it is here: shown from a task of its own.
+    cx.spawn(async move |_| capture::show_without_activating(hwnd, at))
+        .detach();
 }
 
 /// The window handle the capture needs, read on the UI thread.
@@ -749,7 +766,8 @@ mod capture {
     };
     use windows_sys::Win32::Storage::Xps::PrintWindow;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetWindowRect, IsIconic, IsWindow, IsWindowVisible,
+        GetWindowRect, IsIconic, IsWindow, IsWindowVisible, SWP_NOACTIVATE, SWP_NOZORDER,
+        SWP_SHOWWINDOW, SetWindowPos,
     };
 
     /// `PW_RENDERFULLCONTENT`: asks DWM for the whole composed window, GPU-drawn content too.
@@ -779,6 +797,25 @@ mod capture {
         // describe `on`, which outlives the call.
         unsafe {
             DwmSetWindowAttribute(hwnd as HWND, DWMWA_CLOAK, (&raw const on).cast(), 4);
+        }
+    }
+
+    /// Shows the window at `[x, y, width, height]` in device pixels, leaving the foreground, the
+    /// focus and the order of the windows as they are.
+    #[allow(unsafe_code)]
+    pub(super) fn show_without_activating(hwnd: isize, [x, y, width, height]: [i32; 4]) {
+        // SAFETY: moves and shows a window of this process; no pointers are passed, and a handle
+        // that has gone since makes the call fail.
+        unsafe {
+            SetWindowPos(
+                hwnd as HWND,
+                std::ptr::null_mut(),
+                x,
+                y,
+                width,
+                height,
+                SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
+            );
         }
     }
 
@@ -905,6 +942,8 @@ mod capture {
     }
 
     pub(super) fn cloak(_: isize) {}
+
+    pub(super) fn show_without_activating(_: isize, _: [i32; 4]) {}
 
     pub(super) fn to_png(_: isize, _: &Path) -> Result<Value, String> {
         Err("window capture is only built for Windows".into())

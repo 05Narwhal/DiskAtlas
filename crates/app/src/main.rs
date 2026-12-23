@@ -180,8 +180,8 @@ fn open_main_window_seeded(
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(size(px(WINDOW_MIN_WIDTH), px(WINDOW_MIN_HEIGHT))),
         window_background: theme::window_background(cx),
-        focus: !floating,
-        show: !floating,
+        focus: !floating && !platform::opens_hidden(),
+        show: !floating && !platform::opens_hidden(),
         ..Default::default()
     };
     crate::state::index_trace::line(|| "window: open_window starts".into());
@@ -190,7 +190,9 @@ fn open_main_window_seeded(
         platform::window_icon::apply_current(window, cx);
         platform::close_filter::allow(window);
         #[cfg(feature = "test-driver")]
-        platform::test_pipe::cloak_if_wanted(window);
+        if !floating {
+            platform::test_pipe::present_cloaked(window, bounds, cx);
+        }
         let workspace = cx.new(|cx| Workspace::new(window, cx));
         crate::state::index_trace::line(|| "window: workspace made".into());
         workspace

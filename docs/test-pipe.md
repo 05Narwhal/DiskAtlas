@@ -75,9 +75,13 @@ current when `in_results` is true and `result_terms` are its words (`Wait-AtlasI
 Start the test instance with `DISK_ATLAS_TEST_CLOAK=1`. Each new window (main, Quick Look,
 Settings, Properties and the others) is then cloaked at once (`DWMWA_CLOAK`, from
 `platform/test_pipe.rs`): it never appears on a desktop, is never in front, cannot be minimised
-by accident, and keeps drawing, so PrintWindow still gets the whole frame. The instance also never
-brings a window forward (`platform::raise`): GPUI does that with a synthetic Alt key press. Checked 2026-12-17 with a plain launch (no minimised flag): the foreground window did not
-change once from before the launch to after search, shot and command, polled through start-up.
+by accident, and keeps drawing, so PrintWindow still gets the whole frame. Each window is opened
+hidden and unfocused, cloaked, then shown without activation (`present_cloaked`): a window GPUI
+shows itself appears for a moment and takes the foreground (seen 2026-12-23, the main window
+keeping it, so typing went into a window nobody could see). The instance also never
+brings a window forward (`platform::raise`): GPUI does that with a synthetic Alt key press.
+`tools\test-pipe\smoke.ps1` watches both from before the launch, every millisecond or so: no window
+of the instance on screen and the instance never in front (checked 2026-12-23).
 The window shows a visible-but-cloaked state (`DWMWA_CLOAKED` = 1).
 
 Without the variable the instance behaves like the app: it opens in front, and the pipe cannot
