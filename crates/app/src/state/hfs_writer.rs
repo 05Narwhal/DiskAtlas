@@ -252,6 +252,22 @@ impl HfsWriter {
                     .map_err(|e| host_error("reading", path, e))?;
                     prints.finish()
                 }
+                Expected::Source(source) => {
+                    let mut reader = BlockReader {
+                        source: Arc::clone(source),
+                        pos: 0,
+                    };
+                    let mut prints = Fingerprinter::new();
+                    std::io::copy(
+                        &mut Tee::new(&mut reader, &mut prints),
+                        &mut std::io::sink(),
+                    )
+                    .map_err(|e| {
+                        let len = source.len();
+                        Error::io(disk_atlas_lib::error::IoContext::Read { offset: 0, len }, e)
+                    })?;
+                    prints.finish()
+                }
             };
             expected.check(&verify::read_back(self.fs.as_ref(), *node, name)?, name)?;
         }
@@ -1191,6 +1207,11 @@ impl HfsWriter {
                 modified: md.modified,
             },
             hidden: md.flags.contains(EntryFlags::HIDDEN),
+            attributes: source.fs.file_attributes(node).ok().flatten(),
+            holes: match md.kind {
+                NodeKind::File => source.fs.holes(node).unwrap_or_default(),
+                _ => Vec::new(),
+            },
             link_target: md.link_target,
             to_folder: md.flags.contains(EntryFlags::LINKS_TO_DIRECTORY),
             owner: md.owner.filter(|_| source.same_format),
@@ -1250,16 +1271,25 @@ impl HfsWriter {
                 let carried =
                     self.carried_security(item.security.as_deref(), parent_security, true);
                 Self::apply_carried(w, made, carried.as_ref());
-                if item.hidden {
-                    let _ = w.set_attributes(made, FileAttributes(FileAttributes::HIDDEN));
-                }
-                if !Self::write_xattrs(w, made, &item.xattrs) || item.attributes_lost {
-                    walk.report.without_extras = walk.report.without_extras.saturating_add(1);
-                }
+                let mut whole = Self::write_xattrs(w, made, &item.xattrs) && !item.attributes_lost;
                 for child in &item.children {
                     self.apply_rows(w, child, made, carried.as_ref().or(parent_security), walk)?;
                 }
-                Ok(())
+                // Last: a compressed folder passes the flag on, and every child made moves the
+                // folder's dates.
+                whole &= self.carry_attributes(w, made, item);
+                if !whole {
+                    walk.report.without_extras = walk.report.without_extras.saturating_add(1);
+                }
+                set_dates(
+                    w,
+                    made,
+                    &SetTimes {
+                        created: item.times.created,
+                        modified: item.times.modified,
+                        ..SetTimes::default()
+                    },
+                )
             }
             NodeKind::File => {
                 if item.encrypted {
@@ -1337,6 +1367,39 @@ impl HfsWriter {
         }
     }
 
+    /// The attributes of the planned item onto its copy `made`, as far as this volume keeps
+    /// them. `false` when read-only, system or compressed stayed behind (hidden goes across
+    /// every format; archive is only a backup mark and is not counted).
+    fn carry_attributes(&self, w: &dyn FileSystemWrite, made: NodeId, item: &WithinPlan) -> bool {
+        let format = self.fs.info().format;
+        let bits = item.attributes.map_or(0, |a| a.0);
+        let (kept, value) = match format {
+            Some("NTFS") => {
+                let hidden =
+                    u32::from(item.hidden && item.attributes.is_none()) * FileAttributes::HIDDEN;
+                (bits, bits | hidden)
+            }
+            Some("FAT12" | "FAT16" | "FAT32" | "exFAT") => {
+                let kept = bits
+                    & (FileAttributes::READ_ONLY | FileAttributes::HIDDEN | FileAttributes::SYSTEM);
+                let hidden = u32::from(item.hidden) * FileAttributes::HIDDEN;
+                (kept, kept | hidden | (bits & FileAttributes::ARCHIVE))
+            }
+            _ => (0, u32::from(item.hidden) * FileAttributes::HIDDEN),
+        };
+        // A file on NTFS was made with its bits; a folder gets them here.
+        let made_with =
+            format == Some("NTFS") && item.kind == NodeKind::File && item.attributes.is_some();
+        let applied = if value == 0 || made_with {
+            true
+        } else {
+            w.set_attributes(made, FileAttributes(value)).is_ok()
+        };
+        let counted =
+            FileAttributes::READ_ONLY | FileAttributes::SYSTEM | FileAttributes::COMPRESSED;
+        bits & counted & !kept == 0 && (applied || kept & counted == 0)
+    }
+
     /// Reads the bytes of the planned file and writes them as a new file under `parent`, then
     /// what goes with them: hidden, extended attributes, a resource fork and the permissions.
     fn write_through(
@@ -1353,10 +1416,22 @@ impl HfsWriter {
             .open(item.node, disk_atlas_lib::fs::Stream::Data)?;
         // The stream's own length: a source that reports no size must not make an empty copy.
         let len = source.len();
+        let ntfs = self.fs.info().format == Some("NTFS");
+        // Holes are kept where the volume written has sparse files; elsewhere they are zeros.
+        let holes: &[std::ops::Range<u64>] = match self.fs.info().format {
+            Some("NTFS" | "APFS") if item.holes.iter().all(|h| h.end <= len) => &item.holes,
+            _ => &[],
+        };
+        let whole_source = (!holes.is_empty()).then(|| Arc::clone(&source));
         let mut reader = BlockReader { source, pos: 0 };
         let mut prints = Fingerprinter::new();
         let mut tee;
-        let data: &mut dyn std::io::Read = if walk.written.is_some() {
+        let mut skipping;
+        let data: &mut dyn std::io::Read = if !holes.is_empty() {
+            // Read back against the source itself: what is sent leaves the holes out.
+            skipping = SkipHoles::new(reader, len, holes);
+            &mut skipping
+        } else if walk.written.is_some() {
             tee = Tee::new(&mut reader, &mut prints);
             &mut tee
         } else {
@@ -1384,14 +1459,21 @@ impl HfsWriter {
             len,
             times: item.times,
             unix: item.owner.map(UnixMeta::from),
-            ..NewFile::default()
+            attributes: item.attributes.filter(|_| ntfs),
+            compress: (ntfs
+                && item
+                    .attributes
+                    .is_some_and(|a| a.has(FileAttributes::COMPRESSED)))
+            .then_some(true),
+            holes: holes.to_vec(),
         };
         let made = w.create_file_with(parent, &item.name, data, &spec, &mut sent)?;
         if let Some(written) = walk.written.as_mut() {
-            written.push((made, item.name.clone(), Expected::Tee(prints.finish())));
-        }
-        if item.hidden {
-            let _ = w.set_attributes(made, FileAttributes(FileAttributes::HIDDEN));
+            let expected = match whole_source {
+                Some(source) => Expected::Source(source),
+                None => Expected::Tee(prints.finish()),
+            };
+            written.push((made, item.name.clone(), expected));
         }
         let mut whole = if walk.source.same_format {
             let (xattrs, all) = Self::read_xattrs(walk.source.fs, item.node);
@@ -1400,6 +1482,7 @@ impl HfsWriter {
             !Self::has_xattrs(walk.source.fs, item.node)
         };
         whole &= self.copy_fork(w, made, item, walk)?;
+        whole &= self.carry_attributes(w, made, item);
         if !whole {
             walk.report.without_extras = walk.report.without_extras.saturating_add(1);
         }
@@ -1706,6 +1789,8 @@ enum Expected {
     Tee(Fingerprint),
     /// The host file at this path, read again (a file written around its holes).
     Host(PathBuf),
+    /// The stream copied from, read again (likewise, between volumes).
+    Source(Arc<dyn disk_atlas_lib::io::block::BlockSource>),
 }
 
 /// What a copy within one volume carries from item to item.
@@ -1785,6 +1870,10 @@ struct WithinPlan {
     size: u64,
     times: NewTimes,
     hidden: bool,
+    /// The Windows attributes where the source records them (NTFS).
+    attributes: Option<FileAttributes>,
+    /// The holes of a sparse file, kept where the volume written has them.
+    holes: Vec<std::ops::Range<u64>>,
     link_target: Option<String>,
     /// A symbolic link to a folder, which NTFS records on the link.
     to_folder: bool,
@@ -1833,6 +1922,19 @@ impl std::io::Read for BlockReader {
             .map_err(std::io::Error::other)?;
         self.pos = self.pos.saturating_add(n as u64);
         Ok(n)
+    }
+}
+
+/// Only forward and from the start, which is all [`SkipHoles`] asks.
+impl std::io::Seek for BlockReader {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.pos = match to {
+            std::io::SeekFrom::Start(at) => Some(at),
+            std::io::SeekFrom::Current(by) => self.pos.checked_add_signed(by),
+            std::io::SeekFrom::End(by) => self.source.len().checked_add_signed(by),
+        }
+        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        Ok(self.pos)
     }
 }
 
@@ -2717,6 +2819,165 @@ mod tests {
             disk_atlas_lib::io::block::MemSource::new(volume),
         ));
         assert!(report.is_clean(), "{:?}", report.problems);
+    }
+
+    /// Y5 N5b: a copy of rows keeps a sparse file sparse, an owner and mode, and a folder's
+    /// dates, and the sparse file reads back as it was (verify after write).
+    #[test]
+    fn a_copy_between_volumes_keeps_holes_modes_and_folder_dates() {
+        use disk_atlas_lib::fs::{NewFile, NewTimes, Stream, UnixMeta};
+        let mount = || -> Arc<dyn FileSystem> {
+            disk_atlas_lib::fs::writable::mount_apfs_writable(atlas_apfs::testing::fixture_target())
+                .unwrap()
+                .volume(0)
+                .unwrap()
+        };
+        let (from, to) = (mount(), mount());
+        let wr = from.writer().unwrap();
+        let old = Timestamp::from_unix(981_173_106, 0);
+        let dated = NewTimes {
+            created: Some(old),
+            modified: Some(old),
+        };
+        let dir = wr.create_dir(from.root(), "old", &dated).unwrap();
+        let data = vec![7u8; 8192];
+        let spec = NewFile {
+            len: 1 << 20,
+            unix: Some(UnixMeta {
+                mode: 0o755,
+                uid: 7,
+                gid: 8,
+            }),
+            holes: std::iter::once(4096..(1 << 20) - 4096).collect(),
+            ..NewFile::default()
+        };
+        wr.create_file_with(dir, "sparse", &mut &data[..], &spec, &mut |_| {
+            ControlFlow::Continue(())
+        })
+        .unwrap();
+        wr.set_times(
+            dir,
+            &SetTimes {
+                modified: Some(old),
+                ..SetTimes::default()
+            },
+        )
+        .unwrap();
+
+        let w = HfsWriter::new(Arc::clone(&to)).unwrap();
+        let report = w
+            .copy_between(&from, to.root(), &[(dir, "old".to_owned())], &|_| true)
+            .unwrap();
+        assert_eq!((report.files, report.without_extras), (1, 0));
+        let copy = to.lookup(to.root(), "old").unwrap().unwrap();
+        assert_eq!(to.metadata(copy).unwrap().modified, Some(old));
+        let file = to.lookup(copy, "sparse").unwrap().unwrap();
+        assert_eq!(to.holes(file).unwrap(), spec.holes);
+        let owner = to.metadata(file).unwrap().owner.unwrap();
+        assert_eq!(
+            (owner.user, owner.group, owner.mode & 0o7777),
+            (7, 8, 0o755)
+        );
+        let source = to.open(file, Stream::Data).unwrap();
+        assert_eq!(source.len(), 1 << 20);
+        let mut back = vec![1u8; 1 << 20];
+        source.read_at(0, &mut back).unwrap();
+        assert!(back[..4096].iter().all(|&b| b == 7));
+        assert!(back[4096..(1 << 20) - 4096].iter().all(|&b| b == 0));
+        assert!(back[(1 << 20) - 4096..].iter().all(|&b| b == 7));
+    }
+
+    /// Y5 N5b: a copy inside an NTFS volume keeps read-only, system and compressed, the holes
+    /// and a folder's dates; a copy to APFS counts what cannot go.
+    #[test]
+    #[ignore = "needs the Windows-made bases: set DISK_ATLAS_NTFS_BASES"]
+    fn a_copy_of_rows_keeps_ntfs_attributes_holes_and_dates() {
+        use disk_atlas_lib::fs::{NewFile, NewTimes};
+        use disk_atlas_lib::io::block::{BlockTarget, MemTarget};
+
+        let Some(bases) = std::env::var_os("DISK_ATLAS_NTFS_BASES") else {
+            return;
+        };
+        let image = std::fs::read(std::path::Path::new(&bases).join("recycle-item.vhd")).unwrap();
+        let at = (0..image.len() / 512)
+            .map(|sector| sector * 512)
+            .find(|&o| image.get(o + 3..o + 11) == Some(b"NTFS    ".as_slice()))
+            .unwrap();
+        let target = Arc::new(MemTarget::new(image[at..image.len() - 512].to_vec()));
+        let as_target: Arc<dyn BlockTarget> = target.clone();
+        let fs = disk_atlas_lib::fs::writable::mount_writable(
+            as_target,
+            disk_atlas_lib::fs::probe::Content::Ntfs,
+            0,
+        )
+        .unwrap();
+        let writer = HfsWriter::new(Arc::clone(&fs)).expect("mounted for writing");
+        let w = fs.writer().unwrap();
+        let old = Timestamp::from_unix(981_173_106, 0);
+        let dated = NewTimes {
+            created: Some(old),
+            modified: Some(old),
+        };
+        let src = w.create_dir(fs.root(), "n5b-src", &dated).unwrap();
+        let to = w.create_dir(fs.root(), "n5b-to", &dated).unwrap();
+        let flags = FileAttributes::READ_ONLY | FileAttributes::SYSTEM | FileAttributes::ARCHIVE;
+        let go = &mut |_| ControlFlow::Continue(());
+        let body = vec![3u8; 40_000];
+        let locked = NewFile {
+            len: body.len() as u64,
+            attributes: Some(FileAttributes(flags)),
+            ..NewFile::default()
+        };
+        w.create_file_with(src, "locked", &mut &body[..], &locked, go)
+            .unwrap();
+        let packed = NewFile {
+            len: body.len() as u64,
+            attributes: Some(FileAttributes(FileAttributes::COMPRESSED)),
+            compress: Some(true),
+            ..NewFile::default()
+        };
+        w.create_file_with(src, "packed", &mut &body[..], &packed, go)
+            .unwrap();
+        let data = vec![5u8; 131_072];
+        let sparse = NewFile {
+            len: 8 << 20,
+            holes: std::iter::once(65_536..(8 << 20) - 65_536).collect(),
+            ..NewFile::default()
+        };
+        w.create_file_with(src, "sparse", &mut &data[..], &sparse, go)
+            .unwrap();
+        w.set_times(
+            src,
+            &SetTimes {
+                modified: Some(old),
+                ..SetTimes::default()
+            },
+        )
+        .unwrap();
+
+        let report = writer
+            .copy_within(to, &[(src, "copy".into())], &|_| true)
+            .unwrap();
+        assert_eq!((report.files, report.without_extras), (3, 0));
+        let copy = fs.lookup(to, "copy").unwrap().unwrap();
+        assert_eq!(fs.metadata(copy).unwrap().modified, Some(old));
+        let node = |name| fs.lookup(copy, name).unwrap().unwrap();
+        let bits = |name| fs.file_attributes(node(name)).unwrap().unwrap().0;
+        assert_eq!(bits("locked") & flags, flags);
+        assert_ne!(bits("packed") & FileAttributes::COMPRESSED, 0);
+        assert_eq!(fs.holes(node("sparse")).unwrap(), sparse.holes);
+
+        let apfs: Arc<dyn FileSystem> = disk_atlas_lib::fs::writable::mount_apfs_writable(
+            atlas_apfs::testing::fixture_target(),
+        )
+        .unwrap()
+        .volume(0)
+        .unwrap();
+        let other = HfsWriter::new(Arc::clone(&apfs)).unwrap();
+        let report = other
+            .copy_between(&fs, apfs.root(), &[(src, "copy".into())], &|_| true)
+            .unwrap();
+        assert_eq!((report.files, report.without_extras), (3, 2));
     }
 
     /// A copy from one open volume to another reads straight across: data, attributes, the

@@ -35,9 +35,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use crate::error::Result;
 use crate::fs::hfsplus::catalog::entry_flags;
 use crate::fs::{
-    AllocationMap, DirBatch, DirProgress, DirStream, Extent, FileSystem, FinderCodes, Metadata,
-    NodeId, NodeKind, ScanEntry, ScanSummary, SnapshotInfo, Stream, VolumeIdentity, VolumeInfo,
-    XattrInfo,
+    AllocationMap, DirBatch, DirProgress, DirStream, Extent, FileAttributes, FileSystem,
+    FinderCodes, Metadata, NodeId, NodeKind, ScanEntry, ScanSummary, SnapshotInfo, Stream,
+    VolumeIdentity, VolumeInfo, XattrInfo,
 };
 use crate::io::block::BlockSource;
 
@@ -243,6 +243,14 @@ impl FileSystem for SidecarFs {
     // NTFS volumes are wrapped too: without this their permissions do not show.
     fn security(&self, node: NodeId) -> Result<Option<Arc<[u8]>>> {
         self.inner.security(node)
+    }
+
+    fn file_attributes(&self, node: NodeId) -> Result<Option<FileAttributes>> {
+        self.inner.file_attributes(node)
+    }
+
+    fn holes(&self, node: NodeId) -> Result<Vec<std::ops::Range<u64>>> {
+        self.inner.holes(node)
     }
 
     fn snapshots(&self) -> Result<Vec<SnapshotInfo>> {
