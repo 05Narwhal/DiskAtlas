@@ -1844,7 +1844,6 @@ impl SettingsView {
                         div()
                             .text_size(text::SMALL.size)
                             .text_color(colors.ink2)
-                            .line_clamp(2)
                             .child(help),
                     ),
             )
@@ -2551,7 +2550,6 @@ impl SettingsView {
                         div()
                             .text_size(text::SMALL.size)
                             .text_color(colors.ink2)
-                            .line_clamp(2)
                             .child(def.help_text()),
                     ),
             )
@@ -2923,7 +2921,6 @@ impl SettingsView {
                                 div()
                                     .text_size(text::SMALL.size)
                                     .text_color(colors.ink2)
-                                    .line_clamp(2)
                                     .child(help),
                             ),
                     )
@@ -2978,7 +2975,6 @@ impl SettingsView {
                 div()
                     .text_size(text::SMALL.size)
                     .text_color(colors.ink2)
-                    .line_clamp(2)
                     .child(def.help),
             );
             if let Some(error) = error {
