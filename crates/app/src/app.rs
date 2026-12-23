@@ -636,7 +636,12 @@ impl Workspace {
         // or not the system activates it.
         let this = cx.weak_entity();
         subscriptions.push(App::on_window_closed(cx, move |cx| {
-            this.update(cx, |this, cx| this.save_session_tabs(cx)).ok();
+            // Deferred: a window this view closes itself (Quick Look) is reported from inside
+            // its update.
+            let this = this.clone();
+            cx.defer(move |cx| {
+                this.update(cx, |this, cx| this.save_session_tabs(cx)).ok();
+            });
         }));
         // Coming back to the window: a volume that changed meanwhile is read again, and the
         // system's reduced-motion setting is asked for again.
