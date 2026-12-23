@@ -403,6 +403,8 @@ pub enum Copying<'a> {
     Bytes(u64),
     /// A file is written whole; its length.
     Written(u64),
+    /// A symlink or junction was left out of a copy.
+    LinkLeftOut,
     /// A merge made this file or folder (a folder is named before it is filled).
     Made(&'a Path),
     /// A merge moved an item: where it was and where it is.
@@ -439,6 +441,14 @@ pub fn copy_into(
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no name"))?
         .to_string_lossy()
         .into_owned();
+    // A link picked by itself: nothing is written, so no namesake is replaced or merged into.
+    if from
+        .symlink_metadata()
+        .is_ok_and(|meta| meta.file_type().is_symlink())
+    {
+        ask(watch, Copying::LinkLeftOut)?;
+        return Ok(None);
+    }
     if from.is_dir() && dir.starts_with(from) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -597,6 +607,9 @@ pub(crate) fn copy_tree_links(
         watch(Copying::Written(metadata.len()));
         Ok(())
     } else {
+        if metadata.file_type().is_symlink() {
+            ask(watch, Copying::LinkLeftOut)?;
+        }
         Ok(())
     }
 }

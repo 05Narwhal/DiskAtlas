@@ -1064,6 +1064,19 @@ fn finished_of(kind: Kind, job: &Job, notice: &Notice, created: Vec<PathBuf>) ->
     }
 }
 
+/// The toast of a job between files of this computer: the action, and the links a copy left out.
+fn finished_text(action: Option<&str>, left_out: u64) -> Option<String> {
+    let note = match left_out {
+        0 => return action.map(str::to_owned),
+        1 => "1 link not copied".to_owned(),
+        n => format!("{} links not copied", crate::format::grouped(n)),
+    };
+    Some(match action {
+        Some(action) => format!("{action}. {note}"),
+        None => note,
+    })
+}
+
 /// What the windows are told when a job between files of this computer ends, however it ends.
 fn host_finished(job: &Job, items: &[HostPath], op: HostOp, done: &host_job::Done) -> Finished {
     let mut steps = Vec::new();
@@ -1097,17 +1110,19 @@ fn host_finished(job: &Job, items: &[HostPath], op: HostOp, done: &host_job::Don
             }
         }
     }
-    let select = (op != HostOp::Duplicate)
-        .then(|| done.made.first().and_then(|path| path.file_name()))
-        .flatten()
+    let select = done
+        .made
+        .first()
+        .and_then(|path| path.file_name())
         .map(|name| name.to_string_lossy().into_owned());
     let spent = if op == HostOp::Move {
         items.iter().map(|item| item.path().to_path_buf()).collect()
     } else {
         Vec::new()
     };
+    let undoable = !steps.is_empty();
     Finished {
-        text: steps.last().map(|step| step.label().to_owned()),
+        text: finished_text(steps.last().map(Step::label), done.links_left_out),
         steps,
         reveal: None,
         folders,
@@ -1117,6 +1132,7 @@ fn host_finished(job: &Job, items: &[HostPath], op: HostOp, done: &host_job::Don
             select,
             dest: job.dest.clone(),
             spent,
+            undoable,
         }),
     }
 }
@@ -1713,6 +1729,8 @@ pub struct HostEnd {
     pub dest: PathBuf,
     /// The items a move was asked to take: a cut clipboard holding one of them is used up.
     pub spent: Vec<PathBuf>,
+    /// Something was done that Undo takes back.
+    pub undoable: bool,
 }
 
 /// A job that ended and that the windows act on: an extract or compress that ended well enough

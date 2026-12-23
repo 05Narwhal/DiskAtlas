@@ -208,6 +208,7 @@ pub fn merge_dir(
         let name = entry.file_name();
         let meta = source.symlink_metadata()?;
         if meta.file_type().is_symlink() && !moving {
+            ask(watch, Copying::LinkLeftOut)?;
             continue;
         }
         let dest = to.join(&name);

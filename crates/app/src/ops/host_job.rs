@@ -58,6 +58,8 @@ pub struct Done {
     pub replaced: Vec<PathBuf>,
     /// Files and folders written by copying.
     pub entries: u64,
+    /// Symlinks and junctions a copy or duplicate did not copy.
+    pub links_left_out: u64,
     /// The watcher stopped the job.
     pub cancelled: bool,
     /// Why it could not go on.
@@ -194,6 +196,10 @@ pub fn run(
                 }
                 Copying::Replaced(path) => {
                     replaced_inside.push(path.to_path_buf());
+                    true
+                }
+                Copying::LinkLeftOut => {
+                    done.links_left_out = done.links_left_out.saturating_add(1);
                     true
                 }
                 Copying::Folder => {

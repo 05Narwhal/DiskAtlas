@@ -860,11 +860,16 @@ pub fn combined_total(known: Totals, measured: impl IntoIterator<Item = HostStat
     }
 }
 
+/// What a measured total says about hard links (r10-everyday 3.2).
+const HARD_LINKS_NOTE: &str = "Files with several names are counted once for each.";
+
 /// Puts the size (under `label`) and "Contains" for `total` after the first row of General, in
 /// place of any there: an ellipsis after a total still being counted, "over" before a lower bound, and
 /// neither row when it is unknown.
 pub fn set_total(rows: &mut Vec<Fact>, label: &'static str, total: HostState) {
-    rows.retain(|fact| fact.label != label && fact.label != "Contains");
+    rows.retain(|fact| {
+        fact.label != label && fact.label != "Contains" && fact.value != HARD_LINKS_NOTE
+    });
     let facts = match total {
         HostState::Unknown => return,
         HostState::Exact(totals) => [
@@ -881,7 +886,8 @@ pub fn set_total(rows: &mut Vec<Fact>, label: &'static str, total: HostState) {
         ],
     };
     let at = rows.len().min(1);
-    rows.splice(at..at, facts);
+    let note = Fact::new("", HARD_LINKS_NOTE).muted();
+    rows.splice(at..at, facts.into_iter().chain([note]));
 }
 
 /// "2,140 files, 96 folders"; "1 file", "1 folder".

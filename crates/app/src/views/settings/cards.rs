@@ -174,6 +174,18 @@ fn open_in_atlas(path: PathBuf, cx: &mut gpui::App) {
     }
 }
 
+/// True in a test instance confined to a folder: the storage squares then leave the computer's
+/// own Temp folders and Recycle Bin unread.
+#[cfg(feature = "test-driver")]
+fn confined() -> bool {
+    crate::platform::test_pipe::test_root().is_some()
+}
+
+#[cfg(not(feature = "test-driver"))]
+fn confined() -> bool {
+    false
+}
+
 impl SettingsView {
     /// Starts measuring the squares, once.
     pub(super) fn start_cards(&mut self, cx: &mut Context<Self>) {
@@ -189,6 +201,7 @@ impl SettingsView {
     /// Measures one square again (at first, and after its clean-up).
     fn refresh_card(&mut self, card: Card, cx: &mut Context<Self>) {
         match card {
+            Card::Temp if confined() => self.usage.cards.temp = Some(TempPlan::default()),
             Card::Temp => {
                 let (dirs, own, now) = (Dirs::current(), cleanup::own_folders(), SystemTime::now());
                 cx.spawn(async move |this, cx| {
@@ -227,7 +240,11 @@ impl SettingsView {
                 cx.spawn(async move |this, cx| {
                     let found = cx
                         .background_spawn(async move {
-                            let mut rows = recycle::load_host().unwrap_or_default();
+                            let mut rows = if confined() {
+                                Vec::new()
+                            } else {
+                                recycle::load_host().unwrap_or_default()
+                            };
                             for bin in &volumes {
                                 rows.extend(recycle::load_volume(bin).unwrap_or_default());
                             }

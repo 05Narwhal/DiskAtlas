@@ -933,6 +933,7 @@ impl Explorer {
                 if this.follow_folder(&listing, cx) {
                     this.menu.dismiss(window, cx);
                     this.renaming = None;
+                    this.emoji_hover = false;
                     this.name_bar = None;
                     this.label_pass = None;
                     this.label_task = None;
@@ -2421,7 +2422,9 @@ impl Explorer {
             return;
         }
         match &done.text {
-            Some(text) if done.host.is_some() => self.show_toast(text.clone(), cx),
+            Some(text) if done.host.as_ref().is_some_and(|host| host.undoable) => {
+                self.show_toast(text.clone(), cx)
+            }
             Some(text) => self.show_toast_with(
                 text.clone(),
                 done.reveal.as_ref().map(|_| "Show"),
@@ -4067,6 +4070,7 @@ impl Explorer {
         let found = moved_row(renaming.position, shown.len(), is_target);
         let ready = *shown.state() == LoadState::Ready;
         if found.is_none() && ready {
+            self.emoji_hover = false;
             self.renaming = None;
         } else if let Some(renaming) = &mut self.renaming {
             // Still listing: on no row until the item comes back.

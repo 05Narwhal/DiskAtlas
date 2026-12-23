@@ -1101,7 +1101,14 @@ impl QuickLookPanel {
                     .gap(space::S8)
                     .text_size(text::SMALL.size)
                     .text_color(colors.ink2)
-                    .child(div().min_w_0().truncate().child(meta))
+                    // The text needs a box with a width of its own to be cut with an ellipsis.
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .when(!fork_switch, |wrap| wrap.flex_1())
+                            .child(div().w_full().truncate().child(meta)),
+                    )
                     .when(fork_switch, |line| {
                         line.child(
                             div()
