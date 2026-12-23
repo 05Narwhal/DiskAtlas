@@ -310,6 +310,15 @@ fn empty_folder_detail(folder: &str, volume: &str, at_root: bool) -> String {
     }
 }
 
+/// The title over a volume of a format with no reader.
+fn unsupported_title(format: &str) -> String {
+    match format {
+        "Unknown" => "Disk Atlas does not recognise this volume".to_owned(),
+        "Empty" => "Nothing is stored here".to_owned(),
+        other => format!("Disk Atlas cannot read {other} yet"),
+    }
+}
+
 /// Widest the permission buttons grow in the unavailable state.
 const PERMISSION_WIDTH: Pixels = px(360.);
 
@@ -5807,12 +5816,7 @@ impl Explorer {
             // Browsable sources are never in this state.
             Availability::Browsable => state,
             Availability::Unsupported { format } => state.child(state_message(
-                if format.as_ref() == "Unknown" {
-                    "Disk Atlas does not recognise this volume".to_string()
-                } else {
-                    format!("Disk Atlas cannot read {format} yet")
-                }
-                .into(),
+                unsupported_title(format).into(),
                 Some(label),
                 &colors,
             )),
@@ -6262,12 +6266,19 @@ impl Render for Explorer {
                     let location = listing.location();
                     let folder = location.map(|location| location.name().clone());
                     let at_root = location.is_none_or(|location| location.crumbs().len() <= 1);
-                    let detail = empty_folder_detail(
-                        folder.as_ref().map_or("", |name| name.as_ref()),
-                        &volume_label,
-                        at_root,
-                    );
-                    Some(("This folder is empty".into(), Some(detail.into())))
+                    // With hidden items in it, "nothing is stored" would be false; the status
+                    // bar counts them.
+                    let detail = (listing.hidden_count() == 0).then(|| {
+                        empty_folder_detail(
+                            folder.as_ref().map_or("", |name| name.as_ref()),
+                            &volume_label,
+                            at_root,
+                        )
+                    });
+                    Some((
+                        "This folder is empty".into(),
+                        detail.map(SharedString::from),
+                    ))
                 }
                 LoadState::Failed(text) => Some((text.clone(), None)),
                 LoadState::Idle
@@ -7005,5 +7016,11 @@ mod tests {
         typist.buffer.clear();
         assert!(!typist.buffer.is_active(typist.at(10)));
         assert!(!typist.buffer.type_char(' ', typist.at(20), names));
+    }
+
+    #[test]
+    fn a_partition_with_nothing_on_it_is_not_called_a_format() {
+        assert_eq!(unsupported_title("Empty"), "Nothing is stored here");
+        assert_eq!(unsupported_title("MFS"), "Disk Atlas cannot read MFS yet");
     }
 }
