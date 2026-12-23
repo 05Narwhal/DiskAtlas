@@ -267,7 +267,16 @@ fn open_udf(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>>
 }
 
 fn open_f2fs(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>> {
-    Ok(Arc::new(atlas_f2fs::mount_writable(target)?))
+    let opts = f2fs_options(atlas_f2fs::WriteOptions::default());
+    Ok(Arc::new(atlas_f2fs::mount_writable_with(target, opts)?))
+}
+
+/// The F2FS writer's options, with the journal that lets it repair ([`crate::fs::repair`]).
+fn f2fs_options(opts: atlas_f2fs::WriteOptions) -> atlas_f2fs::WriteOptions {
+    match crate::fs::repair::journal() {
+        Some(journal) => opts.with_repair(journal),
+        None => opts,
+    }
 }
 
 fn open_xfs(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>> {
@@ -1189,6 +1198,10 @@ mod tests {
         let error = super::f2fs_write_check(atlas_f2fs::test_image::load("x5-dirty"))
             .expect_err("a volume copied while mounted is refused");
         assert!(error.to_string().contains("unmounted"), "{error}");
+        // A crash after a clean unmount keeps that flag; the files fsync saved since are named.
+        let crashed = atlas_f2fs::test_image::crashed("crash-a").0;
+        let error = super::f2fs_write_check(crashed).expect_err("fsync'd files would be lost");
+        assert!(error.to_string().contains("fsync"), "{error}");
         assert!(writable_formats().contains(&"F2FS"));
     }
 

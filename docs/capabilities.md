@@ -339,20 +339,21 @@ Limits and unsupported features:
 | Hard links | implemented | - |
 | Sparse files | implemented | - |
 | Encryption | not supported: encrypted files do not open; names list as base64 | - |
-| ACLs | n/a | n/a |
+| ACLs | generated images (`test:acls_read_as_the_kernel_shows_them`): POSIX ACLs in the form Linux hands to programs | generated images (`test:acls_are_written_as_the_kernel_writes_them`): set, removed, followed by chmod, inherited from a folder's default list |
+| Journal | generated images (`test:a_crashed_volume_reads_as_the_kernel_recovers_it`): what fsync saved after the last checkpoint is rolled forward in memory | not supported: a volume with fsync'd files not yet rolled forward is refused |
 | Create | - | generated images (`release:F2FS`): fsck.f2fs and the kernel mount |
 | Rename and move | - | generated images (`release:F2FS`) |
 | Remove | - | generated images (`release:F2FS`) |
 | Overwrite | - | generated images (`release:F2FS`) |
 | Check | - | generated images (`release:F2FS`) |
-| Crash safety | - | partial (`release:F2FS`): 140 old cut images judged by fsck exit code only; the stricter gate ran on 27 images and the casefold cuts |
+| Crash safety | - | generated images (`release:F2FS`): 1062 images of cuts in every kind of operation pass fsck.f2fs with no line saying otherwise |
 | Multi-device | - | not supported: several devices stay read-only |
 | Verify after write | - | implemented (`test:a_copy_that_reads_back_wrong_stops_and_names_the_file`): every file copied in is read back after the commit and compared with the source (Y5 A2, in the app's writer); a difference stops the job and names the file; on by default except NTFS on Windows |
-| Repair inside a write | - | not supported: contract in Y5 A1, engine work later |
+| Repair inside a write | - | generated images (`test:a_stale_spare_checkpoint_is_saved_before_it_is_written_over`): a stale spare checkpoint pack is saved before the next checkpoint takes its place |
 
 Limits and unsupported features:
 
-- Volumes the kernel did not unmount, casefold folders of another Unicode table, encrypted and released-compressed files, and zoned volumes stay read-only.
+- Volumes the kernel did not unmount or that hold fsync'd files after their checkpoint, casefold folders of another Unicode table, encrypted and released-compressed files, and zoned volumes stay read-only.
 
 ### UDF
 
@@ -881,9 +882,8 @@ Cells where the format has the feature and the crate lacks it or does it in part
 - Btrfs write Multi-device: not supported: writing a volume of several devices is refused
 - Btrfs write Repair inside a write: not supported: contract in Y5 A1, engine work later
 - F2FS read Encryption: not supported: encrypted files do not open; names list as base64
-- F2FS write Crash safety: partial (`release:F2FS`): 140 old cut images judged by fsck exit code only; the stricter gate ran on 27 images and the casefold cuts
+- F2FS write Journal: not supported: a volume with fsync'd files not yet rolled forward is refused
 - F2FS write Multi-device: not supported: several devices stay read-only
-- F2FS write Repair inside a write: not supported: contract in Y5 A1, engine work later
 - UDF write Repair inside a write: not supported: nothing is repaired: a damaged or inconsistent volume is refused for writing until the disk check of the system that wrote it has run; only a volume Disk Atlas itself left open is replayed
 - ISO 9660 write Create: not supported: an ISO image is authored whole (see atlas-optical); there is no in-place writer
 - EROFS write Create: not supported
