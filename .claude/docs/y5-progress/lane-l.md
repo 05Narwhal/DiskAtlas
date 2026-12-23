@@ -385,3 +385,34 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
 NEXT: L5
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+## L5 (2026-12-23, session 2): F2FS and XFS cells re-run; the unit is done
+
+`atlas-f2fs` `main` is fast-forwarded to `4bd12f5` (from `05809b2`, nothing pushed; lane N had not landed there yet). `atlas-xfs` is unchanged. App: `docs/capabilities.md` F2FS rows regenerated, `release.md` F2FS and XFS rows extended.
+
+**Done**
+- **XFS write cells hold** (current code): five fresh `mkfs.xfs` layouts with links, attributes, modes, owners and times: `xfs_repair -n` clean, the WSL 6.18 kernel reads all 2,212 manifest lines equal, its churn and removal on top clean; 144 of 144 crash-cut images replay to the old or new tree. Harness: `X:\disk-atlas-testing\y5-l\xfs\` (`mk.sh`, `outside.sh`, `cuts.sh`).
+- **F2FS write cells hold**: the 28 images the writer's tests leave pass the strict `fsck.f2fs` gate, and the Kali 7.2.15 kernel lists each as our reader does (new ignored test `written_images_read_as_the_kernel_shows_them`, harness `X:\disk-atlas-testing\y5-l\f2fs\rerun.sh`). The crash cuts were not repeated: L4 ran them today on the same writer code.
+- **Matrix corrected** (F2FS): the Xattrs, SymLinks, HardLinks and SparseFiles read cells go from `implemented` to `generated images` with a test proof; the write cells for Xattrs, SymLinks, HardLinks and Metadata, missing before, are listed; write CaseFolding cites the row that records it. The tree check now compares attribute values, not only names.
+- The failing `fs::capabilities` test N1 carried here passes (7 of 7). The Btrfs tree-block generation check carried from L2 is already in the reader (`read_node_at`, test `a_copy_from_an_earlier_generation_is_passed_over`).
+
+**Left on disk**: L1's `~/y5l-fuzz/ext` (5.2 GB) and L2's Btrfs fixture images (`y5-l\btrfs\img`, 4.1 GB, `gen.sh` remakes them); this unit's images and WSL folders are deleted.
+
+**Open.**
+
+- missing: replay of a log the Linux kernel wrote on XFS (today `NotReplayed`) -> L7
+- missing: ext fast-commit replay (pending fast commits are `JournalState::Partial`) -> L8
+- missing: repair inside a confirmed write for ext and XFS -> L8
+- missing: XFS default ACL inheritance; XFS attribute node form; F2FS writing over `fsync`'d files; the app's Realtime device inside an unlocked encrypted volume; RAID6 rebuild with two devices missing; ext `ea_inode` values -> L9
+- missing: ext writing with an external journal or a journal that has the fast-commit feature (refused) -> L9
+- missing: the app mounts one Btrfs device only: multi-device sets are not assembled and a degraded or stale set is not shown (the engine's `mount_devices` and `probe_member` are unused; V1 did not take it) -> L9
+- unverified: a stale Btrfs device holding an older valid block of data with no checksum is read without a warning -> L9
+- missing: F2FS `lookup` by the shown name does not find a name that is not UTF-8 (the listing's node ids work) -> L9
+- unverified: the cost of the F2FS roll-forward walk on a large volume is not measured; the stale-checkpoint repair not seen through the app's journal -> L9
+- missing: F2FS and Btrfs cannot rename one name of a file with several (lane N is adding `rename_name`, manager 2026-12-23) -> N5c
+- missing: Btrfs multi-device writing; Btrfs snapshot create, delete and rollback; XFS realtime writing (the plan makes each conditional on being safe or small; none is) -> Z
+- missing: fscrypt (ext4, F2FS): a documented limit, noted for Y6 -> Julian e1223160313c41
+- unverified: Btrfs log replay of older kernels' logs (reported, not replayed); replay on a real device -> Z
+
+NEXT: L7
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
