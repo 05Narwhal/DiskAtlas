@@ -92,7 +92,7 @@ impl LayerKind {
     /// True for the layers whose sets hold several named volumes, each a block device of its own.
     #[must_use]
     pub fn has_volumes(self) -> bool {
-        matches!(self, Self::Lvm | Self::Ldm | Self::Spaces | Self::Zfs)
+        matches!(self, Self::Lvm | Self::Ldm | Self::Spaces)
     }
 
     /// True for the layers [`assemble_writable`] takes.
@@ -416,6 +416,18 @@ pub struct Set {
     pub target: Option<Arc<dyn BlockTarget>>,
     /// Why the assembled disk may not be written (MD); `None` when it may.
     pub read_only: Option<String>,
+    /// For a set that is described and not read (a ZFS pool): what it is made of.
+    pub about: Option<About>,
+}
+
+/// A set that is only described.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct About {
+    /// The usable size of what is known of it, in bytes.
+    pub size: u64,
+    /// What the user reads: its state, its layout and the missing devices.
+    pub text: String,
 }
 
 /// One volume of a set that holds several.
@@ -521,6 +533,7 @@ fn md_set(key: SetKey, name: String, array: atlas_raid::Array) -> Set {
         containers: Vec::new(),
         target: array.target,
         read_only: array.why_not_writable,
+        about: None,
     }
 }
 
@@ -559,6 +572,7 @@ fn lvm_set(key: SetKey, group: atlas_lvm::VolumeGroup) -> Set {
         containers: Vec::new(),
         target: None,
         read_only: None,
+        about: None,
     }
 }
 
@@ -595,6 +609,7 @@ fn ldm_set(key: SetKey, given: usize, group: atlas_ldm::DiskGroup) -> Set {
         containers: Vec::new(),
         target: None,
         read_only: None,
+        about: None,
     }
 }
 
@@ -644,6 +659,7 @@ fn spaces_set(key: SetKey, sources: Vec<Arc<dyn BlockSource>>) -> Result<Set> {
         containers: Vec::new(),
         target: None,
         read_only: None,
+        about: None,
     })
 }
 
@@ -665,11 +681,11 @@ fn fusion_set_of(key: SetKey, slots: u32, given: u32, containers: Vec<ContainerV
         containers,
         target: None,
         read_only: None,
+        about: None,
     }
 }
 
-/// A ZFS pool as a set: one volume per top-level vdev, none of them readable, each saying what
-/// the pool is and which of its devices are missing.
+/// A ZFS pool as a set: nothing of it is read, so it is only described.
 fn zfs_set(key: SetKey, pool: &atlas_zfs::Pool) -> Set {
     let state = match pool.health {
         atlas_zfs::Health::Complete => SetState::Complete,
@@ -678,25 +694,11 @@ fn zfs_set(key: SetKey, pool: &atlas_zfs::Pool) -> Set {
             SetState::Unreadable("too many of its devices are missing".into())
         }
     };
-    let text = zfs_description(pool);
-    let volumes = pool
+    let size = pool
         .vdevs
         .iter()
-        // A vdev nothing is known of has no size to show; the text counts it.
-        .filter(|vdev| vdev.size > 0)
-        .map(|vdev| SetVolume {
-            name: if vdev.log {
-                format!("{} (log)", vdev.name)
-            } else {
-                vdev.name.clone()
-            },
-            len: vdev.size,
-            source: None,
-            unavailable: Some(text.clone()),
-            target: None,
-            read_only: Some("ZFS is not written by Disk Atlas".into()),
-        })
-        .collect();
+        .filter(|vdev| !vdev.log)
+        .fold(0, |sum: u64, vdev| sum.saturating_add(vdev.size));
     Set {
         key,
         name: pool.name.clone(),
@@ -705,10 +707,14 @@ fn zfs_set(key: SetKey, pool: &atlas_zfs::Pool) -> Set {
         present: pool.present,
         state,
         source: None,
-        volumes,
+        volumes: Vec::new(),
         containers: Vec::new(),
         target: None,
         read_only: None,
+        about: Some(About {
+            size,
+            text: zfs_description(pool),
+        }),
     }
 }
 
@@ -729,7 +735,8 @@ fn zfs_description(pool: &atlas_zfs::Pool) -> String {
         "ZFS datasets are not read yet.\n\nPool \u{201c}{}\u{201d} (GUID {}{exported}): {health}.",
         pool.name, pool.guid
     );
-    if let Some(host) = &pool.hostname {
+    // A host with no name says "(none)".
+    if let Some(host) = pool.hostname.as_deref().filter(|host| *host != "(none)") {
         let _ = write!(text, "\nLast used on {host}.");
     }
     for vdev in &pool.vdevs {

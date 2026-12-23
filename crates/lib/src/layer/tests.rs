@@ -314,11 +314,8 @@ fn a_zfs_pool_is_described_and_leftover_labels_yield_to_a_filesystem() {
     assert_eq!((set.level, set.name.as_str()), ("ZFS pool", "tank"));
     assert_eq!((set.present, set.slots), (2, 3));
     assert_eq!(set.state, SetState::Degraded);
-    let [vdev] = set.volumes.as_slice() else {
-        panic!("one vdev");
-    };
-    assert!(vdev.source.is_none() && vdev.target.is_none());
-    let text = vdev.unavailable.as_deref().unwrap();
+    assert!(set.source.is_none() && set.target.is_none() && set.volumes.is_empty());
+    let text = &set.about.as_ref().expect("a description").text;
     assert!(text.starts_with("ZFS datasets are not read yet."), "{text}");
     assert!(
         text.contains("raidz1-0: /dev/disk1, /dev/disk2, /dev/disk3 (missing)"),
@@ -328,7 +325,7 @@ fn a_zfs_pool_is_described_and_leftover_labels_yield_to_a_filesystem() {
     // One device of three: too many are gone, and the layout still shows.
     let set = assemble(&members(vec![leg(1)])).unwrap();
     assert!(matches!(set.state, SetState::Unreadable(_)));
-    assert_eq!(set.volumes.len(), 1);
+    assert!(set.about.is_some());
 
     // Another filesystem's boot sector over the device: with the labels at the end there too
     // the pool wins (ZFS keeps what lay in the first 8 KiB); with only the front ones left, the

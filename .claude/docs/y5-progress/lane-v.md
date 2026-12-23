@@ -140,3 +140,23 @@ Found at the start: V3 was complete and committed, but the commit-time advisor r
 
 NEXT: V4
 MODEL: sonnet   ADVISOR: opus   EFFORT: medium
+
+## V4: atlas-zfs, discovery only (2026-12-23)
+
+- **New crate `atlas-zfs`** (`Libraries\Rust\atlas-zfs`, `main`, `MIT OR Apache-2.0`, 26.2.0-a, hooks set): the four vdev labels with their SHA-256 checksums, the uberblock ring, the vdev tree, pools assembled from their devices (name, GUID, exported, per top vdev health, missing devices). No datasets, no writing.
+- **Oracle:** the WSL kernel has no ZFS (its header folder cannot build a module), so `tools\mk-zfs.sh` boots the Kali 6.12 kernel in QEMU (no KVM, about 2 min) and `tools\zfs-guest.sh` makes 11 pools with OpenZFS 2.4.4 (single, mirror, raidz1, raidz2, dRAID, two mirrors, log mirror, removed vdevs, spare and cache, ashift 9, GPT whole disk). `tests/zpool.rs` (env `DISK_ATLAS_ZFS_FIXTURES`) matches `zdb -l` per device and `zpool import -d` health per pool, also with each device left out.
+- **WSL changes:** installed `zfsutils-linux` and `zfs-dkms` (7 packages, no upgrades) and wrote `/etc/dkms/zfs.conf` so DKMS skips the WSL kernel.
+- **Limits, said in the text where it matters:** a pool that had a data vdev removed keeps the removed vdev's place only in its own config, which the labels do not hold, so a top vdev with no device is then "removed or missing" and does not count against health. dRAID is judged by its parity alone (it can survive more). Health is from what is present, not ZFS's runtime state (faulted and offline count as present).
+- **Leftover labels:** a pool made over ext4 keeps the ext4 superblock (seen), so ZFS labels win; `mkfs.ext4` over a pool wipes all four labels (seen). For formatters that do not wipe: with no label at the end of the device, a recognised filesystem wins.
+- **App:** `layer://zfs/<guid>` listed as one disk per pool ("name (ZFS pool, degraded|unavailable)"); opening it shows "ZFS datasets are not read yet", state, GUID and each vdev with its devices. Member partitions say which pool they belong to. No map or Layout tab (nothing is read).
+- **Fuzz** `fuzz/fuzz_targets/labels.rs`: 541 s, 145,410 runs, clean (`fuzz-zfs2.log`; an earlier run of about 500 s on the same corpus was stopped by low memory, also clean). The 541 s run was on the committed source.
+- **Shots** (`y5-v\shots`): `zfs-list-*.png`, `zfs-pool-*.png`, dark and light.
+- **Gates:** `atlas-zfs` tests with the fixtures, clippy all targets and features and `--lib`, fmt; engine `layer::` and `fs::capabilities` tests; app set tests (17); clippy `-D warnings` for `disk-atlas-lib` and `disk-atlas`, fmt. `docs/capabilities.md` regenerated (it also moves lane L's and N's newer F2FS, APFS, NTFS and Btrfs rows).
+- **Test data:** to remake the pools, `wsl -u root -- bash /mnt/x/disk-atlas-testing/y5-v/tools/mk-zfs.sh`; screenshots with `tools\ui-zfs.ps1 -Theme dark|light`.
+
+**Open.**
+- unverified: a pool on a real disk, a pool made by FreeBSD or illumos, and a big-endian pool have not been read -> hand-check
+- unverified: the pool row on a physical disk (only images were opened) -> hand-check
+- later: datasets and files (the P3 study); ZFS's own config (would name removed vdevs and runtime state); a front-labels-only device whose end labels are both damaged and that still shows an old filesystem would be listed as that filesystem
+
+LANE-DONE (V1 to V4).

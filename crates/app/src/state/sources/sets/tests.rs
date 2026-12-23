@@ -543,18 +543,14 @@ fn a_zfs_pool_lists_its_vdevs_with_what_is_missing() {
     let (prepared, set) = scan_set(&wanted[0], &no_cache());
     assert_eq!(prepared.found.label, "tank (ZFS pool, degraded)");
     assert_eq!(set.state, SetState::Degraded);
-    let [row] = prepared.volumes.as_slice() else {
-        panic!("one vdev, got {}", prepared.volumes.len());
-    };
-    assert_eq!(
-        (row.plan.label.as_str(), row.plan.format),
-        ("mirror-0", "ZFS")
-    );
-    assert!(row.fs.is_none());
-    let Availability::Failed(why) = &row.availability else {
+    assert!(prepared.volumes.is_empty());
+    let Some(Availability::Failed(why)) = &prepared.whole else {
         panic!("a pool is not read");
     };
+    assert!(
+        why.contains("mirror-0: /dev/disk1, /dev/disk2 (missing)"),
+        "{why}"
+    );
     assert!(why.starts_with("ZFS datasets are not read yet."), "{why}");
-    assert!(why.contains("/dev/disk2 (missing)"), "{why}");
     assert!(write_in(&set, 0, None, false).unwrap_err().contains("ZFS"));
 }

@@ -180,7 +180,6 @@ fn group_word(kind: LayerKind) -> &'static str {
     match kind {
         LayerKind::Ldm => "dynamic disk group",
         LayerKind::MdRaid => "RAID set",
-        LayerKind::Zfs => "pool",
         _ => "volume group",
     }
 }
@@ -523,7 +522,7 @@ pub(super) fn scan_set(wanted: &Wanted, cache: &Arc<ChunkCache>) -> (PreparedDis
         wanted.key.id
     ));
     let fresh = fresh_members(wanted, cache);
-    let (name, level, state, present, slots, source, volumes, containers, read_only) =
+    let (name, level, state, present, slots, source, volumes, containers, read_only, about) =
         match layer::assemble(fresh.as_deref().unwrap_or(&wanted.members)) {
             Ok(set) => (
                 set.name,
@@ -535,6 +534,7 @@ pub(super) fn scan_set(wanted: &Wanted, cache: &Arc<ChunkCache>) -> (PreparedDis
                 set.volumes,
                 set.containers,
                 set.read_only,
+                set.about,
             ),
             Err(error) => {
                 let level = wanted.members.first().map_or("RAID", |(m, _)| m.level());
@@ -548,12 +548,14 @@ pub(super) fn scan_set(wanted: &Wanted, cache: &Arc<ChunkCache>) -> (PreparedDis
                     Vec::new(),
                     Vec::new(),
                     None,
+                    None,
                 )
             }
         };
     let label = set_label(&name, level, &state);
     let size = match &source {
         Some(source) => source.len(),
+        None if let Some(about) = &about => about.size,
         // A container spans its members.
         None => wanted
             .members
@@ -573,9 +575,9 @@ pub(super) fn scan_set(wanted: &Wanted, cache: &Arc<ChunkCache>) -> (PreparedDis
     }
     let prepared = match (source, &state) {
         (Some(source), _) => prepare(found, Ok(source)),
-        // A pool that cannot be imported still shows what it is made of.
-        (None, _) if wanted.key.kind == LayerKind::Zfs && !volumes.is_empty() => {
-            prepare_volumes(found, wanted.key.kind, volumes, &mut spans)
+        // Described and not read, whether or not it could be imported.
+        (None, _) if let Some(about) = about => {
+            prepare(found, Err(Availability::Failed(about.text.into())))
         }
         (None, SetState::Unreadable(why)) => prepare(
             found,
@@ -683,13 +685,11 @@ fn prepare_volumes(
                 let why = why
                     .strip_prefix(&format!("{}: ", volume.name))
                     .unwrap_or(why);
-                // A pool's vdevs have their whole story written out already.
-                let text = if kind == LayerKind::Zfs {
-                    why.to_owned()
-                } else {
-                    format!("This volume cannot be read: {why}.")
-                };
-                vec![unmounted(kind, &volume, Availability::Failed(text.into()))]
+                vec![unmounted(
+                    kind,
+                    &volume,
+                    Availability::Failed(format!("This volume cannot be read: {why}.").into()),
+                )]
             }
         };
         for row in &mut own {
