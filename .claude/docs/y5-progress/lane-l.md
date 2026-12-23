@@ -380,7 +380,7 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 - unverified: re-run of the F2FS and XFS cells A1 left `implemented` or `release.md`-only, and the F2FS write cells for Xattrs, SymLinks and HardLinks that read "-" (the L5 row itself) -> L5
 - unverified: a stale Btrfs device holding an older valid block of data with no checksum is read without a warning (the reader prefers up-to-date devices; showing `devices().stale` is V1's) -> V1
 - unverified: the cost of the F2FS roll-forward walk on a large volume is not measured; the stale-checkpoint repair not seen through the app's journal -> L9
-- missing: fscrypt (ext4, F2FS) -> Y6 (Julian)
+- missing: fscrypt (ext4, F2FS): a documented limit, noted for Y6 -> Julian e1223160313c41
 - unverified: Btrfs log replay of older kernels' logs (reported, not replayed); replay on a real device -> Z
 
 NEXT: L5
