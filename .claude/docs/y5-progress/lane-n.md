@@ -332,11 +332,16 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: medium
 
 **What the Linux driver cannot judge:** names above U+FFFF (it stores `????` and cannot look such a name up) and non-ASCII names on classic HFS (no Mac Roman table); the crates' own tests cover both.
 
+**After the hand-off (the manager's "fix now" on the two `missing` items, 2026-12-23).**
+- **Hard links:** one name of a hard-linked file is renamed, moved or removed (chain kept or left absent as found; the last name takes the file with it), and so is a folder holding one. `atlas-fs-core` gained `FileSystemWrite::rename_name` (c74c259); `atlas-hfsplus` cfc12a6 (`write_links.rs`). The app renames by name (inline rename, undo of a rename, Recycle Bin and restore) and deletes two picked names of one file. Refused: folder hard links (Time Machine; Julian: "Keep read-only", e1223132456a31), a wrong count, a damaged chain, a locked target. A linked file's data is still not replaced.
+- **Journals:** one no Mac has initialised gets its header with the first change, then the flag is cleared.
+- **Checks:** the harness now chains the HFSX volume as a Mac does (`tools/y5/hfs-chain.py`) and passes on all four; `fsck.hfsplus` judges the chain. Crash cuts over the initialisation; `hfsplus_write` extended to the linked names, 601 s, 8,023 runs, no finding; 372 tests, clippy clean; release row updated. Crate `main` is at 554007a. App commit ff0d1f15.
+- **Not done:** the writer and journal changes had no advisor review (no advisor tool in this session).
+
 **Open.**
-- missing: HFS+ hard links cannot be renamed or removed, nor a folder holding one (a deliberate refusal; changing it is a new writer feature) -> Z (scope, Julian)
-- missing: a journal no Mac has initialised is refused; the writer could initialise it as a Mac's first mount does -> Z (scope, Julian)
-- unverified: HFS+ journal replay and names above U+FFFF have no outside judge without a Mac -> Z (no-Mac list)
+- unverified: HFS+ journal replay, journal initialisation and names above U+FFFF have no outside judge without a Mac (Linux's driver only confirms what it can read) -> Z (no-Mac list)
 - unverified: resource forks were not on the Linux-made volumes, so writes of them have `fsck` as their only outside check -> N5
+- bug: renaming a hard-linked file acts on another name than the one picked: NTFS takes its first name, ext and XFS whichever name the listing last noted; none implements `rename_name` yet (the trait and the app's call exist) -> N5
 
 ```
 NEXT: N5

@@ -95,7 +95,7 @@ Names: up to 31 bytes, Mac Roman (or the encoding the volume is mounted with); r
 |---|---|---|
 | Browse | generated images (`release:HFS+ (HFSX, journaled)`) | - |
 | Read data | generated images (`release:HFS+ (HFSX, journaled)`) | - |
-| Journal | generated images (`release:HFS+ (HFSX, journaled)`): dirty journal replayed in memory, never written on a read | generated images (`release:HFS+ (HFSX, journaled)`): 764 cut images on journaled volumes: old or new state |
+| Journal | generated images (`release:HFS+ (HFSX, journaled)`): dirty journal replayed in memory, never written on a read | generated images (`release:HFS+ (HFSX, journaled)`): 764 cut images on journaled volumes: old or new state; a journal never initialised (mkfs -J) gets its header with the first write |
 | Compression | implemented: decmpfs: zlib, LZVN, LZFSE | - |
 | Extended attributes | generated images (`doc:tools/y5/hfs-native.sh`) | - |
 | Resource forks | implemented | - |
@@ -116,8 +116,8 @@ Names: up to 31 bytes, Mac Roman (or the encoding the volume is mounted with); r
 Limits and unsupported features:
 
 - A volume inside an HFS wrapper, and a volume that needs First Aid, are read and not written.
-- Hard links are read; a hard-linked file or folder is not renamed or removed.
-- A journal no Mac has initialised yet (Linux's mkfs.hfsplus -J) is refused for writing.
+- A file's hard links are renamed and removed one name at a time; none is made, and a linked file's data is not replaced.
+- Folder hard links (Time Machine backups) are read and not changed.
 
 Names: up to 255 UTF-16 units, UTF-16, decomposed form on disk; refused: colon is stored as a slash.
 
