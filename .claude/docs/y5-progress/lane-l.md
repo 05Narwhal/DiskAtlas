@@ -489,3 +489,35 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
 NEXT: L9
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+## From L9 session 1 (2026-12-24): PARTIAL, account limit; L9 is NOT done
+
+The fresh session finishes "Left to do" below, then writes the real `## L9` entry. Split made this session (rows in `y5-lanes.md`, registered with `ctl.ps1 -Do add-unit`): L12 (F2FS writing over `fsync`'d files), L10 (XFS attribute node form, ext), L11 (app side). Order: L9, L12, L10, L11.
+
+### Done and committed (crate worktrees `Libraries\Rust\atlas-*-y5l`, branch `y5-l`)
+
+- **Btrfs `9464580`, fast-forwarded into `main`**: RAID6 reads with any two devices missing (`src/parity.rs`, GF(2^8)); a damaged tree block on RAID5/6 is rebuilt from parity (it failed before); `remove_name` finds non-UTF-8 names; README, CHANGELOG, matrix note. All six device pairs checked on the kernel-made fixtures; 95 tests, both clippy forms; fuzz 601 s each with no finding (`btrfs_chunk` 24.8 M, `btrfs_mount` 508 k, `btrfs_write` 28.7 k).
+- **F2FS `7f95a46`, `844029e`, NOT yet in `main`**: `lookup` and `remove_name` find non-UTF-8 names (two names that look alike are refused); the `fsync` chain walk reads in runs of up to 64 blocks (5000 blocks: about 90 reads, was 5000; counted in a test, not timed on a device). 68 tests, both clippy forms.
+- **XFS `a576bee`, NOT yet in `main`**: default ACL inheritance in `make` (`write/mount.rs`, `acl::inherit`), same transaction as the create. 83 tests with crash cuts, both clippy forms. Kernel 7.2.15 oracle `X:\disk-atlas-testing\y5-l\xfs\inherit.sh`: 4 of 4 pairs identical, `xfs_repair -n` clean.
+
+### Left to do for L9
+
+1. Fuzz: F2FS three targets (`y5-l\f2fs\fuzz.sh`, logs `~/y5l-fuzz/f2fs/run-*.log`) and `xfs_write` (`CRATE=/mnt/x/.../atlas-xfs-y5l TARGETS=xfs_write bash y5-l/xfs/fuzz.sh`, log `~/y5l-fuzz/xfs/run-xfs_write.log`) were running when the session ended: read the logs for `Done ... runs in 60x second(s)`, rerun what did not finish.
+2. Rebase on each crate's `main` if it moved, fast-forward `atlas-f2fs` and `atlas-xfs`.
+3. App repo: regenerate `docs/capabilities.md` (`DISK_ATLAS_UPDATE_CAPABILITIES=1`, capability tests): the Btrfs MultiDevice and XFS ACL notes changed. Commit.
+4. Delete `y5-l\xfs\out\inherit.img`; at hand-off also `y5-l\btrfs\img` (4.1 GB) and `~/y5l-fuzz/ext` (5.2 GB) unless L10 to L12 need them.
+5. Write the `## L9` entry with the Open block below, hand off (NEXT: L12).
+
+### Notes for L12 (F2FS writing over `fsync`'d files; nothing built)
+
+- The writer refuses today at `write/engine.rs` `Wr::open` (`recover::chain(..).synced()`).
+- Recovered state must be committed as its own checkpoint inside the first confirmed write, never at mount. Until it is durable, no block of the chain or data block it references may be allocated (they look free to the checkpoint's SIT, and the warm logs point into them). NAT, SIT, SSA and valid counts must include them. Every crash cut must read as the recovered state. A partial or damaged chain stays refused.
+- One way: protect those segments, move the logs off them, rewrite recovered nodes through the normal writer, copy data blocks the SIT does not count, add recovered names, commit. Oracles: `test_image::CRASHED` manifests, strict `fsck.f2fs`, the QEMU kernel.
+
+### Open (to carry into the `## L9` entry)
+
+- missing: F2FS writing over `fsync`'d files -> L12
+- missing: XFS attribute node form; ext `ea_inode` values; ext writing with a fast-commit journal or an external journal -> L10
+- missing: the ext writer does not give new items their folder's default ACL (found this session; F2FS and XFS do) -> L10
+- missing: the app mounts one Btrfs device only (degraded or stale sets not shown; a stale device's data with no checksum is read only when nothing newer can be, without a warning); the Realtime device inside an unlocked encrypted volume; the F2FS, ext and XFS repairs not seen through the app's journal -> L11
+- unverified: the F2FS walk is not timed on a real device; RAID6 with two devices missing proven on 4-device kernel images only -> Z
