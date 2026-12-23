@@ -210,23 +210,26 @@ pub fn load_media(path: &Path) -> Result<()> {
 /// over USB). False when that cannot be told, as for a network path. Blocking: it asks the
 /// drives.
 pub fn on_removable_disk(root: &Path) -> bool {
-    let Ok(disks) = list() else {
-        return false;
-    };
-    // Windows answers by drive letter, the others by mount point; each is empty on the other.
-    let letters = host_volumes().unwrap_or_default();
-    let mut mounts = Vec::new();
-    for disk in &disks {
-        let by_letter = letters.iter().filter(|volume| volume.disk == disk.path);
-        mounts.extend(by_letter.map(|volume| (volume.root.clone(), disk.removable)));
-        let points = mounted_volumes(&disk.path).unwrap_or_default();
-        let points = points.into_iter().filter_map(|volume| volume.mount_point);
-        mounts.extend(points.map(|point| (point, disk.removable)));
+    // Windows asks only the disk under that letter: another drive that is slow to answer does
+    // not matter. A volume without a letter counts as not removable.
+    #[cfg(windows)]
+    {
+        windows::on_removable_disk(root)
     }
-    removable_at(root, &mounts)
+    #[cfg(not(windows))]
+    {
+        let mut mounts = Vec::new();
+        for disk in list().unwrap_or_default() {
+            let points = mounted_volumes(&disk.path).unwrap_or_default();
+            let points = points.into_iter().filter_map(|volume| volume.mount_point);
+            mounts.extend(points.map(|point| (point, disk.removable)));
+        }
+        removable_at(root, &mounts)
+    }
 }
 
 /// Whether the mount holding `root` (the deepest that does) is on a removable disk.
+#[cfg(any(test, not(windows)))]
 fn removable_at(root: &Path, mounts: &[(PathBuf, bool)]) -> bool {
     mounts
         .iter()

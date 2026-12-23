@@ -1094,18 +1094,27 @@ impl HostTrees {
                     // share: both run on the network pool with a limit (Y5 S2b). A drive that
                     // does not answer gets no tree.
                     let probe_place = place.clone();
-                    let (network, removable, serial) = crate::platform::guarded::run(
+                    let (network, serial) = crate::platform::guarded::run(
                         crate::platform::guarded::Class::Network,
                         crate::platform::guarded::NETWORK_LIMIT,
                         move || {
                             (
                                 is_network_drive(&probe_place),
-                                disk_atlas_lib::io::device::on_removable_disk(&probe_place),
                                 crate::platform::volume::serial(&probe_place),
                             )
                         },
                     )
                     .done()?;
+                    // With its own limit: a disk that is slow to say what it is must not leave
+                    // the drive without sizes. It counts as fixed.
+                    let probe_place = place.clone();
+                    let removable = crate::platform::guarded::run(
+                        crate::platform::guarded::Class::Device,
+                        crate::platform::guarded::DEVICE_LIMIT,
+                        move || disk_atlas_lib::io::device::on_removable_disk(&probe_place),
+                    )
+                    .done()
+                    .unwrap_or(false);
                     // Measured only when asked while the setting is off.
                     let on_request = network || removable || away;
                     if !network_ok && on_request {

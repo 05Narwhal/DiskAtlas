@@ -146,6 +146,24 @@ pub(super) fn host_volumes() -> Result<Vec<HostVolume>> {
     Ok(volumes)
 }
 
+/// See [`super::on_removable_disk`].
+pub(super) fn on_removable_disk(root: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    let Some(Component::Prefix(prefix)) = root.components().next() else {
+        return false;
+    };
+    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
+        return false;
+    };
+    let Ok(Some(number)) = volume_disk_number(char::from(letter)) else {
+        return false;
+    };
+    query(physical_drive_path(number), false)
+        .ok()
+        .flatten()
+        .is_some_and(|disk| disk.removable)
+}
+
 /// The number of the physical disk under drive `letter`, or `None` when the
 /// volume is not on a disk.
 fn volume_disk_number(letter: char) -> io::Result<Option<u32>> {
