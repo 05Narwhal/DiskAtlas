@@ -938,6 +938,9 @@ fn preflight(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Prefli
             }
         }
         found.layered = Some(set.key.kind);
+    } else if let Some(refusal) = zfs_refusal(target, helper.clone()) {
+        found.refused = Some(refusal);
+        return found;
     }
     if let Some(format) = RebuildFormat::from_name(target.format) {
         found.rebuild = Some(format);
@@ -1044,6 +1047,17 @@ fn preflight(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Prefli
         found.journaled = journaled_from_header(&head);
     }
     found
+}
+
+/// Why a disk or image volume with ZFS labels on it cannot be written. `None` when it has none,
+/// or could not be looked at (the open itself then says why). Blocking.
+fn zfs_refusal(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Option<String> {
+    if !matches!(target.group, SourceGroup::Disks | SourceGroup::DiskImages) {
+        return None;
+    }
+    let source = open_disk_read(target, helper).ok()?;
+    let volume = Slice::new(source, target.start, target.len).ok()?;
+    disk_atlas_lib::layer::zfs_write_refusal(&volume)
 }
 
 /// Why an NTFS volume cannot be written, found by mounting it read-only and running the
@@ -3800,6 +3814,15 @@ macOS will unmount the disk.",
         let found = preflight(&target(raw.clone(), 4096), None);
         assert_eq!(found.refused, None);
         assert_eq!(found.journaled, Some(true));
+        // With ZFS labels on it, nothing is offered, whatever filesystem it shows.
+        let tree = atlas_zfs::testing::disk(1, 100);
+        let mut pooled = atlas_zfs::testing::Device::new(1, 1, tree).image(2 << 20);
+        pooled[(2 << 20) - (512 << 10)..].fill(0);
+        pooled[1024..1032].copy_from_slice(&volume[1024..1032]);
+        let zfs = dir.join("zfs.img");
+        std::fs::write(&zfs, pooled).unwrap();
+        let found = preflight(&target(zfs, 2 << 20), None);
+        assert!(found.refused.is_some_and(|why| why.contains("ZFS labels")));
         // A VHDX is not raw.
         let mut vhdx = b"vhdxfile".to_vec();
         vhdx.resize(4096, 0);

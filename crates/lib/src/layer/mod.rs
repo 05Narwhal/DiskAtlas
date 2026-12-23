@@ -326,6 +326,23 @@ fn zfs_is_current(member: &atlas_zfs::Member, bytes: &dyn BlockSource) -> bool {
         )
 }
 
+/// Why a volume that carries ZFS labels may not be written, `None` when it carries none. This
+/// covers a device that is listed as the filesystem found on it: with only the front labels left,
+/// they are leftovers or the pool's end labels are damaged, and writing over a pool cannot be
+/// undone. A label of transaction 0 is a device that was removed from its pool.
+pub fn zfs_write_refusal(volume: &dyn BlockSource) -> Option<String> {
+    let member = atlas_zfs::probe(volume).ok()??;
+    let in_a_pool = !matches!(
+        member.state,
+        atlas_zfs::PoolState::Active | atlas_zfs::PoolState::Exported
+    );
+    (member.txg != 0 || in_a_pool).then(|| {
+        "It carries ZFS labels, so it may belong to a ZFS pool, and writing could destroy that \
+         pool. If they are left from an old pool, clear them (`zpool labelclear`) first"
+            .to_owned()
+    })
+}
+
 /// A Core Storage physical volume is a member only when its metadata lists others: a group on one
 /// disk mounts where it lies.
 fn probe_core_storage(source: &Arc<dyn BlockSource>) -> Result<Option<CoreStorageMember>> {

@@ -154,9 +154,12 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: medium
 - **Gates:** `atlas-zfs` tests with the fixtures, clippy all targets and features and `--lib`, fmt; engine `layer::` and `fs::capabilities` tests; app set tests (17); clippy `-D warnings` for `disk-atlas-lib` and `disk-atlas`, fmt. `docs/capabilities.md` regenerated (it also moves lane L's and N's newer F2FS, APFS, NTFS and Btrfs rows).
 - **Test data:** to remake the pools, `wsl -u root -- bash /mnt/x/disk-atlas-testing/y5-v/tools/mk-zfs.sh`; screenshots with `tools\ui-zfs.ps1 -Theme dark|light`.
 
+- **Write refusal (manager's fix now):** a disk or image volume that carries any ZFS label is refused for writing before the question, also when it is listed as the filesystem found on it (`layer::zfs_write_refusal`, asked by the app's write preflight). This covers a pool device whose end labels are damaged. The cost: a disk reused by a formatter that left the front labels is refused too, and the message says to clear them (`zpool labelclear`). Tests: the engine's ZFS layer test and the app's `a_raw_image_is_refused_before_the_question_only_when_it_is_not_raw`.
+
 **Open.**
 - unverified: a pool on a real disk, a pool made by FreeBSD or illumos, and a big-endian pool have not been read -> hand-check
 - unverified: the pool row on a physical disk (only images were opened) -> hand-check
-- later: datasets and files (the P3 study); ZFS's own config (would name removed vdevs and runtime state); a front-labels-only device whose end labels are both damaged and that still shows an old filesystem would be listed as that filesystem
+- missing: ZFS datasets and files (the P3 study; a new unit if wanted) -> Z
+- missing: reading ZFS's own config, which would name removed vdevs and runtime state -> Z
 
 LANE-DONE (V1 to V4).

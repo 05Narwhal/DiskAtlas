@@ -338,6 +338,9 @@ fn a_zfs_pool_is_described_and_leftover_labels_yield_to_a_filesystem() {
     assert!(probe(&source(reused.clone())).unwrap().is_some());
     let back = reused.len() - (512 << 10);
     reused[back..].fill(0);
+    // It is listed as the filesystem then, and still not written.
+    assert!(zfs_write_refusal(&*source(reused.clone())).is_some());
+    assert!(zfs_write_refusal(&*source(vec![0u8; 2 << 20])).is_none());
     assert!(probe(&source(reused)).unwrap().is_none());
     // Front labels alone, and nothing else there: still a member.
     let mut front = leg(1);
