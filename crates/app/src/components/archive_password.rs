@@ -22,7 +22,7 @@
 
 use gpui::{
     Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Render, SharedString, Subscription,
-    Window, div, prelude::*, px,
+    Window, WindowId, div, prelude::*, px,
 };
 use std::time::Instant;
 
@@ -43,12 +43,14 @@ fn shown_question(sources: &Sources, window: &Window) -> Option<PasswordQuestion
     let sheet = sources
         .volume_question()
         .is_some_and(|question| question.window.is_none_or(|asked| asked == here));
-    sources.archive_question().filter(|_| !sheet)
+    sources.archive_question(here).filter(|_| !sheet)
 }
 
 /// The strip. It shows while [`Sources::archive_question`] holds an archive.
 pub struct PasswordStrip {
     sources: Entity<Sources>,
+    /// The window it is in: it shows and answers that window's questions.
+    window: WindowId,
     input: FocusHandle,
     cancel: FocusHandle,
     open: FocusHandle,
@@ -91,6 +93,7 @@ impl PasswordStrip {
         });
         Self {
             sources,
+            window: window.window_handle().window_id(),
             input: cx.focus_handle().tab_stop(true),
             cancel: cx.focus_handle().tab_stop(true),
             open: cx.focus_handle().tab_stop(true),
@@ -113,15 +116,18 @@ impl PasswordStrip {
             return;
         }
         let password = std::mem::take(&mut self.password);
+        let window = self.window;
         self.sources.update(cx, |sources, cx| {
-            sources.submit_archive_password(password, cx)
+            sources.submit_archive_password(window, password, cx)
         });
     }
 
     fn dismiss(&mut self, cx: &mut Context<Self>) {
         self.password.clear();
-        self.sources
-            .update(cx, |sources, cx| sources.cancel_archive_password(cx));
+        let window = self.window;
+        self.sources.update(cx, |sources, cx| {
+            sources.cancel_archive_password(window, cx)
+        });
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {

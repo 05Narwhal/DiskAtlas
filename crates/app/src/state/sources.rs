@@ -3788,9 +3788,17 @@ impl Sources {
         self.disk(disk).map(|disk| self.disk_label(disk))
     }
 
-    /// The archive waiting for its password (the strip's question).
-    pub fn archive_question(&self) -> Option<PasswordQuestion> {
-        self.password_asks.front().map(|ask| {
+    /// The first archive question `window` shows: its own, or one no window owns.
+    fn archive_ask_at(&self, window: WindowId) -> Option<usize> {
+        self.password_asks
+            .iter()
+            .position(|ask| ask.window.is_none_or(|asked| asked == window))
+    }
+
+    /// The archive waiting for its password in `window` (the strip's question).
+    pub fn archive_question(&self, window: WindowId) -> Option<PasswordQuestion> {
+        let ask = &self.password_asks[self.archive_ask_at(window)?];
+        Some({
             let name = ask.path.file_name().map_or_else(
                 || ask.path.display().to_string(),
                 |name| name.to_string_lossy().into_owned(),
@@ -4006,6 +4014,12 @@ impl Sources {
         self.password_asks.retain(|ask| {
             !matches!(ask.then, ArchiveThen::Show { .. }) || ask.window != Some(window)
         });
+        // An extract it asked for is still wanted: the other windows ask now.
+        for ask in &mut self.password_asks {
+            if ask.window == Some(window) {
+                ask.window = None;
+            }
+        }
         cx.notify();
     }
 
@@ -4192,9 +4206,17 @@ impl Sources {
         self.opening.as_ref()
     }
 
-    /// Tries the password the strip collected.
-    pub fn submit_archive_password(&mut self, password: String, cx: &mut Context<Self>) {
-        let Some(ask) = self.password_asks.pop_front() else {
+    /// Tries the password the strip of `window` collected.
+    pub fn submit_archive_password(
+        &mut self,
+        window: WindowId,
+        password: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ask) = self
+            .archive_ask_at(window)
+            .and_then(|at| self.password_asks.remove(at))
+        else {
             return;
         };
         cx.notify();
@@ -4202,9 +4224,10 @@ impl Sources {
     }
 
     /// Drops the question without opening the archive.
-    pub fn cancel_archive_password(&mut self, cx: &mut Context<Self>) {
+    pub fn cancel_archive_password(&mut self, window: WindowId, cx: &mut Context<Self>) {
         self.archive_request = self.archive_request.wrapping_add(1);
-        if self.password_asks.pop_front().is_some() {
+        if let Some(at) = self.archive_ask_at(window) {
+            self.password_asks.remove(at);
             cx.notify();
         }
     }
@@ -5218,6 +5241,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         let sources = cx.new(Sources::new);
         let navigation = cx.new(|_| Navigation::new());
+        let transfers = cx.new(|_| Transfers::new());
         sources.update(cx, |sources, cx| {
             let host = sources.add_host_drive_for_test(dir.clone(), cx).unwrap();
             let outer = Location::root(sources.source(host).unwrap());
@@ -5260,7 +5284,11 @@ mod tests {
             // Another window moves: neither question is its business.
             sources.window_moved(Some(other), unknown, &elsewhere, cx);
             assert!(sources.volume_question().is_some());
-            assert!(sources.archive_question().is_some());
+            assert!(sources.archive_question(mine).is_some());
+            assert!(
+                sources.archive_question(other).is_none(),
+                "not its question"
+            );
 
             // The asking window is on the volume (a click goes there and asks at once).
             sources.window_moved(Some(mine), unknown, &there, cx);
@@ -5277,19 +5305,38 @@ mod tests {
                 sources.unlock_request, request,
                 "a try in flight is ignored"
             );
-            assert!(sources.archive_question().is_some(), "still in its folder");
+            assert!(
+                sources.archive_question(mine).is_some(),
+                "still in its folder"
+            );
             sources.window_moved(Some(mine), navigation.entity_id(), &elsewhere, cx);
-            assert!(sources.archive_question().is_none());
+            assert!(sources.archive_question(mine).is_none());
 
             // Asked from elsewhere, and the history only notifies: nothing moved.
             ask(sources);
             sources.window_moved(Some(mine), navigation.entity_id(), &elsewhere, cx);
             assert!(sources.volume_question().is_some());
-            assert!(sources.archive_question().is_some());
+            assert!(sources.archive_question(mine).is_some());
 
+            sources.password_asks.push_back(PasswordAsk {
+                path: dir.join("other.zip"),
+                then: ArchiveThen::Extract(ExtractRequest {
+                    mode: ExtractMode::Folder,
+                    dest: dir.clone(),
+                    transfers: transfers.clone(),
+                    origin: None,
+                }),
+                wrong: false,
+                window: Some(mine),
+                from: None,
+            });
             sources.window_closed(mine, cx);
             assert!(sources.volume_question().is_none());
-            assert!(sources.archive_question().is_none());
+            // The archive opened as a folder is dropped with its window; the extract asks on.
+            assert_eq!(
+                sources.archive_question(other).map(|ask| ask.name),
+                Some("other.zip".into())
+            );
         });
         let _ = std::fs::remove_dir_all(&dir);
     }
