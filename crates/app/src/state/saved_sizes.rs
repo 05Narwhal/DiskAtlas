@@ -26,6 +26,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use disk_atlas_lib::sizes::SavedTree;
 
+use super::temp_file;
+
 /// Saved files kept; the oldest go first.
 const MAX_FILES: usize = 16;
 /// A saved file older than this is never loaded, so it is not kept either.
@@ -147,7 +149,7 @@ fn save_to(
 ) -> io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
     let target = dir.join(name);
-    let temp = dir.join(format!("{name}.tmp"));
+    let temp = temp_file::beside(&target);
     let written = (|| {
         let mut out = BufWriter::new(File::create(&temp)?);
         tree.write(&mut out, identity, saved_at)

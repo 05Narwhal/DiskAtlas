@@ -42,6 +42,7 @@ use super::scoped_search::{ScopedSearch, ScopedState, build_scoped};
 use super::search_tags::{Chip, SearchScope, Spec};
 use super::settings::Settings;
 use super::sources::{Source, SourceId, SourceKind, Sources};
+use super::temp_file;
 use super::visibility::Visibility;
 use super::window_layout::WindowLayout;
 
@@ -1235,7 +1236,7 @@ pub(super) fn load_meta(path: &Path) -> Option<MetaCache> {
 /// Writes the metadata cache through a temporary file and a rename, inside the cache folder.
 fn save_meta(dir: &Path, path: &Path, cache: &MetaCache) -> io::Result<()> {
     fs::create_dir_all(dir)?;
-    let temp = path.with_extension("tmp");
+    let temp = temp_file::beside(path);
     let written = (|| {
         let mut out = BufWriter::new(File::create(&temp)?);
         cache
@@ -1514,7 +1515,7 @@ fn load_saved(path: &Path, expect: VolumeIdentity) -> Option<Index> {
 fn save_to_cache(dir: &Path, name: &str, index: &Index) -> io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
     let target = dir.join(name);
-    let temp = dir.join(format!("{name}.tmp"));
+    let temp = temp_file::beside(&target);
     let written = (|| {
         let mut out = BufWriter::new(File::create(&temp)?);
         persist::save(index, &mut out).map_err(|error| io::Error::other(error.to_string()))?;
@@ -1601,7 +1602,7 @@ fn load_dicts(path: &Path) -> Option<Dictionaries> {
 /// Saves dictionaries through a temporary file and a rename. A failure is logged: they are
 /// rebuilt from the index next time.
 fn save_dicts(path: &Path, dicts: &Dictionaries) {
-    let temp = path.with_extension("dict.tmp");
+    let temp = temp_file::beside(path);
     let written = (|| {
         let mut out = BufWriter::new(File::create(&temp)?);
         dicts
@@ -2365,7 +2366,12 @@ mod tests {
 
         let saved = save_to_cache(&cache, &name, &index).expect("saves");
         assert_eq!(saved, cache.join(&name));
-        assert!(!cache.join(format!("{name}.tmp")).exists());
+        let temporary = fs::read_dir(&cache)
+            .expect("the folder")
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().extension().is_some_and(|e| e == "tmp"))
+            .count();
+        assert_eq!(temporary, 0, "no temporary file is left");
 
         let loaded = load_saved(&saved, identity(1)).expect("loads");
         assert_eq!(loaded.len(), index.len());

@@ -33,6 +33,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::platform::file_meta::{
     ExternalMeta, ExternalTag, MAX_COMMENT, clean_comment, clean_rating,
 };
+use crate::state::temp_file;
 
 /// The first line of the current file format.
 const MAGIC: &str = "DATLABELS 2";
@@ -167,6 +168,30 @@ impl Entry {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Labels {
     map: HashMap<String, Entry>,
+}
+
+/// The store as this process last read or saved it: what it has changed since is the difference.
+fn seen() -> MutexGuard<'static, Labels> {
+    static SEEN: OnceLock<Mutex<Labels>> = OnceLock::new();
+    SEEN.get_or_init(|| Mutex::new(Labels::default()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// What to save when another process may have saved since: `file`, with every path this process
+/// changed (from `seen` to `ours`) as `ours` has it.
+fn merged(seen: &Labels, ours: &Labels, mut file: Labels) -> Labels {
+    for path in seen.map.keys().chain(ours.map.keys()) {
+        let now = ours.map.get(path);
+        if now == seen.map.get(path) {
+            continue;
+        }
+        match now {
+            Some(entry) => file.map.insert(path.clone(), entry.clone()),
+            None => file.map.remove(path),
+        };
+    }
+    file
 }
 
 /// Seconds since the Unix epoch, 0 if the clock is before it.
@@ -512,7 +537,11 @@ pub fn load() {
         return;
     }
     match std::fs::read(&path) {
-        Ok(bytes) => *store() = Labels::parse(&String::from_utf8_lossy(&bytes)),
+        Ok(bytes) => {
+            let read = Labels::parse(&String::from_utf8_lossy(&bytes));
+            seen().clone_from(&read);
+            *store() = read;
+        }
         Err(error) => tracing::debug!(%error, "labels file unreadable"),
     }
 }
@@ -520,15 +549,37 @@ pub fn load() {
 /// Writes the store to its file (temp file, then rename). Run it off the UI thread.
 pub fn save() {
     let Some(path) = file_path() else { return };
-    let text = store().render();
+    // Before the store is read, so that two saves of this process do not cross.
+    let mut seen = seen();
+    let ours = store().clone();
+    write(&path, &mut seen, ours);
+}
+
+/// Writes `ours` to `path`, keeping what another process saved there, and remembers it in `seen`.
+fn write(path: &Path, seen: &mut Labels, ours: Labels) {
+    // Held from the read to the rename, so that another Disk Atlas cannot write in between.
+    let _held = temp_file::hold(path);
+    let small = std::fs::metadata(path).is_ok_and(|meta| meta.len() <= MAX_FILE);
+    let text = match small.then(|| std::fs::read(path)) {
+        Some(Ok(bytes)) => {
+            let file = Labels::parse(&String::from_utf8_lossy(&bytes));
+            merged(seen, &ours, file).render()
+        }
+        _ => ours.render(),
+    };
     if let Some(dir) = path.parent()
         && std::fs::create_dir_all(dir).is_err()
     {
         return;
     }
-    let tmp = path.with_extension("tmp");
-    if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, &path).is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    let tmp = temp_file::beside(path);
+    if std::fs::write(&tmp, text).is_ok() {
+        match std::fs::rename(&tmp, path) {
+            Ok(()) => *seen = ours,
+            Err(_) => {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
     }
 }
 
@@ -688,6 +739,61 @@ mod tests {
             name: name.into(),
             colour,
         }
+    }
+
+    #[test]
+    fn two_processes_saving_one_labels_file_keep_each_others_labels() {
+        let dir = std::env::temp_dir().join(format!("disk-atlas-labels-{}", std::process::id()));
+        let path = dir.join("labels");
+        let [a, b, c] = ["a", "b", "c"].map(|name| dir.join(name));
+        let colours = || {
+            let saved = Labels::parse(&std::fs::read_to_string(&path).expect("saved"));
+            [&a, &b, &c].map(|item| saved.get(item))
+        };
+        let set = |labels: &mut Labels, item: &PathBuf, colour: u8| {
+            labels.set(std::slice::from_ref(item), colour);
+        };
+        // Each process: what it last read or wrote, and its store.
+        let (mut app_seen, mut app) = (Labels::default(), Labels::default());
+        set(&mut app, &a, 6);
+        write(&path, &mut app_seen, app.clone());
+        let (mut other_seen, mut other) = (app.clone(), app.clone());
+
+        set(&mut app, &b, 4);
+        write(&path, &mut app_seen, app.clone());
+        set(&mut other, &c, 2);
+        write(&path, &mut other_seen, other.clone());
+        assert_eq!(colours(), [6, 4, 2]);
+
+        set(&mut app, &a, 0);
+        write(&path, &mut app_seen, app.clone());
+        assert_eq!(colours(), [0, 4, 2]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_save_keeps_the_labels_another_process_set() {
+        let [a, b, c] = ["a", "b", "c"].map(|name| std::env::temp_dir().join(name));
+        let labelled = |paths: &[(&PathBuf, u8)]| {
+            let mut labels = Labels::default();
+            for (path, colour) in paths {
+                labels.set(std::slice::from_ref(*path), *colour);
+            }
+            labels
+        };
+        let colours = |labels: &Labels| [&a, &b, &c].map(|path| labels.get(path));
+
+        // This process added b; the other, c.
+        let seen = labelled(&[(&a, 6)]);
+        let ours = labelled(&[(&a, 6), (&b, 4)]);
+        let file = labelled(&[(&a, 6), (&c, 2)]);
+        assert_eq!(colours(&merged(&seen, &ours, file)), [6, 4, 2]);
+
+        // This process removed a; the other had recoloured b, which it did not touch.
+        let seen = labelled(&[(&a, 6), (&b, 4)]);
+        let ours = labelled(&[(&b, 4)]);
+        let file = labelled(&[(&a, 6), (&b, 7)]);
+        assert_eq!(colours(&merged(&seen, &ours, file)), [0, 7, 0]);
     }
 
     #[test]

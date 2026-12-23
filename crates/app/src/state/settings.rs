@@ -33,6 +33,8 @@ use std::time::Duration;
 
 use gpui::{App, Global};
 
+use super::temp_file;
+
 /// The settings file's name inside the config folder.
 const FILE_NAME: &str = "settings";
 /// The temporary file a save writes first, in the same folder.
@@ -1310,21 +1312,28 @@ impl Settings {
     }
 
     /// The write a change calls for, if there is somewhere to write.
-    fn save_job(&self, keys: BTreeSet<String>) -> Option<SaveJob> {
+    fn save_job(&self, changes: Changes) -> Option<SaveJob> {
         self.path.clone().map(|path| SaveJob {
             path,
             settings: self.clone(),
-            keys,
+            changes,
         })
     }
 
-    /// Applies `change` and returns the keys it changed, or `None` when it changed nothing.
-    fn applied(&mut self, change: impl FnOnce(&mut Self) -> bool) -> Option<BTreeSet<String>> {
-        let before = std::mem::take(&mut self.dirty);
+    /// Applies `change` and returns what it changed, or `None` when it changed nothing.
+    fn applied(&mut self, change: impl FnOnce(&mut Self) -> bool) -> Option<Changes> {
+        let lists = self.lists.clone();
+        let dirty = std::mem::take(&mut self.dirty);
         let changed = change(self);
         let keys = self.dirty.clone();
-        self.dirty.extend(before);
-        changed.then_some(keys)
+        self.dirty.extend(dirty);
+        let lists_before = keys
+            .iter()
+            .filter(|key| is_repeated(key))
+            .filter_map(|key| def(key))
+            .map(|def| (def.key, lists.get(def.key).cloned().unwrap_or_default()))
+            .collect();
+        changed.then_some(Changes { keys, lists_before })
     }
 
     // The global.
@@ -1362,10 +1371,10 @@ impl Settings {
 
     fn update(cx: &mut App, change: impl FnOnce(&mut Settings) -> bool) {
         let mut next = cx.global::<Settings>().clone();
-        let Some(keys) = next.applied(change) else {
+        let Some(changes) = next.applied(change) else {
             return;
         };
-        let job = next.save_job(keys);
+        let job = next.save_job(changes);
         crate::format::set_unit_base(next.size_unit_base());
         disk_atlas_lib::fs::verify::set_always(next.bool_of("disks.verify_always"));
         cx.set_global(next);
@@ -1379,16 +1388,29 @@ impl Settings {
     }
 }
 
+/// What this process changed and has still to write.
+struct Changes {
+    keys: BTreeSet<String>,
+    /// Each changed list as this process had it before the first of those changes.
+    lists_before: BTreeMap<&'static str, Vec<String>>,
+}
+
 /// A write waiting to happen.
 struct SaveJob {
     path: PathBuf,
     /// The settings as they are in this process.
     settings: Settings,
-    /// The keys this process changed since its last write.
-    keys: BTreeSet<String>,
+    changes: Changes,
 }
 
 impl SaveJob {
+    /// Writes the file, holding its lock from the read to the rename so that another Disk Atlas
+    /// cannot write in between.
+    fn write(&self) -> io::Result<()> {
+        let _held = temp_file::hold(&self.path);
+        write_atomic(&self.path, &self.text())
+    }
+
     /// The text to write: the file as it is now, with this process's changed keys rewritten.
     /// Another Disk Atlas (the picker a program opened, a second copy) may have saved since this
     /// one read the file, and its changes stay. With no readable file, everything this process
@@ -1396,17 +1418,44 @@ impl SaveJob {
     fn text(&self) -> String {
         match std::fs::read(&self.path) {
             Ok(bytes) => {
+                let (now, _) = Settings::parse(&String::from_utf8_lossy(&bytes));
                 let mut merged = self.settings.clone();
-                merged.lines = String::from_utf8_lossy(&bytes)
-                    .lines()
-                    .map(str::to_owned)
-                    .collect();
-                merged.dirty.clone_from(&self.keys);
+                for (&key, before) in &self.changes.lists_before {
+                    let ours = self.settings.list_of(key);
+                    let list = merge_list(key, before, ours, now.list_of(key));
+                    merged.lists.insert(key, list);
+                }
+                merged.lines = now.lines;
+                merged.dirty.clone_from(&self.changes.keys);
                 merged.render()
             }
             Err(_) => self.settings.render(),
         }
     }
+}
+
+/// A list that this process took from `before` to `ours` while the file came to hold `theirs`:
+/// our list, without what the other process removed and with what it added. With no other
+/// writer `theirs` is `before`, and the result is `ours`.
+fn merge_list(key: &str, before: &[String], ours: &[String], theirs: &[String]) -> Vec<String> {
+    // A history entry is the same entry by its path, whatever its count and date.
+    fn entry<'a>(key: &str, line: &'a str) -> &'a str {
+        match key.starts_with("history.") {
+            true => line.splitn(3, '|').nth(2).unwrap_or(line),
+            false => line,
+        }
+    }
+    let has = |list: &[String], line: &str| {
+        list.iter()
+            .any(|other| entry(key, other) == entry(key, line))
+    };
+    let kept = ours
+        .iter()
+        .filter(|line| !has(before, line) || has(theirs, line));
+    let added = theirs
+        .iter()
+        .filter(|line| !has(before, line) && !has(ours, line));
+    kept.chain(added).cloned().collect()
 }
 
 /// The longest quitting waits for the settings to be written.
@@ -1438,12 +1487,14 @@ impl SaveQueue {
         }
     }
 
-    /// Queues `job` in place of any older one, taking over the keys that one had still to
-    /// write. True when the caller must start a worker.
+    /// Queues `job` in place of any older one, taking over what that one had still to write.
+    /// True when the caller must start a worker.
     fn submit(&self, mut job: SaveJob) -> bool {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(older) = state.pending.take() {
-            job.keys.extend(older.keys);
+            job.changes.keys.extend(older.changes.keys);
+            // The older one's lists: what this process had before either change.
+            job.changes.lists_before.extend(older.changes.lists_before);
         }
         state.pending = Some(job);
         !std::mem::replace(&mut state.running, true)
@@ -1479,7 +1530,7 @@ impl SaveQueue {
     /// The worker: writes jobs until none is left.
     fn run(&self) {
         while let Some(job) = self.next() {
-            if let Err(error) = write_atomic(&job.path, &job.text()) {
+            if let Err(error) = job.write() {
                 tracing::error!(%error, path = %job.path.display(), "could not save settings");
             }
         }
@@ -1493,8 +1544,7 @@ fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no parent folder"))?;
     std::fs::create_dir_all(dir)?;
-    // Named for this process: two copies of Disk Atlas must not fill one file at once.
-    let temp = dir.join(format!("settings.{}.tmp", std::process::id()));
+    let temp = temp_file::beside(path);
     let result = (|| {
         let mut file = std::fs::File::create(&temp)?;
         file.write_all(text.as_bytes())?;
@@ -1829,7 +1879,11 @@ mod tests {
             .lines()
             .filter_map(|line| split_entry(line).map(|(key, _)| key.to_owned()))
             .collect();
-        settings.save_job(keys).expect("a path to save to")
+        let changes = Changes {
+            keys,
+            lists_before: BTreeMap::new(),
+        };
+        settings.save_job(changes).expect("a path to save to")
     }
 
     const SHOWN: &str = "show_hidden = true\n";
@@ -1893,7 +1947,7 @@ mod tests {
         let newest = queue.next().expect("one job");
         assert!(!newest.settings.bool_of("show_hidden"));
         assert_eq!(
-            newest.keys.iter().collect::<Vec<_>>(),
+            newest.changes.keys.iter().collect::<Vec<_>>(),
             ["show_hidden", "view.mode"],
             "the keys of the jobs it replaced are still to be written"
         );
@@ -1916,10 +1970,7 @@ mod tests {
         let (mut app, mut picker) = (open(), open());
         let queue = SaveQueue::new();
         let save = |settings: &mut Settings, change: &dyn Fn(&mut Settings) -> bool| {
-            let keys = settings.applied(change).expect("a change");
-            queue.submit(settings.save_job(keys).expect("a path"));
-            queue.run();
-            std::fs::read_to_string(&path).unwrap()
+            save_change(&queue, settings, change)
         };
 
         save(&mut app, &|s| {
@@ -1949,6 +2000,79 @@ mod tests {
         let text = save(&mut app, &|s| s.apply_reset("theme"));
         assert!(!text.contains("theme"), "{text}");
         assert!(text.contains("view.mode = icons\n"), "{text}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// One change of one process, written to its file; the file's text after it.
+    fn save_change(
+        queue: &SaveQueue,
+        settings: &mut Settings,
+        change: &dyn Fn(&mut Settings) -> bool,
+    ) -> String {
+        let changes = settings.applied(change).expect("a change");
+        queue.submit(settings.save_job(changes).expect("a path"));
+        queue.run();
+        std::fs::read_to_string(settings.file_path().expect("a path")).unwrap()
+    }
+
+    #[test]
+    fn two_processes_that_change_one_list_keep_both_changes() {
+        let root = temp_folder();
+        let path = root.join(FILE_NAME);
+        std::fs::write(&path, "pinned = a\nhistory.folders = 1|10|here\n").unwrap();
+        let open = || {
+            let (mut settings, _) = Settings::parse(&std::fs::read_to_string(&path).unwrap());
+            settings.path = Some(path.clone());
+            settings
+        };
+        let (mut app, mut other) = (open(), open());
+        let queue = SaveQueue::new();
+        let pins = |text: &str| Settings::parse(text).0.list_of("pinned").to_vec();
+        let list = |values: &[&str]| values.iter().map(|v| (*v).to_owned()).collect::<Vec<_>>();
+        let pin = |settings: &mut Settings, values: &[&str]| {
+            save_change(&queue, settings, &|s| s.apply_list("pinned", list(values)))
+        };
+
+        assert_eq!(pins(&pin(&mut app, &["a", "b"])), ["a", "b"]);
+        assert_eq!(pins(&pin(&mut other, &["a", "c"])), ["a", "c", "b"]);
+        // Removing one pin keeps what the other process added, and it does not come back.
+        assert_eq!(pins(&pin(&mut app, &["b"])), ["b", "c"]);
+        // The other process's order is its own to set, and what app removed stays removed.
+        assert_eq!(pins(&pin(&mut other, &["c", "a"])), ["c", "b"]);
+
+        // A later visit to a folder replaces its line; the other process's folder stays.
+        let visit = |settings: &mut Settings, lines: &[&str]| {
+            save_change(&queue, settings, &|s| {
+                s.apply_list("history.folders", list(lines))
+            })
+        };
+        visit(&mut other, &["1|10|here", "1|20|there"]);
+        let text = visit(&mut app, &["2|30|here"]);
+        assert_eq!(
+            Settings::parse(&text).0.list_of("history.folders"),
+            ["2|30|here", "1|20|there"]
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_write_waits_for_the_process_that_holds_the_file() {
+        let root = temp_folder();
+        let path = root.join(FILE_NAME);
+        let queue = SaveQueue::new();
+        let held = temp_file::hold(&path).expect("the lock");
+        std::thread::scope(|scope| {
+            assert!(queue.submit(job(&path, SHOWN)));
+            let worker = scope.spawn(|| queue.run());
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(
+                !path.exists(),
+                "written while another process held the file"
+            );
+            drop(held);
+            worker.join().expect("the worker ends");
+        });
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), SHOWN);
         let _ = std::fs::remove_dir_all(root);
     }
 }

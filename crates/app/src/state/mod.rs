@@ -88,6 +88,7 @@ pub mod strip;
 pub mod tab_drag;
 pub mod tab_scroll;
 pub mod tabs;
+pub mod temp_file;
 pub mod thumb_cache;
 pub mod thumbnails;
 pub mod transfer_queue;

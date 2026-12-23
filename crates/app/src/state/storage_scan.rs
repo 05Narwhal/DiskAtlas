@@ -602,7 +602,7 @@ fn save(root: &Path, done: &Progress) {
         taken: now_secs(),
         breakdown: done.breakdown,
     };
-    let temp = file.with_extension("tmp");
+    let temp = crate::state::temp_file::beside(&file);
     let written = file
         .parent()
         .map_or(Ok(()), fs::create_dir_all)
