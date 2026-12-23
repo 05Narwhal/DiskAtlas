@@ -36,7 +36,6 @@ use gpui::{App, Global};
 /// The settings file's name inside the config folder.
 const FILE_NAME: &str = "settings";
 /// The temporary file a save writes first, in the same folder.
-const TEMP_NAME: &str = "settings.tmp";
 /// Keys that may repeat, one line per value.
 const REPEATED_KEYS: [&str; 4] = [
     "pinned",
@@ -1311,8 +1310,21 @@ impl Settings {
     }
 
     /// The write a change calls for, if there is somewhere to write.
-    fn save_job(&self) -> Option<SaveJob> {
-        self.path.clone().map(|path| (path, self.render()))
+    fn save_job(&self, keys: BTreeSet<String>) -> Option<SaveJob> {
+        self.path.clone().map(|path| SaveJob {
+            path,
+            settings: self.clone(),
+            keys,
+        })
+    }
+
+    /// Applies `change` and returns the keys it changed, or `None` when it changed nothing.
+    fn applied(&mut self, change: impl FnOnce(&mut Self) -> bool) -> Option<BTreeSet<String>> {
+        let before = std::mem::take(&mut self.dirty);
+        let changed = change(self);
+        let keys = self.dirty.clone();
+        self.dirty.extend(before);
+        changed.then_some(keys)
     }
 
     // The global.
@@ -1350,10 +1362,10 @@ impl Settings {
 
     fn update(cx: &mut App, change: impl FnOnce(&mut Settings) -> bool) {
         let mut next = cx.global::<Settings>().clone();
-        if !change(&mut next) {
+        let Some(keys) = next.applied(change) else {
             return;
-        }
-        let job = next.save_job();
+        };
+        let job = next.save_job(keys);
         crate::format::set_unit_base(next.size_unit_base());
         disk_atlas_lib::fs::verify::set_always(next.bool_of("disks.verify_always"));
         cx.set_global(next);
@@ -1367,7 +1379,35 @@ impl Settings {
     }
 }
 
-type SaveJob = (PathBuf, String);
+/// A write waiting to happen.
+struct SaveJob {
+    path: PathBuf,
+    /// The settings as they are in this process.
+    settings: Settings,
+    /// The keys this process changed since its last write.
+    keys: BTreeSet<String>,
+}
+
+impl SaveJob {
+    /// The text to write: the file as it is now, with this process's changed keys rewritten.
+    /// Another Disk Atlas (the picker a program opened, a second copy) may have saved since this
+    /// one read the file, and its changes stay. With no readable file, everything this process
+    /// knows is written.
+    fn text(&self) -> String {
+        match std::fs::read(&self.path) {
+            Ok(bytes) => {
+                let mut merged = self.settings.clone();
+                merged.lines = String::from_utf8_lossy(&bytes)
+                    .lines()
+                    .map(str::to_owned)
+                    .collect();
+                merged.dirty.clone_from(&self.keys);
+                merged.render()
+            }
+            Err(_) => self.settings.render(),
+        }
+    }
+}
 
 /// The longest quitting waits for the settings to be written.
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
@@ -1398,9 +1438,13 @@ impl SaveQueue {
         }
     }
 
-    /// Queues `job`, replacing any older one. True when the caller must start a worker.
-    fn submit(&self, job: SaveJob) -> bool {
+    /// Queues `job` in place of any older one, taking over the keys that one had still to
+    /// write. True when the caller must start a worker.
+    fn submit(&self, mut job: SaveJob) -> bool {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(older) = state.pending.take() {
+            job.keys.extend(older.keys);
+        }
         state.pending = Some(job);
         !std::mem::replace(&mut state.running, true)
     }
@@ -1434,9 +1478,9 @@ impl SaveQueue {
 
     /// The worker: writes jobs until none is left.
     fn run(&self) {
-        while let Some((path, text)) = self.next() {
-            if let Err(error) = write_atomic(&path, &text) {
-                tracing::error!(%error, path = %path.display(), "could not save settings");
+        while let Some(job) = self.next() {
+            if let Err(error) = write_atomic(&job.path, &job.text()) {
+                tracing::error!(%error, path = %job.path.display(), "could not save settings");
             }
         }
     }
@@ -1449,7 +1493,8 @@ fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no parent folder"))?;
     std::fs::create_dir_all(dir)?;
-    let temp = dir.join(TEMP_NAME);
+    // Named for this process: two copies of Disk Atlas must not fill one file at once.
+    let temp = dir.join(format!("settings.{}.tmp", std::process::id()));
     let result = (|| {
         let mut file = std::fs::File::create(&temp)?;
         file.write_all(text.as_bytes())?;
@@ -1775,38 +1820,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// A job writing `text`'s settings to `path`, with every key in it changed.
+    fn job(path: &Path, text: &str) -> SaveJob {
+        let (mut settings, warnings) = Settings::parse(text);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        settings.path = Some(path.to_owned());
+        let keys: BTreeSet<String> = text
+            .lines()
+            .filter_map(|line| split_entry(line).map(|(key, _)| key.to_owned()))
+            .collect();
+        settings.save_job(keys).expect("a path to save to")
+    }
+
+    const SHOWN: &str = "show_hidden = true\n";
+    const NOT_SHOWN: &str = "show_hidden = false\n";
+
     #[test]
     fn flush_writes_a_job_nobody_started_a_worker_for() {
         let root = temp_folder();
         let path = root.join(FILE_NAME);
         let queue = SaveQueue::new();
         // The caller was told to start a worker, and the worker never ran.
-        assert!(
-            queue.submit((
-                path.clone(),
-                "theme = day
-"
-                .into()
-            ))
-        );
-        assert!(
-            !queue.submit((
-                path.clone(),
-                "theme = night
-"
-                .into()
-            ))
-        );
+        assert!(queue.submit(job(&path, SHOWN)));
+        assert!(!queue.submit(job(&path, NOT_SHOWN)));
         // A worker is "running" until it ends, so a flush now only waits; end it as the worker
         // would, with the job still queued.
         queue.state.lock().unwrap().running = false;
         queue.flush(Duration::from_secs(5));
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            "theme = night
-"
-        );
-        assert!(queue.submit((path, "x".into())), "the queue is idle again");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), NOT_SHOWN);
+        assert!(queue.submit(job(&path, SHOWN)), "the queue is idle again");
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1815,34 +1857,16 @@ mod tests {
         let root = temp_folder();
         let path = root.join(FILE_NAME);
         let queue = SaveQueue::new();
-        assert!(
-            queue.submit((
-                path.clone(),
-                "theme = day
-"
-                .into()
-            ))
-        );
+        assert!(queue.submit(job(&path, SHOWN)));
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 // The worker starts late and finds a newer job than the one it was told about.
                 std::thread::sleep(Duration::from_millis(50));
                 queue.run();
             });
-            assert!(
-                !queue.submit((
-                    path.clone(),
-                    "theme = night
-"
-                    .into()
-                ))
-            );
+            assert!(!queue.submit(job(&path, NOT_SHOWN)));
             queue.flush(Duration::from_secs(5));
-            assert_eq!(
-                std::fs::read_to_string(&path).unwrap(),
-                "theme = night
-"
-            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), NOT_SHOWN);
         });
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1850,7 +1874,7 @@ mod tests {
     #[test]
     fn flush_gives_up_when_the_worker_is_stuck() {
         let queue = SaveQueue::new();
-        assert!(queue.submit((PathBuf::from("a"), "1".into())));
+        assert!(queue.submit(job(Path::new("a"), SHOWN)));
         // No worker ever ends: quitting is not held up past the timeout.
         let started = std::time::Instant::now();
         queue.flush(Duration::from_millis(50));
@@ -1862,12 +1886,69 @@ mod tests {
     #[test]
     fn saves_coalesce_into_one_worker_and_the_newest_job() {
         let queue = SaveQueue::new();
-        assert!(queue.submit((PathBuf::from("a"), "1".into())));
-        assert!(!queue.submit((PathBuf::from("a"), "2".into())));
-        assert!(!queue.submit((PathBuf::from("a"), "3".into())));
-        assert_eq!(queue.next().map(|(_, text)| text), Some("3".to_owned()));
+        let path = Path::new("a");
+        assert!(queue.submit(job(path, SHOWN)));
+        assert!(!queue.submit(job(path, "view.mode = icons\n")));
+        assert!(!queue.submit(job(path, NOT_SHOWN)));
+        let newest = queue.next().expect("one job");
+        assert!(!newest.settings.bool_of("show_hidden"));
+        assert_eq!(
+            newest.keys.iter().collect::<Vec<_>>(),
+            ["show_hidden", "view.mode"],
+            "the keys of the jobs it replaced are still to be written"
+        );
         assert!(queue.next().is_none());
         // The worker is over; the next change starts another.
-        assert!(queue.submit((PathBuf::from("a"), "4".into())));
+        assert!(queue.submit(job(path, SHOWN)));
+    }
+
+    #[test]
+    fn two_processes_on_one_file_keep_each_others_changes() {
+        let root = temp_folder();
+        let path = root.join(FILE_NAME);
+        std::fs::write(&path, "# mine\nfuture.key = 1\n").unwrap();
+        // Both read the file at start, as the app and the picker a program opens do.
+        let open = || {
+            let (mut settings, _) = Settings::parse(&std::fs::read_to_string(&path).unwrap());
+            settings.path = Some(path.clone());
+            settings
+        };
+        let (mut app, mut picker) = (open(), open());
+        let queue = SaveQueue::new();
+        let save = |settings: &mut Settings, change: &dyn Fn(&mut Settings) -> bool| {
+            let keys = settings.applied(change).expect("a change");
+            queue.submit(settings.save_job(keys).expect("a path"));
+            queue.run();
+            std::fs::read_to_string(&path).unwrap()
+        };
+
+        save(&mut app, &|s| {
+            s.apply("show_hidden", SettingValue::Bool(true))
+        });
+        let text = save(&mut picker, &|s| {
+            s.apply("view.mode", SettingValue::Text("icons".into()))
+        });
+        assert_eq!(
+            text,
+            "# mine\nfuture.key = 1\nshow_hidden = true\nview.mode = icons\n"
+        );
+
+        // A key the other process changed since is not written back by a later, unrelated save.
+        for shown in [true, false] {
+            save(&mut picker, &|s| {
+                s.apply("show_hidden", SettingValue::Bool(shown))
+            });
+        }
+        let text = save(&mut app, &|s| {
+            s.apply("theme", SettingValue::Choice("dark"))
+        });
+        assert!(text.contains("show_hidden = false\n"), "{text}");
+        assert!(text.contains("view.mode = icons\n"), "{text}");
+
+        // Back to the default takes the line out and leaves the rest.
+        let text = save(&mut app, &|s| s.apply_reset("theme"));
+        assert!(!text.contains("theme"), "{text}");
+        assert!(text.contains("view.mode = icons\n"), "{text}");
+        let _ = std::fs::remove_dir_all(root);
     }
 }
