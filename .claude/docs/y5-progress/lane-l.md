@@ -329,3 +329,30 @@ The crashed session left the realtime read **committed** (`2e2921e`, `a066f32` o
 
 NEXT: L4
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+## L4 (2026-12-23): F2FS roll-forward recovery, checkpoint validation, ACLs; unit done
+
+`atlas-f2fs` `main` is fast-forwarded to `05809b2` (from `ab5a6c6`, nothing pushed). App: `open_f2fs` passes the repair journal.
+
+**Done**
+- **A data-loss bug found and fixed**: a volume that crashed after a clean unmount keeps the checkpoint's UMOUNT flag, so the writer accepted it and allocated over the blocks of the `fsync` chain. The writer now walks the chain first and refuses such a volume (`ReadOnly`), checked against four crashed volumes made by the kernel (Kali 7.2.15 in QEMU, `src/fixtures/qemu/`).
+- **Roll-forward on read** (`recover.rs`): what `fsync` and `fdatasync` saved after the last checkpoint is applied in memory (sizes, blocks, new names); `VolumeInfo::journal` says so. The four crashed volumes read as the kernel recovered them (`a_crashed_volume_reads_as_the_kernel_recovers_it`); extents match reads, also for a chain with direct nodes and no inode.
+- **Checkpoints**: header and footer checksums of both packs; a broken or torn pack is passed over; a pack that cannot be read is not written over. **Repair inside a write**: a stale spare pack is saved to the journal before the next checkpoint takes its place (only if the tree checks out; a failed save stops the write).
+- **Writer that lost its volume** (advisor's commit-time review): a failed write whose volume cannot be read back now refuses every later one.
+- **ACLs** (carried from L1): read in the version 2 form, written as the kernel writes them (either form accepted; mode kept in step, `chmod` rewrites the list, default lists inherited). Read back by the kernel.
+- **Gates**: `atlas-f2fs` fmt, clippy `-D warnings` (all targets and features, and `--lib`), 65 tests pass (6 ignored). App, after rebasing on `dev`: fmt, clippy `-D warnings` for `disk-atlas-lib` and `disk-atlas`, the `f2fs`, `capabilities` and `writable` tests of `disk-atlas-lib` (41 passed, 5 ignored); the full app suite was not run.
+- **Crash cuts**: fail 349, drop 349, tear 364 images, every operation kind and each finished volume, 0 bad under the strict `fsck.f2fs` gate. The old harness kept one image per header state and so judged few completed ones; fixed.
+- **Fuzz** (at least 600 s each on the final sources, no finding): `f2fs_write` 3191 runs, `f2fs_patched` 3161, `f2fs_mount` 70 million (it stays at 53 edges, never past the superblock: `f2fs_patched` is the one that reaches the parsers).
+- **Test data**: this unit's images, cut outputs and fuzz folders deleted; scripts and reports kept in `X:\disk-atlas-testing\y5-l\f2fs\`.
+
+**Open.**
+
+- missing: F2FS writing to a volume with `fsync`'d files after its checkpoint (the writer would have to write the recovered state first; refused today) -> L5
+- missing: F2FS capability write cells for Xattrs, SymLinks and HardLinks are "-" although the writer does them (L5 re-runs the cells) -> L5
+- unverified: the cost of the roll-forward walk on a large volume is not measured -> L5
+- unverified: the stale-checkpoint repair is tested in the crate with a test journal, not seen through the app's journal -> L5
+- missing: F2FS `capabilities()`, `volume_uuid()`, `link_count()`, `health()` on the trait, and the not-clean refusal as `ReadOnly` instead of `Unsupported` (`write/engine.rs`) -> L6
+- unverified: F2FS on a real device (a phone or SD card volume) -> Z
+
+NEXT: L5
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
