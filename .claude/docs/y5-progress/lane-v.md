@@ -117,3 +117,24 @@ Found at the start: `atlas-raid-y5v` held an uncommitted `geometry.rs` (address 
 
 NEXT: V4
 MODEL: sonnet   ADVISOR: opus   EFFORT: medium
+
+## V3: the commit-time review and its fixes (2026-12-23, resumed without a hand-off)
+
+Found at the start: V3 was complete and committed, but the commit-time advisor review that a layer's write path needs had not been made. Made it now. It found real holes; all are fixed. The Open block below replaces the one above.
+
+- **`atlas-raid`** (`main`, `4bd8793`): a failed flush keeps the array marked dirty (a later good flush used to allow "clean"); two disks claiming one place (a copy of a member) refuse writing, and an old copy listed first no longer shadows the current member; a member the newest superblock does not list in its place counts as behind, so two mirror halves that ran apart to the same event count are not used together; every member, not only the newest, must be clean with no bitmap or journal. 16 unit tests; levels, mdadm and write tests with the fixtures; kernel oracle result 0 (`check-md-write2.log`); `array` fuzz target 601 s, 948,412 runs, clean (`fuzz-raid-array2.log`); clippy all targets and features and `--lib`, fmt.
+- **One writer per image** (`35101865`). Writers open their image themselves, so two on one qcow2, sparse image or sparse bundle would each hold their own allocation tables. Blocked for sets (V3's part) and, **by Julian's decision** (via manager, e12231110061f9, "Fix in V3 now"), for two ordinary partitions of one image, which predates V3. Volumes of one APFS container share a writer and are not blocked. **As decided this also covers raw images**, where two partitions could safely be written at once before: they are now one at a time. Test `a_second_writer_never_opens_an_image_that_is_being_written`; seen in the window on a two-partition qcow2, dark and light (`shots\two-*.png`): Enable writing greyed on `beta` while `alpha` is written, offered again after.
+- **RAID 1 written through fixed VHD and qcow2 members** (`layer::write_tests::a_mirror_on_vhd_and_qcow2_members_is_written_through`): `qemu-img check` clean, `mdadm` assembles both with the expected bytes, no resync, mismatch 0 (`check-md-images.log`).
+- **Gates** on `dev` at `7f8da8f1`: app set tests 16, `write_` 5, layer tests 18, clippy `-D warnings` for `disk-atlas-lib` and `disk-atlas` (all targets and features), fmt: clean. Built against clean checkouts of `atlas-spaces` `5f6737a` and `atlas-wim` `e8dd464`, because other lanes had uncommitted work in those crates' `main`.
+- **Test data** (Julian's rule, 2026-12-22): V3's generated images and build folders are deleted at this hand-off. To remake: `tools\mk-md-levels.sh` (WSL root, 50 arrays), `tools\mk-md-qcow2.sh`, `tools\mk-two-parts.sh`. V1's and V2's images are left for Z's list.
+
+**Open.**
+- unverified: an array Disk Atlas wrote has not been booted or mounted on real hardware; physical members stay read only by decision -> hand-check
+- unverified: writing a set whose members are DMG, sparse image or sparse bundle files -> hand-check
+- unverified: the reason tooltip on a greyed Enable writing item needs a real mouse -> hand-check
+- asked (not blocking): arrays with a write-intent bitmap, keep read only or add bitmap writing -> Julian via manager
+- not V's, seen in the gates: two capability tests fail on `dev`: `docs/capabilities.md` is out of date (HFS, HFS+, XFS rows) and `tools/y5/hfs-native.sh`, which an `atlas-hfsplus` proof names, is not on `dev` -> N, Z
+- later: 4 KiB member sectors not tried (writing needs equal sector sizes); `linear` and multipath not read; reshaping and journal replay refused; parity read speed unmeasured
+
+NEXT: V4
+MODEL: sonnet   ADVISOR: opus   EFFORT: medium
