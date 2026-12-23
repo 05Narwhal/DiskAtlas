@@ -120,6 +120,8 @@ atlas-raid = { workspace = true, features = ["test-util"] }
 atlas-lvm = { workspace = true, features = ["test-util"] }
 # Hand-built dynamic disks for the tests of the sets the app lists and writes (Y5 W4).
 atlas-ldm = { workspace = true, features = ["test-util"] }
+# The kernel-made XFS realtime pair for the test of picking the realtime device (Y5 L3).
+atlas-xfs = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

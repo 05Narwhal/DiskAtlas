@@ -2510,6 +2510,7 @@ dependencies = [
  "atlas-lvm",
  "atlas-raid",
  "atlas-squashfs",
+ "atlas-xfs",
  "chrono",
  "cpal",
  "csv",

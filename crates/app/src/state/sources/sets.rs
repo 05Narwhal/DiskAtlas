@@ -686,6 +686,7 @@ fn unmounted(kind: LayerKind, volume: &SetVolume, availability: Availability) ->
         role: None,
         locked: None,
         through: None,
+        realtime: None,
     }
 }
 

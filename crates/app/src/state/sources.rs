@@ -64,7 +64,9 @@ use std::sync::{Mutex, OnceLock};
 
 mod disc;
 pub use disc::{BurnView, DiscOption, DiscOptions, Phase as BurnPhase};
+mod realtime;
 mod rebuild;
+pub use realtime::RealtimeOffer;
 mod sets;
 pub use rebuild::PendingState;
 mod writing;
@@ -1036,6 +1038,8 @@ struct PreparedVolume {
     locked: Option<Arc<dyn LockedVolume>>,
     /// Set when the host's own reader serves the volume ([`read_through`]).
     through: Option<Through>,
+    /// For XFS with a realtime section: the bytes its realtime device holds ([`realtime`]).
+    realtime: Option<u64>,
 }
 
 /// What reads a volume.
@@ -1094,6 +1098,7 @@ fn mount_volume(source: &Arc<dyn BlockSource>, mut plan: VolumePlan) -> Vec<Prep
             role: None,
             locked: None,
             through: None,
+            realtime: None,
         }];
     }
     let volume = if plan.start == 0 && plan.len == source.len() {
@@ -1102,7 +1107,17 @@ fn mount_volume(source: &Arc<dyn BlockSource>, mut plan: VolumePlan) -> Vec<Prep
         Slice::new(Arc::clone(source), plan.start, plan.len)
             .map(|slice| Arc::new(slice) as Arc<dyn BlockSource>)
     };
-    let one = match volume.and_then(|volume| mount_content(volume, plan.content)) {
+    let mut realtime = None;
+    let mounted = volume.and_then(|volume| {
+        if plan.content != Content::Xfs {
+            return mount_content(volume, plan.content);
+        }
+        // The concrete reader says how large a realtime device the volume needs.
+        let fs = disk_atlas_lib::fs::xfs::mount(volume)?;
+        realtime = fs.realtime_bytes();
+        Ok(Some(Mount::Volume(Arc::new(fs))))
+    });
+    let one = match mounted {
         Ok(Some(Mount::Volume(fs))) => {
             // The variant the volume reports (FAT16, AFFS) is what Enable writing matches.
             let info = fs.info();
@@ -1122,6 +1137,7 @@ fn mount_volume(source: &Arc<dyn BlockSource>, mut plan: VolumePlan) -> Vec<Prep
                 role: None,
                 locked: None,
                 through: None,
+                realtime,
             }
         }
         Ok(Some(Mount::Container(volumes))) => return container_volumes(&plan, volumes),
@@ -1136,6 +1152,7 @@ fn mount_volume(source: &Arc<dyn BlockSource>, mut plan: VolumePlan) -> Vec<Prep
             role: None,
             locked: None,
             through: None,
+            realtime: None,
         },
         Err(error) => PreparedVolume {
             availability: mount_failure(&error),
@@ -1145,6 +1162,7 @@ fn mount_volume(source: &Arc<dyn BlockSource>, mut plan: VolumePlan) -> Vec<Prep
             role: None,
             locked: None,
             through: None,
+            realtime: None,
         },
     };
     vec![one]
@@ -1163,6 +1181,7 @@ fn container_volumes(plan: &VolumePlan, volumes: Vec<ContainerVolume>) -> Vec<Pr
             role: None,
             locked: None,
             through: None,
+            realtime: None,
         }];
     }
     let mut prepared: Vec<PreparedVolume> = volumes
@@ -1200,6 +1219,7 @@ fn container_volumes(plan: &VolumePlan, volumes: Vec<ContainerVolume>) -> Vec<Pr
                 role: volume.role,
                 locked,
                 through: None,
+                realtime: None,
             }
         })
         .collect();
@@ -2033,6 +2053,8 @@ pub struct Sources {
     password_asks: VecDeque<PasswordAsk>,
     /// What unlocks each encrypted volume that is listed locked.
     locked: Vec<(SourceId, Arc<dyn LockedVolume>)>,
+    /// The volumes with a realtime section, and the device picked for each ([`realtime`]).
+    realtime: Vec<realtime::Realtime>,
     /// What unlocked each volume this app unlocked, kept (it holds no secret) so that "Lock" and
     /// a volume that cannot keep reading after writing is turned off can ask for the password again.
     unlocked_keep: Vec<(SourceId, Arc<dyn LockedVolume>)>,
@@ -2385,6 +2407,7 @@ impl Sources {
             archive_cache,
             password_asks: VecDeque::new(),
             locked: Vec::new(),
+            realtime: Vec::new(),
             unlocked_keep: Vec::new(),
             stale_unlockers: Default::default(),
             unlocked_encrypted: Default::default(),
@@ -3571,6 +3594,7 @@ impl Sources {
         self.unlocked_keep.retain(|(id, _)| !ids.contains(id));
         self.unlocked_encrypted.retain(|id, _| !ids.contains(id));
         self.locked.retain(|(id, _)| !ids.contains(id));
+        self.realtime.retain(|need| !ids.contains(&need.volume));
         self.through.retain(|(id, _)| !ids.contains(id));
         self.snapshots.retain(|id, _| !ids.contains(id));
         writing::forget(&mut self.writing, &ids);
@@ -4289,6 +4313,7 @@ impl Sources {
             role,
             locked,
             through,
+            realtime,
         } in volumes
         {
             let id = self.next_source_id();
@@ -4301,6 +4326,22 @@ impl Sources {
             }
             if !trash.is_empty() {
                 self.trash.push((id, trash));
+            }
+            if let Some(bytes) = realtime {
+                self.realtime.push(realtime::Realtime {
+                    volume: id,
+                    bytes,
+                    device: None,
+                    request: 0,
+                });
+                cx.emit(SourcesEvent::Notice {
+                    text: format!(
+                        "Some files of \u{201c}{}\u{201d} are on another device: right-click \
+                         it, Realtime device.",
+                        plan.label
+                    ),
+                    failed: false,
+                });
             }
             self.items.push(Source {
                 id,
@@ -5245,6 +5286,7 @@ mod tests {
             role: None,
             locked: None,
             through: None,
+            realtime: None,
         };
         let volume = read_through(volume, &root, &mounts, label);
         (volume, TempTree(root))
@@ -5537,6 +5579,7 @@ mod tests {
                             role: Some(VolumeRole::Data),
                             locked: None,
                             through: None,
+                            realtime: None,
                         }],
                         whole: None,
                         members: Vec::new(),

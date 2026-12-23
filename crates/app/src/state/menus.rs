@@ -28,12 +28,14 @@
 //! package, alias). They are added with the feature, in the same change that turns its [`BUILT`]
 //! field on, so no field here is written and never read.
 
+use gpui::Action;
+
 use crate::components::menu::MenuItem;
 use crate::keymap::{context, file_list, host_ops, quick_look, search_field, workspace};
 use crate::state::file_clipboard;
 use crate::state::order::{SortColumn, SortSpec};
 use crate::state::portable;
-use crate::state::sources::WriteOffer;
+use crate::state::sources::{RealtimeOffer, SourceId, WriteOffer};
 use crate::theme::Icon;
 
 /// Which features this build has. The milestone that builds a feature turns its field on in the
@@ -153,7 +155,22 @@ pub struct VolumeFacts {
     pub write: Option<WriteOffer>,
     /// The volume is encrypted: locked ("Unlock…") or unlocked here ("Lock", Y4 C6).
     pub lock: Option<LockOffer>,
+    /// The volume keeps files on a realtime device (XFS, Y5 L3): what can be that device.
+    pub realtime: Option<RealtimeOffer>,
 }
+
+/// "Realtime device": the volume's realtime files are read from the volume `device`.
+#[derive(Clone, PartialEq, Eq, Action)]
+#[action(namespace = realtime, no_json)]
+pub struct UseRealtimeDevice {
+    /// The volume that is the device.
+    pub device: SourceId,
+}
+
+/// Stands behind the greyed "Realtime device" row, which is never run.
+#[derive(Clone, PartialEq, Eq, Action)]
+#[action(namespace = realtime, no_json)]
+struct NoRealtimeDevice;
 
 /// What the menu offers for an encrypted volume.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -870,6 +887,23 @@ fn disk_menu(facts: &DiskFacts, state: &MenuState) -> Vec<Vec<MenuItem>> {
     ]
 }
 
+fn realtime_item(offer: &RealtimeOffer) -> MenuItem {
+    const LABEL: &str = "Realtime device";
+    if offer.devices.is_empty() {
+        return MenuItem::action(LABEL, NoRealtimeDevice)
+            .disabled("Open or connect the realtime device first");
+    }
+    let devices = offer.devices.iter().map(|(device, name)| {
+        let item = MenuItem::action(name.clone(), UseRealtimeDevice { device: *device });
+        if offer.current == Some(*device) {
+            item.icon(Icon::Check)
+        } else {
+            item
+        }
+    });
+    MenuItem::submenu(LABEL, devices.collect())
+}
+
 fn volume_menu(facts: &VolumeFacts, state: &MenuState) -> Vec<Vec<MenuItem>> {
     let mut group = vec![MenuItem::action("Open", context::Open).icon(Icon::Open)];
     if facts.browsable {
@@ -897,6 +931,9 @@ fn volume_menu(facts: &VolumeFacts, state: &MenuState) -> Vec<Vec<MenuItem>> {
             ));
         }
         None => {}
+    }
+    if let Some(offer) = &facts.realtime {
+        group.push(realtime_item(offer));
     }
     let mut write = Vec::new();
     match &facts.write {
@@ -1514,6 +1551,7 @@ mod tests {
             browsable: true,
             write: None,
             lock: None,
+            realtime: None,
         }));
         assert_eq!(
             volume,
@@ -1531,6 +1569,7 @@ mod tests {
             browsable: false,
             write: None,
             lock: None,
+            realtime: None,
         }));
         assert_eq!(
             unreadable,
@@ -1540,6 +1579,31 @@ mod tests {
             menu(&MenuTarget::SidebarPlace),
             ["Open", "-", "Customize sidebar\u{2026}", "-", "Properties"]
         );
+    }
+
+    #[test]
+    fn a_volume_with_a_realtime_section_lists_what_can_be_the_device() {
+        let volume = |devices: Vec<(SourceId, gpui::SharedString)>| {
+            menu(&MenuTarget::SidebarVolume(VolumeFacts {
+                image: true,
+                browsable: true,
+                write: None,
+                lock: None,
+                realtime: Some(RealtimeOffer {
+                    devices,
+                    current: None,
+                }),
+            }))
+        };
+        let holds = |lines: &[String], text: &str| lines.iter().any(|line| line.contains(text));
+        let none = volume(Vec::new());
+        assert!(
+            holds(&none, "Realtime device (off: Open or connect"),
+            "{none:?}"
+        );
+        let one = volume(vec![(SourceId::for_test(7), "rt.img (64 MB)".into())]);
+        assert!(holds(&one, "rt.img (64 MB)"), "{one:?}");
+        assert!(!holds(&one, "(off:"), "{one:?}");
     }
 
     #[test]
@@ -1572,6 +1636,7 @@ mod tests {
                 browsable,
                 write: None,
                 lock: None,
+                realtime: None,
             })
         };
         let targets = [
@@ -1682,6 +1747,7 @@ mod tests {
                 browsable: true,
                 write: None,
                 lock,
+                realtime: None,
             }))
         };
         assert!(volume(Some(LockOffer::Unlock)).contains(&"Unlock\u{2026}".to_owned()));
@@ -1700,6 +1766,7 @@ mod tests {
                 browsable: true,
                 write,
                 lock: None,
+                realtime: None,
             }))
         };
         assert!(volume(Some(WriteOffer::Enable)).contains(&"Enable writing\u{2026}".to_owned()));

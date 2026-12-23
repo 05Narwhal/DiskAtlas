@@ -896,7 +896,7 @@ pub struct Preflight {
 
 /// Opens what `target` lies on for reading, as the app first did: the disk, the image, or the
 /// volume of a set. Blocking.
-fn open_disk_read(
+pub(super) fn open_disk_read(
     target: &WriteTarget,
     helper: Option<Arc<HelperSession>>,
 ) -> EngineResult<Arc<dyn BlockSource>> {
@@ -1698,7 +1698,7 @@ fn mount_again(
 
 /// The container of a volume that was locked again, as the disk holds it now.
 pub(super) struct FreshMount {
-    target: WriteTarget,
+    pub(super) target: WriteTarget,
     /// The container's content; `None` for VeraCrypt, which has none (the person said what it is).
     container: Option<Content>,
 }
@@ -1998,7 +1998,7 @@ impl Sources {
 
     /// The container of `source` on `disk` as [`fresh_unlocker`] mounts it (a system drive's partition: the
     /// unlock reads the whole disk and insists on the partition's bytes).
-    fn fresh_mount_of(
+    pub(super) fn fresh_mount_of(
         &self,
         source: &Source,
         disk: &Disk,

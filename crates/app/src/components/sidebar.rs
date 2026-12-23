@@ -56,7 +56,9 @@ use crate::state::extras::{self, Extra};
 use crate::state::goto;
 use crate::state::history;
 use crate::state::hop::{Hop, Status as HopStatus};
-use crate::state::menus::{BUILT, DiskFacts, LockOffer, MenuState, MenuTarget, VolumeFacts, build};
+use crate::state::menus::{
+    BUILT, DiskFacts, LockOffer, MenuState, MenuTarget, UseRealtimeDevice, VolumeFacts, build,
+};
 use crate::state::navigation::{Location, Navigation};
 use crate::state::order::SortSpec;
 use crate::state::pins::{self, CloudPlace, SyncRequests};
@@ -607,6 +609,7 @@ impl Sidebar {
                             } else {
                                 None
                             },
+                            realtime: sources.realtime_offer(id),
                         }))
                     }
                     SourceKind::WholeDisk { disk } => {
@@ -1398,6 +1401,20 @@ impl Sidebar {
         if let Some(Hit::Source(id)) = self.hit {
             self.sources
                 .update(cx, |sources, cx| sources.ask_unlock(id, cx));
+        }
+    }
+
+    /// "Realtime device": the volume's realtime files are read from the picked volume.
+    fn context_use_realtime_device(
+        &mut self,
+        action: &UseRealtimeDevice,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(Hit::Source(id)) = self.hit {
+            self.sources.update(cx, |sources, cx| {
+                sources.use_realtime_device(id, action.device, cx);
+            });
         }
     }
 
@@ -3595,6 +3612,7 @@ impl Render for Sidebar {
             .on_action(cx.listener(Self::context_search))
             .on_action(cx.listener(Self::context_unlock_volume))
             .on_action(cx.listener(Self::context_open_as_veracrypt))
+            .on_action(cx.listener(Self::context_use_realtime_device))
             .on_action(cx.listener(Self::context_open_as_veracrypt_system))
             .on_action(cx.listener(Self::context_lock_volume))
             .on_action(cx.listener(Self::context_enable_writing))
