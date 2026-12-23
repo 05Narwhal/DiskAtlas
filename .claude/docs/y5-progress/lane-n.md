@@ -397,15 +397,23 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 - **Speed:** a writable APFS folder of 30,000 entries, release build: first batch 33 to 44 ms warm, 188 ms on a first read (the read-only mount: 1.1 ms and 43 ms); the whole listing takes as long on both.
 - **Advisor:** one commit-time review; followed (wrappers forwarded, single reads pinned, `apfsck` per rename state, listing timed).
 
+**After the hand-off (the manager's "Fix now", e1223183937900): one name of a file with several on F2FS and Btrfs.**
+- `rename_name` in both (`atlas-f2fs`, `atlas-btrfs`); the other names stay, and a name taken by another link of the same file is refused. On F2FS the case-only rename in a casefold folder now matches the directory entry, not only the file.
+- The app calls `rename_name` for any item that takes links and falls back to `rename` only on "unsupported", so the old name is found as ext finds it: its exact bytes, else the one name that lists so (a test per crate with bytes that are not UTF-8).
+- Crates, committed and in their `main`: `atlas-btrfs` c84682c, `atlas-f2fs` (rebased on lane L's 4bd12f5).
+- **Checks:** Btrfs 91 tests with the ignored set aside, then the new ones; F2FS all tests but the ignored (crash cuts in one run, the other 59 in another); clippy `-D warnings` (all features; Btrfs also `--lib`). `btrfs check` passes on 65 images of the link cases, their cuts included; `fsck.f2fs` passes on 29 images of the one-name rename, its cuts included. Writer fuzz with `rename_name` among the operations, 10 minutes each, on the final code: `btrfs_write` 19,851 runs, `f2fs_write` 2,618 runs, no finding. The crash cuts and the checker images are from before the by-shown-name lookup was added (it only reads; its tests and the fuzz run cover it). `apfs_write` run again on the final N5b code: 2,288 runs, no finding.
+- **Advisor:** second review, before these commits; followed (the name that is not UTF-8 was a regression it saw coming, the rest of the F2FS suite, APFS fuzz again).
+
 **Open.**
 - missing: RepairInWrite for NTFS, HFS, HFS+ and APFS -> N5c
 - unverified: an open stream of a writable APFS file removed or overwritten while it is read can read reused blocks (in the code, not reproduced; the app's `ReadHold` refuses deletes during copies only) -> N5d
 - unverified: a writable APFS listing of 100,000 entries was not timed, and its first batch now waits for the whole folder -> N5d
 - missing: index entries of a free MFT record are listed; no EFS image with two keys or a recovery agent; DESX and 3DES not tried; resource forks were not on the Linux-made volumes -> N5d
 - unverified: the images the app's new copy wrote (NTFS attributes and holes, APFS holes) were read back by our reader only, not by `chkdsk` or `apfsck` -> N5d
+- unverified: N5d's on-screen runs need a build from `dev` a747fb3e or later (older test instances walk the whole profile) -> N5d
 - unverified: on screen: the delete refusal, paste between disks in light theme, the Transfers row of a disk-to-disk copy, the wrong-certificate sentence, "Copy to this computer" from a snapshot -> N5d
 - unverified: HFS+ journal replay, journal initialisation and names above U+FFFF have no outside judge without a Mac -> Z
-- missing: F2FS and Btrfs cannot rename one name of a file with several -> L5
+- missing: F2FS and Btrfs `remove_name` cannot find a name that is not UTF-8 -> L9
 
 ```
 NEXT: N5c
