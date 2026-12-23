@@ -106,15 +106,21 @@ NEXT: none (LANE-DONE). The manager triages the three bug reports and the pipe g
 Narrowed by the manager to the new-window hang, testing with several windows and several instances (with fixes for
 what it finds), and T1's follow-ups. Branch `y5-t-tester`.
 
+The first hand-off said only the window in use saves its tabs. The committed hang fix lacked that guard (the hang
+itself was fixed by the other half of it), and the test did not look at a window behind. The manager's "Fix now"
+round adds the guard, with a check that fails without it.
+
 ### Fixed
 
-| Bug | Root cause | Test |
+| Bug | Root cause and fix | Test |
 |---|---|---|
-| Opening a second window hangs the app (`bugs\2026-12-23-new-window-hangs-app.md`, release affected) | Each window saves its own `start.tabs`; every settings write made `IndexStore` emit `Changed`; each window's search passed it on and saved its tabs again. Two different lists never settle, so one effect flush never ends. Now only the window in use saves `start.last` / `start.tabs`, a search change redraws the strip without saving, and the picker saves neither | `app::two_windows::two_windows_on_two_folders_settle_and_the_one_in_use_is_saved` |
-| The picker a program opens (a second process) undid settings the app had saved since the picker started | Every process rewrote the whole file from the copy it read at start, through one `settings.tmp`. A write now reads the file again, rewrites only the keys this process changed, and uses a temporary file named for the process | `state::settings::tests::two_processes_on_one_file_keep_each_others_changes` |
-
-Both tests fail with their fix switched off. The two new-window repros (the command and a second launch) answer
-with the fix.
+| Opening a second window hangs the app (`bugs\2026-12-23-new-window-hangs-app.md`, release affected) | Each window saved its own `start.tabs`; every settings write made `IndexStore` emit `Changed`; each window's search passed it on and saved its tabs again, so one effect flush never ended. A search change now redraws the strip without saving, and only the window in use saves | `app::two_windows` |
+| A window behind, and the file picker, wrote the saved place and tabs | No guard in `save_session_tabs` | `app::two_windows` |
+| Closing the window in use left its tabs saved | Nothing saved when it closed. The window that takes its place now saves | `app::two_windows`, and driven in the running app |
+| A second process (the picker a program opens) undid settings the app had saved | Each process rewrote the whole file from the copy it read at start. A write reads the file again and rewrites only the changed keys, under `settings.lock` | `state::settings::tests` (`two_processes_…`, `a_write_waits_…`) |
+| A list setting (pins, history, recent images) was replaced by the last writer | Same cause. A list another process changed is merged; a history line is matched by its path | `two_processes_that_change_one_list_keep_both_changes` |
+| A label set in one process was removed by a save from the other | The labels file was written whole. A save puts this process's changed paths on the file as it is, under `labels.lock` | `state::labels::tests::two_processes_saving_one_labels_file_keep_each_others_labels` |
+| Two processes saving one file could mix their bytes (search index, metadata, dictionaries, saved folder sizes, labels, storage result, settings) | One fixed `.tmp` name. `state/temp_file.rs` names it per process and save, and removes those a stopped process left after a day | `state::temp_file::tests` |
 
 ### Tested, no bug
 
@@ -126,12 +132,11 @@ Debug build with the test pipe; every instance cloaked, tagged, with scratch APP
 - Three processes launched at the same moment with one tag, four times: one is left, with one window.
 - Four separate instances at once: each shows its own folder.
 - `--new-window <path>`, closing windows down to one, `toggle_hidden` (per window by design).
-- T1's follow-ups: tabs and several windows are covered here; key presses and Quick Look's picture stay a human
-  pass (T2 says why).
+- T1's follow-ups: tabs and several windows are covered here.
 
-Logged, not filed: `gpui ... window.rs:704 ... The operation completed successfully` (GPUI's `activate` on a
-window that cannot take the foreground) and, once in one run, three `RefCell already borrowed` lines from GPUI's
-frame callback. Neither changed what the app did.
+Logged, no effect on what the app did: GPUI's `window.rs:704 ... The operation completed successfully` (its
+`activate` on a window that cannot take the foreground) and, once in one run, three `RefCell already borrowed` lines
+from its frame callback.
 
 Note for test scripts: the scratch settings file is `<APPDATA>\DiskAtlas\settings` on Windows. An instance with
 two windows and every core busy is usually `folder_sizes` or the space map measuring, not a loop: compare the
@@ -140,18 +145,7 @@ settings file's write time across a few idle seconds.
 ### Open
 
 **Open.**
-
-- Found by reading, not reproduced: the search index, its metadata, its dictionaries and the saved folder sizes
-  each go through one fixed `.tmp` name, so the app and a picker process saving the same volume at once can mix
-  their bytes, and the index file has no checksum (`state/search.rs` `save_to_cache`, `save_meta`,
-  `state/saved_sizes.rs`). A name per process also needs the pruning of temporary files a killed process left.
-  Not changed here because lane B was working in that area.
-- List settings (`history.folders`, `pinned`, `recent_image`) are still replaced as a whole by the process that
-  writes them last, and a running process does not read another's changes until it restarts.
-- Two processes writing the settings within the same few milliseconds can still lose one of the two changes
-  (no lock file).
-- Windows are never activated while cloaked, so "closing the window in use hands `start.tabs` to the next one"
-  was not exercised.
+- unverified: real key presses and Quick Look's own picture, T1's follow-ups that the test pipe cannot drive -> hand-check
 
 ## Hand-off
 
