@@ -191,6 +191,8 @@ fn a_storage_spaces_pool_lists_its_spaces_read_only() {
         shift: 16,
         extents: vec![extent(0, 0), extent(1, 1)],
         tiers: Vec::new(),
+        thin: false,
+        cache: None,
     };
     let found = members(pool(2, &[mirror]));
     assert_eq!(found[0].0.kind(), LayerKind::Spaces);

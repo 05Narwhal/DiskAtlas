@@ -738,8 +738,8 @@ Limits and unsupported features:
 
 | Feature | Read | Write |
 |---|---|---|
-| Read data | real images (`test:every_windows_made_space_reads`): simple, two- and three-way mirror, single parity (three to five columns), dual parity (seven columns) and tiered spaces of pools made by Windows 11 (pool version 29), hashed against Windows' own reading; fixed provisioning only, thin spaces are refused | - |
-| Multi-device | real images (`test:every_windows_made_space_reads`): pools of two to seven disks; every layout read with each disk missing in turn, a three-way mirror with each pair; two missing disks of a dual parity space are refused (its second parity is not read) | - |
+| Read data | real images (`test:every_windows_made_space_reads`): simple, two- and three-way mirror, single parity (three to five columns), dual parity (seven to ten columns, the second parity included), tiered and thin-provisioned spaces of pools made by Windows 11 (pool version 29), hashed against Windows' own reading; what Windows has not yet moved out of a space's write-back cache is read from it | - |
+| Multi-device | real images (`test:every_windows_made_space_reads`): pools of two to ten disks; every layout read with each disk missing in turn, a three-way mirror and dual parity with each pair | - |
 | Check | partial (`test:hostile_pools_are_refused`): header checksums, record bounds, extents inside their disks | - |
 
 ### Optical drives and burning

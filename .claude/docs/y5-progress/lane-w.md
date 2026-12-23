@@ -224,3 +224,36 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
 NEXT: none, lane W done
 LANE-DONE
+
+## W5: Storage Spaces: thin provisioning, the write-back cache, the second parity (2026-12-20 and 2026-12-23)
+
+**Done** (`Libraries\Rust\atlas-spaces`, `main`: `5f6737a`, `15714fa`; nothing pushed). The session of 2026-12-20 ended without a hand-off; its uncommitted second parity was kept, and this session found it had never been run on the 9 and 10 column pool.
+- **Thin spaces** read: a thin space has one slab per column at first, and what was written after lives in its write-back cache until Windows moves it. An extent's `first` counts slabs of the whole space (a column's k-th slab is `k * columns`).
+- **Write-back cache** of every space read and put over the slabs (thin and fixed).
+- **Second parity** of dual parity read, 7 to 10 columns, any two disks gone (not on 4 KiB sectors).
+- The app needed no code: the layer test builder got the two new fields; `docs/capabilities.md` regenerated.
+
+**Measured, do not repeat these.**
+- Cache: an unnamed pool space owned by the space. At 0 a 96-byte header `SPCACHE\0`, the space's GUID (first three fields byte-swapped), then 4 KiB pages `SPSLOT\0\0` from 0x2000 to 0x402000, then the slots (one row of the space each). CRC-32 at 0x24 of header and page. Page: sequence u64 at 0x28, entry count u64 at 0x30, entries from 0x38: space byte u64, slot index u32 (-1 when given back), state u32 (all little-endian).
+- State low half: 3 holds the whole row, 2 part of it, 0 given back. For 2 the high half is the byte length of a run list that follows (padded to 8): u16 words, sectors of 512 bytes from the slot's start, bit 15 = the slot holds them; they add up to the slot (2,585 entries checked).
+- The log is a ring: 1,024 pages, sequence from 1, one number skipped where it starts again (seen once, `dual-rand`). A full entry replaced a partial one in the same slot 2,574 times; a partial one never replaced a live entry.
+- Dual parity of 9 columns also logs partial entries with bit 63 set in the space byte (slot 0), all given back in the images.
+- Every space measured has exactly one `SPCACHE`; mirrors also have a `SPACEDRT` log, parity spaces a `SPVDT` log.
+- Q: over each 512-byte sector cut into four 128-byte planes (the four bits of a GF(16) symbol, `x^4 + x + 1`), Q is the sum of `x^e_j * D_j`; the exponents per width are in `gf16.rs`.
+
+**Verification.** `every_windows_made_space_reads` (every space whole with Windows' SHA-256; every disk and, for 3-way mirror and dual parity, every pair away; on spaces over 1 GiB the first removal of each size is hashed whole and the others compared over 8 MiB per 256 MiB) and `a_thin_space_reads_right_after_every_phase_of_writes` (a thin and two fixed spaces after o1, o2, o3, o5): both pass on the final code, 418 s. `cargo test --features test-util` 17 tests, clippy all features and `--lib`, fmt clean. Commit-time advisor call made; its four findings (partial slots read by guess, a partial over a live slot, a lost log page unnoticed, a damaged cache header read as "no cache") are fixed, each with a test.
+
+**Test data.** This unit's image sets (`spaces\thin4`, `dual-rand`, `dual-wide`, 92 GB) and the WSL fuzz folder are deleted at hand-off (Julian's 2026-12-22 rule): the two image tests cannot run again until the pools are remade with `make-w5.ps1` and the hashes in `tests/windows_images.rs` updated. Scripts and reports are kept. The W3 sets (65 GB) and `ldm-write` stay until Unit Z's list (Julian, e12231124236de).
+
+**Open.**
+- unverified: a live cache entry with bit 63 in its space byte was never seen; it refuses the space -> hand-check
+- unverified: a partial slot over a live one, and a partial slot on 4 KiB sectors, were never seen; both refuse the space -> hand-check
+- unverified: a cache log whose newest page is lost looks like a shorter log and cannot be told apart -> hand-check
+- unverified: the parity log (`SPVDT`) and the mirror's dirty-region table (`SPACEDRT`) are not read; a pool copied in the middle of a write may have parity or a second copy that disagrees -> hand-check
+- unverified: a space made with no write-back cache (no pool-owned record) was never measured; it is read from its slabs -> hand-check
+- unverified: two disks missing from dual parity on 4 KiB sectors, and dual parity of 11 or more columns, are refused -> hand-check
+- unverified: pool version 29 on virtual disks only; a pool on real disks, with a disk added after spaces were made, a resized space, and a member older than the newest database are untried -> hand-check
+- unverified: other widths than those measured (single parity with 6 or more columns, three-way mirror with 3 or more, tiers that differ in columns or copies) are refused -> hand-check
+
+NEXT: none, lane W done
+LANE-DONE
