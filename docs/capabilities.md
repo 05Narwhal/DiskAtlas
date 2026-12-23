@@ -278,7 +278,7 @@ Limits and unsupported features:
 |---|---|---|
 | Browse | generated images (`release:XFS`) | - |
 | Read data | generated images (`release:XFS`) | - |
-| Journal | partial (`test:the_reader_reports_a_log_only_linux_can_replay_and_takes_in_its_own`): the log is looked at on every mount: this crate's own unclosed log is taken in, in memory; a log the kernel wrote is reported (JournalState::NotReplayed) and not applied, so the volume shows the state before its last changes | generated images (`release:XFS`): every operation is one logged transaction; the writer replays what it logged itself |
+| Journal | generated images (`test:a_linux_log_reads_as_the_kernel_recovers_it`): an unclosed log is taken in on every mount, in memory: this crate's own and one Linux wrote on a version 5 volume; an unfinished block mapping, attribute or exchange intent makes the state partial; version 4 and external logs are reported, not replayed | generated images (`release:XFS`): every operation is one logged transaction; the writer replays what it logged itself |
 | Extended attributes | generated images (`test:attributes_and_acls_the_kernel_wrote_read_as_getfattr_shows_them`) | generated images (`release:XFS`): a list that does not fit one leaf block (hundreds of attributes, or about 140 hard links on a volume with parent pointers) needs the node form, which is not written: adding to it is refused |
 | ACLs | generated images (`test:attributes_and_acls_the_kernel_wrote_read_as_getfattr_shows_them`) | generated images (`test:an_access_list_and_the_mode_stay_in_step`): set, removed and followed by chmod; a new file does not inherit its folder's default list |
 | Multi-device | generated images (`test:realtime_files_read_through_the_realtime_device`): a volume with a realtime section keeps its realtime files on a second device: mount_with_realtime reads them (holes and unwritten extents too); without it the volume mounts and those files are refused by name. Disk Atlas asks for that device in the volume menu | not supported (`test:a_volume_with_a_realtime_section_is_refused_for_writing_and_left_untouched`): a volume with a realtime section is never written |
@@ -883,7 +883,6 @@ Cells where the format has the feature and the crate lacks it or does it in part
 - ext2, ext3 and ext4 read Encryption: not supported: fscrypt folders are not opened
 - ext2, ext3 and ext4 write Crash safety: partial (`release:ext2`, `release:ext3`, `release:ext4`): a torn write of the 1 KiB superblock on a one-group volume has no backup and cannot be repaired (as for the kernel)
 - ext2, ext3 and ext4 write Repair inside a write: not supported: contract in Y5 A1, engine work later
-- XFS read Journal: partial (`test:the_reader_reports_a_log_only_linux_can_replay_and_takes_in_its_own`): the log is looked at on every mount: this crate's own unclosed log is taken in, in memory; a log the kernel wrote is reported (JournalState::NotReplayed) and not applied, so the volume shows the state before its last changes
 - XFS write Multi-device: not supported (`test:a_volume_with_a_realtime_section_is_refused_for_writing_and_left_untouched`): a volume with a realtime section is never written
 - XFS write Repair inside a write: not supported: contract in Y5 A1, engine work later
 - Btrfs read Encryption: not supported
