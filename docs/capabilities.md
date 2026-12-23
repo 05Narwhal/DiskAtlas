@@ -75,7 +75,7 @@ Each cell says how it is known, weakest first: **n/a** (the format has no such t
 | Rename and move | - | generated images (`release:HFS`) |
 | Remove | - | generated images (`release:HFS`) |
 | Overwrite | - | generated images (`release:HFS`) |
-| Check | - | generated images (`release:HFS`): fsck.hfs -fn on the harness images |
+| Check | - | generated images (`release:HFS`): fsck.hfs -fn on the harness images and on mkfs.hfs volumes the Linux driver filled, which that driver then reads identically and writes (tools/y5/hfs-native.sh) |
 | Crash safety | - | partial (`release:HFS`): 168 crash cuts: 153 repair with fsck.hfs -fy, 15 do not; Julian accepted it (e1214144610ea3) |
 | Verify after write | - | implemented (`test:a_copy_that_reads_back_wrong_stops_and_names_the_file`): every file copied in is read back after the commit and compared with the source (Y5 A2, in the app's writer); a difference stops the job and names the file; on by default except NTFS on Windows |
 | Repair inside a write | - | not supported: contract in Y5 A1, engine work later |
@@ -97,10 +97,10 @@ Names: up to 31 bytes, Mac Roman (or the encoding the volume is mounted with); r
 | Read data | generated images (`release:HFS+ (HFSX, journaled)`) | - |
 | Journal | generated images (`release:HFS+ (HFSX, journaled)`): dirty journal replayed in memory, never written on a read | generated images (`release:HFS+ (HFSX, journaled)`): 764 cut images on journaled volumes: old or new state |
 | Compression | implemented: decmpfs: zlib, LZVN, LZFSE | - |
-| Extended attributes | implemented | - |
+| Extended attributes | generated images (`doc:tools/y5/hfs-native.sh`) | - |
 | Resource forks | implemented | - |
-| Hard links | implemented: to files and folders | - |
-| Symbolic links | implemented | - |
+| Hard links | generated images (`doc:tools/y5/hfs-native.sh`): to files and folders; files compared with the Linux driver | - |
+| Symbolic links | generated images (`doc:tools/y5/hfs-native.sh`) | - |
 | Case folding | implemented: HFSX is case-sensitive; HFS+ folds | - |
 | ACLs | partial: the ACL is an extended attribute, readable raw and not interpreted | - |
 | Encryption | n/a: FileVault 2 is Core Storage (atlas-corestorage) | n/a |
@@ -108,7 +108,7 @@ Names: up to 31 bytes, Mac Roman (or the encoding the volume is mounted with); r
 | Rename and move | - | generated images (`release:HFS+ (HFSX, journaled)`) |
 | Remove | - | generated images (`release:HFS+ (HFSX, journaled)`) |
 | Overwrite | - | generated images (`release:HFS+ (HFSX, journaled)`) |
-| Check | - | generated images (`release:HFS+ (HFSX, journaled)`): fsck.hfsplus -fn; Linux fsck does not replay a journal |
+| Check | - | generated images (`release:HFS+ (HFSX, journaled)`): fsck.hfsplus -fn, also on volumes mkfs and the Linux driver made, which that driver then reads and writes (tools/y5/hfs-native.sh); Linux fsck does not replay a journal |
 | Crash safety | - | generated images (`release:HFS+ (HFSX, journaled)`) |
 | Verify after write | - | implemented (`test:a_copy_that_reads_back_wrong_stops_and_names_the_file`): every file copied in is read back after the commit and compared with the source (Y5 A2, in the app's writer); a difference stops the job and names the file; on by default except NTFS on Windows |
 | Repair inside a write | - | not supported: contract in Y5 A1, engine work later |
@@ -116,6 +116,8 @@ Names: up to 31 bytes, Mac Roman (or the encoding the volume is mounted with); r
 Limits and unsupported features:
 
 - A volume inside an HFS wrapper, and a volume that needs First Aid, are read and not written.
+- Hard links are read; a hard-linked file or folder is not renamed or removed.
+- A journal no Mac has initialised yet (Linux's mkfs.hfsplus -J) is refused for writing.
 
 Names: up to 255 UTF-16 units, UTF-16, decomposed form on disk; refused: colon is stored as a slash.
 
