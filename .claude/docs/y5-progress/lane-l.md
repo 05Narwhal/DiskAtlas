@@ -357,3 +357,31 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
 NEXT: L5
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+## L5 (2026-12-23, session 1): Btrfs log tree replay on read; two bugs fixed; the rest of L5 split into L7 to L9
+
+`atlas-btrfs` `main` is fast-forwarded to 'a530ca1' (from `776223c`, nothing pushed). App: `docs/capabilities.md` Btrfs rows regenerated.
+
+**Done**
+- **Log tree replay on read** (Julian's rule: replay as the native drivers do): what `fsync` saved after the last commit is merged in memory (the writer's copy-on-write transaction on addresses no chunk maps, `write/replay.rs`); `VolumeInfo::journal` says `Replayed`; a log of an older kernel (name-hash folder items), one with unknown items or a damaged one is `NotReplayed` and the volume reads as committed. Writing such a volume is still refused, byte for byte untouched. Checked against what kernel 7.2 shows after its own replay, on eleven crashed volumes made in QEMU (`X:\disk-atlas-testing\y5-l\btrfs\log\`: `run.sh`, `mk.sh`, `changes-*.sh`): data, names, renames, reflinks, two subvolumes with zstd, a 120-file log.
+- **Measured rule to remember**: an inode item with generation 0 over a committed regular file gives the file's size when it records one (not 0), and nothing else. Skipping it showed the old size after a truncate.
+- **A read bug found and fixed** (every volume, not only replayed ones): a small file a new kernel stores as a compressed inline extent decodes to a whole block; we failed with "decoded zstd extent limit".
+- **Gates**: `atlas-btrfs` fmt, clippy `-D warnings` (all targets and features, and `--lib`), full `cargo test --all-features` (90 passed, 16 ignored; replay tests again after the last one-line change). Fuzz 622 s each, no finding: `btrfs_log` (new) 123 970 runs, `btrfs_mount` 737 002, `btrfs_write` 20 932 (`fuzz-par.sh`, three targets side by side in one call). Commit-time advisor call made; its two data-loss findings (the generation-0 item, checksum items merged by key) are fixed and tested.
+- **Julian's answer** (e1223160313c41): fscrypt (ext4 and F2FS per-folder encryption) stays a documented limit, noted for Y6.
+
+**The rest of L5, by the plan's own conditions**: not built, because the plan makes them conditional on being safe or small: Btrfs multi-device writing (A1 shows nothing that makes it safe), Btrfs snapshot create, delete and rollback (needs an fs-core method, a reference walk and app UI), XFS realtime writing (not small).
+
+**Open.**
+
+- missing: replay of a log the Linux kernel wrote on XFS (today `NotReplayed`) -> L7
+- missing: ext fast-commit replay (pending fast commits are `JournalState::Partial`) -> L8
+- missing: repair inside a confirmed write for ext and XFS (after measuring what the native checkers fix without asking); the Btrfs cell is expected to be not applicable -> L8
+- missing: XFS default ACL inheritance; XFS attribute node form; F2FS writing over `fsync`'d files; the app's Realtime device inside an unlocked encrypted volume; RAID6 rebuild with two devices missing; ext `ea_inode` values -> L9
+- unverified: re-run of the F2FS and XFS cells A1 left `implemented` or `release.md`-only, and the F2FS write cells for Xattrs, SymLinks and HardLinks that read "-" (the L5 row itself) -> L5
+- unverified: a stale Btrfs device holding an older valid block of data with no checksum is read without a warning (the reader prefers up-to-date devices; showing `devices().stale` is V1's) -> V1
+- unverified: the cost of the F2FS roll-forward walk on a large volume is not measured; the stale-checkpoint repair not seen through the app's journal -> L9
+- missing: fscrypt (ext4, F2FS) -> Y6 (Julian)
+- unverified: Btrfs log replay of older kernels' logs (reported, not replayed); replay on a real device -> Z
+
+NEXT: L5
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
