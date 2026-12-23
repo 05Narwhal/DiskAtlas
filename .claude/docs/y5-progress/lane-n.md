@@ -383,3 +383,31 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 NEXT: N5b
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## N5b: held APFS readers, what a copy of rows carries, one-name rename, allocator wrap (2026-12-23; the rest is N5c and N5d)
+
+**Done.**
+- **APFS writable listing and scan** (item 1): both reproduced on a full device (listing: "corrupt file-system tree"; scan: entries silently skipped). A listing is now read whole under the writer lock, a scan in steps of 1,024 that it resumes, every single read holds the lock while it walks, and a snapshot is opened from a pinned reader. Tests `a_live_listing_survives_later_writes`, `a_live_scan_survives_writes_from_its_visitor`.
+- **Copy of rows** (item 2): NTFS keeps read-only, hidden, system, archive and compressed; FAT and exFAT keep what they have; elsewhere hidden, and the file is counted when read-only, system or compressed stay behind. Folders keep created and modified dates. Holes stay holes into NTFS and APFS and are verified against the source. New defaulted `FileSystem::file_attributes` and `holes` (`atlas-fs-core`), implemented by NTFS and APFS (holes), forwarded by `SidecarFs`. Also found and fixed: APFS `create_file_with` dropped the owner and mode it was given.
+- **One name of several on APFS** (item 3): `rename_name`; `apfsck` silent after each state (later name moved, case only, primary renamed and moved, linked again). **UDF keeps refusing** (Julian, e1223171028419).
+- **Allocator** (item 5): the next fit wraps round (`next_fit_wraps_to_the_holes_before_the_cursor`).
+- **Version 1.1 `$LogFile`** (from item 6): the matrix says none can be made with Windows 11, so none was measured.
+- Crates, committed and in their `main`: `atlas-fs-core` c366529, `atlas-apfs` 361425a, `atlas-ntfs` 7fa263c and 0e80ef8.
+- **Checks:** `atlas-apfs` all tests with the ignored ones, serially: 234 passed; 9 need inputs that were not set, of which the 3 `mkapfs` ones were then run with them and pass, `apfsck` silent on the 8 images (not run: published sample twice, saved encrypted fixture, fusion seeds, Mac queue, timing). `atlas-ntfs` 355 passed. Clippy `-D warnings` (all features; APFS also `--lib`). App: fmt, workspace clippy, the 5 copy tests with the NTFS base, 60 writer and transfer tests, 12 `sidecar_fs` and `capab` tests. Writer fuzz `apfs_write` with link and one-name rename: 604 s, 1,735 runs, no finding (before the owner and locking changes).
+- **Speed:** a writable APFS folder of 30,000 entries, release build: first batch 33 to 44 ms warm, 188 ms on a first read (the read-only mount: 1.1 ms and 43 ms); the whole listing takes as long on both.
+- **Advisor:** one commit-time review; followed (wrappers forwarded, single reads pinned, `apfsck` per rename state, listing timed).
+
+**Open.**
+- missing: RepairInWrite for NTFS, HFS, HFS+ and APFS -> N5c
+- unverified: an open stream of a writable APFS file removed or overwritten while it is read can read reused blocks (in the code, not reproduced; the app's `ReadHold` refuses deletes during copies only) -> N5d
+- unverified: a writable APFS listing of 100,000 entries was not timed, and its first batch now waits for the whole folder -> N5d
+- missing: index entries of a free MFT record are listed; no EFS image with two keys or a recovery agent; DESX and 3DES not tried; resource forks were not on the Linux-made volumes -> N5d
+- unverified: the images the app's new copy wrote (NTFS attributes and holes, APFS holes) were read back by our reader only, not by `chkdsk` or `apfsck` -> N5d
+- unverified: on screen: the delete refusal, paste between disks in light theme, the Transfers row of a disk-to-disk copy, the wrong-certificate sentence, "Copy to this computer" from a snapshot -> N5d
+- unverified: HFS+ journal replay, journal initialisation and names above U+FFFF have no outside judge without a Mac -> Z
+- missing: F2FS and Btrfs cannot rename one name of a file with several -> L5
+
+```
+NEXT: N5c
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
