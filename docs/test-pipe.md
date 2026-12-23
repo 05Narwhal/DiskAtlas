@@ -22,12 +22,16 @@ Client: `tools/test-pipe/pipe.ps1`.
   running Disk Atlas (the single instance), and the pipe is `disk-atlas-test`; with it the pipe is
   `disk-atlas-test-<tag>`.
 - `DISK_ATLAS_TEST_ROOT=<folder>`: `open` and `select` then only reach paths below that folder
-  (checked again after links are resolved). Set it to the scratch folder.
+  (checked again after links are resolved). Set it to the scratch folder. The app then also
+  indexes only what lies below it (drives, volumes and the index service are left alone; a search
+  in a folder walks that folder). `DISK_ATLAS_TEST_INDEX_DRIVES=1` indexes the drives all the
+  same, for what only shows while one is being indexed.
 - Point `APPDATA` and `LOCALAPPDATA` at scratch folders: a dev run writes the real settings.
 - Run it against a scratch folder or image only, never the library or a device.
-- `DISK_ATLAS_TEST_ALLOW_WRITES=1` lets commands that write run (`move_to_trash`, `paste`,
-  `new_folder`, `undo`, ...). Without it they are refused. The app still asks where it asks a
-  person.
+- `DISK_ATLAS_TEST_ALLOW_WRITES=1` lets commands that write run (`move_to_trash`, `duplicate`,
+  `new_folder`, `new_text_file`, `rename`, `undo`, `redo`). Without it they are refused. With it,
+  one also needs `DISK_ATLAS_TEST_ROOT` and a folder below the root shown, not search results:
+  `go_up` can leave the root. The app still asks where it asks a person.
 
 ## Protocol
 
@@ -43,19 +47,24 @@ connection closes. Every reply has `id` (echoed when it is a short string or a n
 | `{"cmd":"open_image","path":"C:\\x\\disk.img"}` | opens a disk image (a file, or a sparse bundle folder) as a source, read only like the menu item; wait on `state` (`crumbs` names the place) |
 | `{"cmd":"select","name":"a.txt"}` | selects the row of that name in the folder shown |
 | `{"cmd":"select","path":"C:\\x\\a.txt"}` | goes to the folder and selects the item |
-| `{"cmd":"command","id_of":"select_all"}` | runs a command of Settings > Keys (`state/keybinds.rs`), as if its key were pressed |
+| `{"cmd":"command","id_of":"select_all"}` | runs a command of Settings > Keys (`state/keybinds.rs`), as if its key were pressed in the view shown; an error when that view does not take it |
 | `{"cmd":"search","text":"note"}` | types into the search box and searches; `""` leaves the search |
 | `{"cmd":"state"}` | the UI state (below) |
 | `{"cmd":"shot","name":"after-search"}` | a PNG of the window at `<temp>\disk-atlas-test<-tag>\shots\<name>.png`, path in the reply |
+| `{"cmd":"shot","name":"prefs","window":"settings"}` | the same of another window: `settings`, `properties`, `quick_look`, `log_console`, `transfers`, `permissions` |
 
 Commands never available: `delete_permanently`, `eject`, `open_item`, `open_in_app`,
 `open_terminal`, `show_in_folder`, `open_image`, `open_image_folder` (they start another program
-or a native dialog). Nothing on the pipe quits the app.
+or a native dialog), and `copy`, `cut`, `paste`, `paste_into`, `copy_to_computer` (the clipboard
+is the person's: a paste could move files they had cut; the last asks for a folder). Nothing on
+the pipe quits the app.
 
 `state` holds: `folder` (host folders), `crumbs` (any place, an image included), `load` (`idle`, `loading`, `ready`, `failed`, `unavailable`), `rows`,
 `cursor`, `selected_count`, `selected` (up to 50: `position`, `name`, `kind`, `size`),
 `in_results`, `result_terms`, `search` (`active`, `text`, `metadata_progress`, `notice`),
-`details_open`, `quick_look_open`, `palette_open`, `window` (`active`, `width`, `height`, `scale`).
+`details_open`, `quick_look_open`, `palette_open`, `view` (`list`, `icons`, `columns`,
+`space_map`, `disk`, `recycle_bin`), `other_windows` (the names `shot` takes), `window` (`active`,
+`width`, `height`, `scale`).
 
 Waiting is on state, not on sleeps: `load` is `loading` while a folder is read, and a search is
 current when `in_results` is true and `result_terms` are its words (`Wait-AtlasIdle`,
@@ -63,10 +72,11 @@ current when `in_results` is true and `result_terms` are its words (`Wait-AtlasI
 
 ## Staying off the screen and out of the focus
 
-Start the test instance with `DISK_ATLAS_TEST_CLOAK=1`. Each new main window is then cloaked at
-once (`DWMWA_CLOAK`, from `platform/test_pipe.rs`): it never appears on a desktop, is never in
-front, cannot be minimised by accident, and keeps drawing, so PrintWindow still gets the whole
-frame. Checked 2026-12-17 with a plain launch (no minimised flag): the foreground window did not
+Start the test instance with `DISK_ATLAS_TEST_CLOAK=1`. Each new window (main, Quick Look,
+Settings, Properties and the others) is then cloaked at once (`DWMWA_CLOAK`, from
+`platform/test_pipe.rs`): it never appears on a desktop, is never in front, cannot be minimised
+by accident, and keeps drawing, so PrintWindow still gets the whole frame. The instance also never
+brings a window forward (`platform::raise`): GPUI does that with a synthetic Alt key press. Checked 2026-12-17 with a plain launch (no minimised flag): the foreground window did not
 change once from before the launch to after search, shot and command, polled through start-up.
 The window shows a visible-but-cloaked state (`DWMWA_CLOAKED` = 1).
 

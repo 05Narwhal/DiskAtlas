@@ -66,3 +66,13 @@ pub mod window_drag;
 pub mod window_icon;
 #[cfg(windows)]
 pub mod wpd;
+
+/// Brings `window` to the front. GPUI does it with a synthetic Alt key press and takes the
+/// foreground, so a cloaked test instance (`test-driver`) does neither.
+pub fn raise(window: &mut gpui::Window) {
+    #[cfg(feature = "test-driver")]
+    if test_pipe::cloak_wanted() {
+        return;
+    }
+    window.activate_window();
+}

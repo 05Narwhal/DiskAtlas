@@ -707,7 +707,7 @@ pub fn show(cx: &mut App, section: Option<Section>, query: &str) {
         .filter(|(handle, _)| cx.windows().contains(handle));
     if let Some((handle, view)) = live {
         handle
-            .update(cx, |_, window, _| window.activate_window())
+            .update(cx, |_, window, _| crate::platform::raise(window))
             .ok();
         view.update(cx, |view, cx| view.apply_request(section, query, cx))
             .ok();

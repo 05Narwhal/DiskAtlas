@@ -172,7 +172,7 @@ pub fn open(cx: &mut App) {
         .filter(|handle| cx.windows().contains(handle));
     if let Some(handle) = live {
         handle
-            .update(cx, |_, window, _| window.activate_window())
+            .update(cx, |_, window, _| crate::platform::raise(window))
             .ok();
         return;
     }

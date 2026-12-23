@@ -24,6 +24,45 @@ $env:APPDATA = "$scratch\appdata"
 $env:LOCALAPPDATA = "$scratch\local"
 Remove-Item Env:DISK_ATLAS_TEST_ALLOW_WRITES -ErrorAction SilentlyContinue
 
+# The instance's windows that are on a desktop: visible and not cloaked. A test instance has none,
+# and is never in front.
+Add-Type -Namespace AtlasSmoke -Name Win -MemberDefinition @'
+public delegate bool Each(System.IntPtr w, System.IntPtr l);
+[DllImport("user32.dll")] public static extern bool EnumWindows(Each each, System.IntPtr l);
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr w, out uint pid);
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr w);
+[DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
+[DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(System.IntPtr w, int what, out int value, int size);
+public static int Shown(uint pid) {
+    int count = 0;
+    EnumWindows((w, l) => {
+        uint owner; GetWindowThreadProcessId(w, out owner);
+        int cloaked = 0; DwmGetWindowAttribute(w, 14, out cloaked, 4);
+        if (owner == pid && IsWindowVisible(w) && cloaked == 0) count++;
+        return true;
+    }, System.IntPtr.Zero);
+    return count;
+}
+public static uint Front() { uint pid; GetWindowThreadProcessId(GetForegroundWindow(), out pid); return pid; }
+// Polls every millisecond or so, so a window that flashes up for a moment is still seen.
+static volatile bool watching;
+static System.Threading.Thread watcher;
+public static int ShownSeen, FrontSeen;
+public static void Watch(uint pid) {
+    watching = true;
+    watcher = new System.Threading.Thread(() => {
+        while (watching) {
+            if (Shown(pid) > 0) ShownSeen++;
+            if (Front() == pid) FrontSeen++;
+            System.Threading.Thread.Sleep(1);
+        }
+    });
+    watcher.IsBackground = true;
+    watcher.Start();
+}
+public static void Stop() { watching = false; if (watcher != null) watcher.Join(); }
+'@
+
 $proc = Start-Process -FilePath (Resolve-Path $Exe) -PassThru
 $fail = @()
 function Check($what, $ok) { if ($ok) { "ok   $what" } else { $script:fail += $what; "FAIL $what" } }
@@ -51,6 +90,40 @@ try {
     $outside = $false
     try { $null = Send-Atlas @{ cmd = 'open'; path = $env:windir } } catch { $outside = $true }
     Check 'path outside DISK_ATLAS_TEST_ROOT refused' $outside
+    $null = Send-Atlas @{ cmd = 'search'; text = '' }
+    $null = Wait-AtlasIdle
+    function Refused($request) { try { $null = Send-Atlas $request; $false } catch { $true } }
+    Check 'new_folder refused without writes' (Refused @{ cmd = 'command'; id_of = 'new_folder' })
+    Check 'paste refused' (Refused @{ cmd = 'command'; id_of = 'paste' })
+    # The other windows: each opens cloaked, and shows in `other_windows` and in a shot.
+    $null = Send-Atlas @{ cmd = 'select'; name = 'beta.txt' }
+    [AtlasSmoke.Win]::Watch($proc.Id)
+    foreach ($one in @(@('quick_look', 'quick_look'), @('open_settings', 'settings'), @('properties', 'properties'))) {
+        $command, $window = $one
+        $null = Send-Atlas @{ cmd = 'command'; id_of = $command }
+        Start-Sleep -Milliseconds 1500
+        $s = Send-Atlas @{ cmd = 'state' }
+        Check "$window window is open" (@($s.other_windows) -contains $window)
+        $shot = Send-Atlas @{ cmd = 'shot'; name = "smoke-$window"; window = $window }
+        Check "$window shot is a PNG file" ((Get-Item $shot.path).Length -gt 5000)
+    }
+    # Asking for Settings again must not bring it forward.
+    $null = Send-Atlas @{ cmd = 'command'; id_of = 'open_settings' }
+    Start-Sleep -Milliseconds 500
+    [AtlasSmoke.Win]::Stop()
+    Check 'no window was ever on screen' ([AtlasSmoke.Win]::ShownSeen -eq 0)
+    Check 'the instance was never in front' ([AtlasSmoke.Win]::FrontSeen -eq 0)
+    "     (samples on screen: $([AtlasSmoke.Win]::ShownSeen), in front: $([AtlasSmoke.Win]::FrontSeen))"
+    # A command the view shown does not take is an error, not silently lost.
+    $null = Send-Atlas @{ cmd = 'command'; id_of = 'show_space_map' }
+    Start-Sleep -Milliseconds 800
+    Check 'view is the space map' ((Send-Atlas @{ cmd = 'state' }).view -eq 'space_map')
+    Check 'select_all is refused in the space map' (Refused @{ cmd = 'command'; id_of = 'select_all' })
+    $null = Send-Atlas @{ cmd = 'command'; id_of = 'show_list' }
+    Start-Sleep -Milliseconds 800
+    Check 'show_list leaves the space map' ((Send-Atlas @{ cmd = 'state' }).view -eq 'list')
+    $cache = (Get-ChildItem -Recurse -File "$scratch\local" -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+    Check 'no drive was indexed (cache under 5 MB)' ($cache -lt 5MB)
 } finally {
     if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
     Remove-Item -Recurse -Force $scratch -ErrorAction SilentlyContinue

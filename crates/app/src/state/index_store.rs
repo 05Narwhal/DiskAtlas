@@ -770,7 +770,11 @@ impl IndexStore {
         }
 
         for (id, eager) in listed {
-            if eager && !self.covers.contains_key(&id) && !self.indexes.contains_key(&id) {
+            if eager
+                && !self.covers.contains_key(&id)
+                && !self.indexes.contains_key(&id)
+                && self.may_index(id, cx)
+            {
                 self.indexes.insert(id, IndexState::Absent);
                 self.queue.push(id);
                 self.why.entry(id).or_insert("listed at start");
@@ -889,6 +893,30 @@ impl IndexStore {
         }
     }
 
+    /// Whether this process indexes `source`: always, except in a test instance confined to a
+    /// folder (`test-driver`), which indexes only what lies below it.
+    fn may_index(&self, source: SourceId, cx: &Context<Self>) -> bool {
+        #[cfg(feature = "test-driver")]
+        {
+            let sources = self.sources.read(cx);
+            let at = sources.source(source).and_then(|item| match &item.kind {
+                SourceKind::Host => sources.host_root(source),
+                SourceKind::Archive { path } => Some(path.as_path()),
+                SourceKind::Volume { disk, .. }
+                | SourceKind::WholeDisk { disk }
+                | SourceKind::Portable { disk, .. } => {
+                    sources.disk(*disk).map(|disk| disk.path.as_path())
+                }
+            });
+            crate::platform::test_pipe::indexes(at)
+        }
+        #[cfg(not(feature = "test-driver"))]
+        {
+            let _ = (source, cx);
+            true
+        }
+    }
+
     /// Makes sure `source` has, or is about to get, an index, and moves it up the queue.
     pub fn want(&mut self, source: SourceId, cx: &mut Context<Self>) {
         // A source inside a local drive is answered from the drive's index (S3): that one is
@@ -900,6 +928,9 @@ impl IndexStore {
             } else if !self.views.contains_key(&source) {
                 self.refresh_views(drive, cx);
             }
+            return;
+        }
+        if !self.may_index(source, cx) {
             return;
         }
         if !self.indexes.contains_key(&source) {

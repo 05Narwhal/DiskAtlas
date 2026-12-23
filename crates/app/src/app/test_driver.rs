@@ -60,16 +60,7 @@ impl Workspace {
                     Outcome::Failed(format!("no row called `{name}` in the folder shown"))
                 }
             }
-            Request::Command(id) => {
-                let Some(command) = crate::state::keybinds::command(&id) else {
-                    return Outcome::Failed(format!("no command called `{id}`"));
-                };
-                // The list's own handlers see it, as if the person had pressed the key with the
-                // list focused. Focus moves inside the window only; the window is not activated.
-                window.focus(&self.explorer.focus_handle(cx));
-                window.dispatch_action(command.action(), cx);
-                Outcome::Json(json!({ "queued": id }))
-            }
+            Request::Command(id) => self.test_command(id, window, cx),
             Request::Search(text) => {
                 if text.trim().is_empty() {
                     self.leave_search(cx);
@@ -78,11 +69,55 @@ impl Workspace {
                 }
                 Outcome::Json(json!({ "queued": true }))
             }
-            Request::Shot(name) => match crate::platform::test_pipe::window_handle(window) {
+            // A shot of another window is taken before this one is entered (`test_pipe`).
+            Request::Shot { name, .. } => match crate::platform::test_pipe::window_handle(window) {
                 Some(hwnd) => Outcome::Shot { hwnd, name },
                 None => Outcome::Failed("this window has no handle to capture".into()),
             },
         }
+    }
+
+    /// Runs the command `id` as if its key had been pressed in the view the window shows. Focus
+    /// moves inside the window only; the window is not activated. A command that view does not
+    /// take is an error, not silently lost.
+    fn test_command(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        use crate::platform::test_pipe;
+        use crate::state::view::ViewMode;
+        let Some(command) = crate::state::keybinds::command(&id) else {
+            return Outcome::Failed(format!("no command called `{id}`"));
+        };
+        if test_pipe::writes(&id) {
+            let listing = self.listing.read(cx);
+            if let Err(why) = test_pipe::write_allowed_here(
+                test_pipe::test_root(),
+                listing.host_folder_path(cx).as_deref(),
+                listing.in_results(),
+            ) {
+                return Outcome::Failed(why);
+            }
+        }
+        // The order the views are drawn in (`render`). The recycle bin and the disk view take no
+        // focus of their own: only the window's commands reach them.
+        let view = self.view_state.read(cx);
+        let focus = if view.recycle() || view.disk().is_some() {
+            None
+        } else if view.mode() == ViewMode::SpaceMap {
+            Some(self.map_view.focus_handle(cx))
+        } else {
+            Some(self.explorer.focus_handle(cx))
+        };
+        match focus {
+            Some(focus) => window.focus(&focus),
+            None => window.blur(),
+        }
+        let action = command.action();
+        if !window.is_action_available(action.as_ref(), cx) {
+            return Outcome::Failed(format!(
+                "`{id}` is not available in the view shown (send it again if the view just changed)"
+            ));
+        }
+        window.dispatch_action(action, cx);
+        Outcome::Json(json!({ "queued": id }))
     }
 
     /// What the window shows, for a script to check without a picture.
@@ -143,6 +178,11 @@ impl Workspace {
             "details_open": self.details_visible,
             "quick_look_open": self.quick_look.read(cx).is_open(),
             "palette_open": self.palette.is_some(),
+            "view": self.test_view(cx),
+            "other_windows": crate::views::aux_window::others(cx)
+                .iter()
+                .map(|(_, key)| crate::platform::test_pipe::window_name(key))
+                .collect::<Vec<_>>(),
             "window": {
                 "active": window.is_window_active(),
                 "width": f32::from(bounds.size.width),
@@ -150,5 +190,23 @@ impl Workspace {
                 "scale": window.scale_factor(),
             },
         })
+    }
+
+    /// Which view the main area shows.
+    fn test_view(&self, cx: &gpui::App) -> &'static str {
+        use crate::state::view::ViewMode;
+        let view = self.view_state.read(cx);
+        if view.recycle() {
+            "recycle_bin"
+        } else if view.disk().is_some() {
+            "disk"
+        } else {
+            match view.mode() {
+                ViewMode::SpaceMap => "space_map",
+                ViewMode::List => "list",
+                ViewMode::Icons => "icons",
+                ViewMode::Columns => "columns",
+            }
+        }
     }
 }

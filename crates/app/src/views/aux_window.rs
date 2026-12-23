@@ -204,6 +204,21 @@ pub fn main_windows(cx: &App) -> Vec<AnyWindowHandle> {
         })
 }
 
+/// Every open auxiliary window with its bounds key, oldest first (the test pipe).
+#[cfg(feature = "test-driver")]
+pub fn others(cx: &App) -> Vec<(AnyWindowHandle, &'static str)> {
+    let live = cx.windows();
+    cx.try_global::<AuxWindows>()
+        .map_or_else(Vec::new, |windows| {
+            windows
+                .open
+                .iter()
+                .filter(|(handle, _)| live.contains(handle))
+                .copied()
+                .collect()
+        })
+}
+
 /// Closes every auxiliary window.
 pub fn close_all(cx: &mut App) {
     let open = std::mem::take(&mut cx.default_global::<AuxWindows>().open);
@@ -482,6 +497,8 @@ pub fn open<V: Render + Focusable>(
     let handle = cx.open_window(window_options, move |window, cx| {
         crate::platform::window_icon::apply_current(window, cx);
         crate::platform::close_filter::allow(window);
+        #[cfg(feature = "test-driver")]
+        crate::platform::test_pipe::cloak_if_wanted(window);
         let body = build(window, cx);
         window.focus(&body.focus_handle(cx));
         cx.new(|cx| {

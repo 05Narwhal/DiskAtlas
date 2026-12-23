@@ -613,7 +613,7 @@ impl Workspace {
                 if let Some(main) = main {
                     main.update(cx, |workspace, window, cx| {
                         workspace.close_quick_look(window, cx);
-                        window.activate_window();
+                        crate::platform::raise(window);
                     })
                     .ok();
                 }

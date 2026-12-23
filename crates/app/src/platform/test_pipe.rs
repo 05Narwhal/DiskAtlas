@@ -30,6 +30,7 @@
 //! {"id":5,"cmd":"command","id_of":"select_all"}     (a command of Settings > Keys)
 //! {"id":6,"cmd":"search","text":"kind:picture"}     ("" leaves the search)
 //! {"id":7,"cmd":"shot","name":"after-search"}       (a PNG in <temp>\disk-atlas-test\shots)
+//! {"id":9,"cmd":"shot","name":"prefs","window":"settings"}   (another window of the app)
 //! ```
 //!
 //! Every reply has `id` (as sent, when it is a string or a number), `ok`, and either `error` or
@@ -41,7 +42,10 @@
 //! use. The pipe cannot quit the app, cannot run a command that launches another program or opens
 //! a native dialog, and cannot run a command that writes unless the process was started with
 //! `DISK_ATLAS_TEST_ALLOW_WRITES=1`. With `DISK_ATLAS_TEST_ROOT=<folder>` set, `open` and
-//! `select` only reach paths below that folder. A path is never a device (`\\.\`, `\\?\`).
+//! `select` only reach paths below that folder, and the app indexes only what lies below it
+//! (`DISK_ATLAS_TEST_INDEX_DRIVES=1` lifts that). A command that writes needs both variables and a
+//! folder below the root shown: `go_up` can leave the root. The clipboard is the person's, so no
+//! command that reads or writes it runs at all. A path is never a device (`\\.\`, `\\?\`).
 //! Writes still ask in the app, as they do for a person.
 //!
 //! `DISK_ATLAS_TEST_CLOAK=1` makes the instance cloak its own windows (`DWMWA_CLOAK`): never on
@@ -53,7 +57,7 @@ compile_error!("the `test-driver` feature is for debug builds only");
 use std::io::{BufRead, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, OnceLock, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -76,6 +80,9 @@ const MAX_NAME_CHARS: usize = 255;
 pub const ROOT_ENV: &str = "DISK_ATLAS_TEST_ROOT";
 /// The environment variable that lets the pipe run commands that write (`1`).
 pub const WRITES_ENV: &str = "DISK_ATLAS_TEST_ALLOW_WRITES";
+/// The environment variable that has an instance with a root index the drives all the same (`1`):
+/// for what only shows while a drive is being indexed.
+pub const INDEX_DRIVES_ENV: &str = "DISK_ATLAS_TEST_INDEX_DRIVES";
 
 // ---------------------------------------------------------------------------------------------
 // Requests
@@ -99,8 +106,13 @@ pub enum Request {
     Command(String),
     /// Types this text into the search box and searches; empty leaves the search.
     Search(String),
-    /// Captures the active window to `<name>.png`.
-    Shot(String),
+    /// Captures a window to `<name>.png`: the active main window, or the other window of the app
+    /// called `window` (`settings`, `properties`, `quick_look`, `log_console`, `transfers`,
+    /// `permissions`).
+    Shot {
+        name: String,
+        window: Option<String>,
+    },
 }
 
 /// What `select` picks.
@@ -133,7 +145,8 @@ impl Policy {
     }
 }
 
-/// Commands that start another program, open a native dialog or take a volume away: never.
+/// Commands that start another program, open a native dialog, take a volume away or touch the
+/// clipboard (the person's: a paste moves what they had cut): never.
 const NEVER_COMMANDS: &[&str] = &[
     "delete_permanently",
     "eject",
@@ -143,21 +156,74 @@ const NEVER_COMMANDS: &[&str] = &[
     "show_in_folder",
     "open_image",
     "open_image_folder",
+    "copy",
+    "cut",
+    "paste",
+    "paste_into",
+    "copy_to_computer",
 ];
 
 /// Commands that change files: only with [`WRITES_ENV`].
 const WRITING_COMMANDS: &[&str] = &[
     "move_to_trash",
-    "cut",
-    "paste",
-    "paste_into",
     "duplicate",
     "new_folder",
     "new_text_file",
+    "rename",
     "undo",
     "redo",
-    "copy_to_computer",
 ];
+
+/// Whether the command `id` changes files.
+pub fn writes(id: &str) -> bool {
+    WRITING_COMMANDS.contains(&id)
+}
+
+/// Whether a command that writes may run on what the window shows now. The paths a request names
+/// are checked against the root, but `go_up` or a new tab can leave it: a write needs a folder of
+/// this computer below the root, shown as its list, not search results.
+pub fn write_allowed_here(
+    root: Option<&Path>,
+    folder: Option<&Path>,
+    in_results: bool,
+) -> Result<(), String> {
+    let root = root.ok_or_else(|| format!("a command that writes needs {ROOT_ENV}"))?;
+    if in_results {
+        return Err("a command that writes does not run on search results".into());
+    }
+    match folder {
+        Some(folder) if within(folder, root) => Ok(()),
+        _ => Err(format!("the folder shown is not below {ROOT_ENV}")),
+    }
+}
+
+/// Whether an instance indexes the source found at `at` (its folder, image file, archive or
+/// device). With a root set only what lies below it, so a test run does not scan the computer's
+/// drives.
+pub fn may_index(root: Option<&Path>, at: Option<&Path>, drives_too: bool) -> bool {
+    match root {
+        None => true,
+        Some(_) if drives_too => true,
+        Some(root) => at.is_some_and(|at| within(at, root)),
+    }
+}
+
+/// [`ROOT_ENV`] as the disk has it (links resolved), read once.
+pub fn test_root() -> Option<&'static Path> {
+    static ROOT: OnceLock<Option<PathBuf>> = OnceLock::new();
+    ROOT.get_or_init(|| {
+        Policy::from_env()
+            .root
+            .map(|root| crate::resolve_path(&root).unwrap_or(root))
+    })
+    .as_deref()
+}
+
+/// [`may_index`] for this process.
+pub fn indexes(at: Option<&Path>) -> bool {
+    let drives_too = std::env::var(INDEX_DRIVES_ENV).is_ok_and(|value| value == "1");
+    may_index(test_root(), at, drives_too)
+}
 
 /// Whether the pipe may run the command `id`.
 pub fn command_allowed(id: &str, policy: &Policy) -> Result<(), String> {
@@ -167,7 +233,7 @@ pub fn command_allowed(id: &str, policy: &Policy) -> Result<(), String> {
     if NEVER_COMMANDS.contains(&id) {
         return Err(format!("`{id}` is not available through the test pipe"));
     }
-    if WRITING_COMMANDS.contains(&id) && !policy.allow_writes {
+    if writes(id) && !policy.allow_writes {
         return Err(format!(
             "`{id}` writes; start the app with {WRITES_ENV}=1 to allow it"
         ));
@@ -325,7 +391,14 @@ fn parse_object(object: &Map<String, Value>, policy: &Policy) -> Result<Request,
         "shot" => {
             let name = need(object, "name")?;
             check_shot_name(name)?;
-            Request::Shot(name.to_owned())
+            let window = text_field(object, "window")?;
+            if let Some(window) = window {
+                check_shot_name(window)?;
+            }
+            Request::Shot {
+                name: name.to_owned(),
+                window: window.map(str::to_owned),
+            }
         }
         other => return Err(format!("no command `{}`", clip(other))),
     })
@@ -471,10 +544,16 @@ fn shot(hwnd: isize, name: &str) -> Result<Value, String> {
     capture::to_png(hwnd, &path)
 }
 
-/// `DISK_ATLAS_TEST_CLOAK=1`: a new main window is cloaked at once, so a test instance is never on
-/// screen, never in front and never minimised. Called as each main window is made.
+/// Whether this is a cloaked test instance (`DISK_ATLAS_TEST_CLOAK=1`): it never brings a window
+/// forward.
+pub fn cloak_wanted() -> bool {
+    std::env::var("DISK_ATLAS_TEST_CLOAK").is_ok_and(|value| value == "1")
+}
+
+/// In a cloaked test instance a new window is cloaked at once, so it is never on screen, never in
+/// front and never minimised. Called as each window is made.
 pub fn cloak_if_wanted(window: &gpui::Window) {
-    if std::env::var("DISK_ATLAS_TEST_CLOAK").is_ok_and(|value| value == "1")
+    if cloak_wanted()
         && let Some(hwnd) = capture::hwnd(window)
     {
         capture::cloak(hwnd);
@@ -612,6 +691,13 @@ fn handle(cx: &mut App, request: Request) -> Outcome {
     if request == Request::Ping {
         return Outcome::Json(json!({ "pong": true, "windows": cx.windows().len() }));
     }
+    if let Request::Shot {
+        name,
+        window: Some(wanted),
+    } = &request
+    {
+        return other_window_shot(cx, name, wanted);
+    }
     let Some(main) = crate::active_workspace(cx) else {
         return Outcome::Failed("no main window is open".into());
     };
@@ -619,6 +705,29 @@ fn handle(cx: &mut App, request: Request) -> Outcome {
         workspace.test_apply(request, window, cx)
     })
     .unwrap_or_else(|_| Outcome::Failed("the window is closing".into()))
+}
+
+/// A shot of the newest window of the app other than a main one, by its name.
+fn other_window_shot(cx: &mut App, name: &str, wanted: &str) -> Outcome {
+    let found = crate::views::aux_window::others(cx)
+        .into_iter()
+        .rev()
+        .find(|(_, key)| window_name(key) == wanted);
+    let Some((handle, _)) = found else {
+        return Outcome::Failed(format!("no `{}` window is open", clip(wanted)));
+    };
+    match handle.update(cx, |_, window, _| window_handle(window)) {
+        Ok(Some(hwnd)) => Outcome::Shot {
+            hwnd,
+            name: name.to_owned(),
+        },
+        _ => Outcome::Failed("that window has no handle to capture".into()),
+    }
+}
+
+/// What a pipe request calls the window with this bounds key.
+pub fn window_name(key: &str) -> &str {
+    key.strip_prefix("window.").unwrap_or(key)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -926,6 +1035,49 @@ mod tests {
             assert!(request(&text).is_err(), "{name:?}");
         }
         assert!(request(r#"{"cmd":"shot","name":"after-search_2"}"#).is_ok());
+        assert_eq!(
+            request(r#"{"cmd":"shot","name":"a","window":"quick_look"}"#),
+            Ok(Request::Shot {
+                name: "a".into(),
+                window: Some("quick_look".into()),
+            })
+        );
+        assert!(request(r#"{"cmd":"shot","name":"a","window":"..\\x"}"#).is_err());
+        assert!(request(r#"{"cmd":"shot","name":"a","window":5}"#).is_err());
+        assert_eq!(window_name("window.log_console"), "log_console");
+    }
+
+    #[test]
+    fn a_write_needs_a_folder_below_the_root() {
+        let root = PathBuf::from(abs("scratch"));
+        let below = PathBuf::from(abs("scratch\\deep"));
+        let above = PathBuf::from(abs(""));
+        let allowed = |root: Option<&PathBuf>, folder: Option<&PathBuf>, results| {
+            write_allowed_here(
+                root.map(PathBuf::as_path),
+                folder.map(PathBuf::as_path),
+                results,
+            )
+        };
+        assert!(allowed(Some(&root), Some(&root), false).is_ok());
+        assert!(allowed(Some(&root), Some(&below), false).is_ok());
+        assert!(allowed(Some(&root), Some(&above), false).is_err());
+        assert!(allowed(Some(&root), Some(&below), true).is_err());
+        // An image or a device has no folder of this computer.
+        assert!(allowed(Some(&root), None, false).is_err());
+        assert!(allowed(None, Some(&below), false).is_err());
+    }
+
+    #[test]
+    fn a_confined_instance_indexes_only_below_its_root() {
+        let root = PathBuf::from(abs("scratch"));
+        let image = PathBuf::from(abs("scratch\\disk.img"));
+        let drive = PathBuf::from(abs(""));
+        assert!(may_index(None, Some(&drive), false));
+        assert!(may_index(Some(&root), Some(&image), false));
+        assert!(!may_index(Some(&root), Some(&drive), false));
+        assert!(!may_index(Some(&root), None, false));
+        assert!(may_index(Some(&root), Some(&drive), true));
     }
 
     #[test]
@@ -967,6 +1119,11 @@ mod tests {
             assert!(command_allowed(id, &writing).is_ok(), "{id}");
         }
         assert!(command_allowed("quit", &writing).is_err());
+        // The clipboard is never touched, writes allowed or not.
+        for id in ["copy", "cut", "paste", "paste_into", "copy_to_computer"] {
+            assert!(command_allowed(id, &writing).is_err(), "{id}");
+        }
+        assert!(command_allowed("rename", &closed).is_err());
         // Every id on the lists is a real command, so a rename cannot silently open one.
         for id in NEVER_COMMANDS.iter().chain(WRITING_COMMANDS) {
             assert!(crate::state::keybinds::command(id).is_some(), "{id}");

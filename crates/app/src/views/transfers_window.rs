@@ -152,7 +152,7 @@ pub fn watch(transfers: &Entity<Transfers>, cx: &mut App) {
 
 fn raise(handle: AnyWindowHandle, cx: &mut App) {
     handle
-        .update(cx, |_, window, _| window.activate_window())
+        .update(cx, |_, window, _| crate::platform::raise(window))
         .ok();
 }
 

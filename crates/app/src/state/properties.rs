@@ -577,7 +577,7 @@ impl PropertiesWindows {
 /// Brings a window forward.
 fn focus(handle: AnyWindowHandle, cx: &mut App) {
     handle
-        .update(cx, |_, window, _| window.activate_window())
+        .update(cx, |_, window, _| crate::platform::raise(window))
         .ok();
 }
 
@@ -1429,7 +1429,7 @@ impl Properties {
             navigation.navigate_focus(location, focus, cx);
         });
         if let Some(main) = aux_window::main_window(cx) {
-            main.update(cx, |_, window, _| window.activate_window())
+            main.update(cx, |_, window, _| crate::platform::raise(window))
                 .ok();
         }
     }
