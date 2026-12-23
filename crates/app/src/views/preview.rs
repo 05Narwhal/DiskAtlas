@@ -1113,7 +1113,8 @@ impl QuickLookPanel {
                         )
                     }),
             );
-        // The two outer groups share the width equally, which centres the tabs.
+        // The two outer groups share the width equally, which centres the tabs; where half would
+        // leave no room for the name, the left one keeps its minimum and the right one gives way.
         div()
             .flex_none()
             .flex()
@@ -1125,7 +1126,7 @@ impl QuickLookPanel {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(metrics::QUICK_LOOK_HEADING_MIN)
                     .flex()
                     .flex_row()
                     .items_center()

@@ -469,6 +469,9 @@ pub mod metrics {
     pub const QUICK_LOOK_BAR_SOLID: f32 = 0.6;
     /// Side of the kind tile in the Quick Look header.
     pub const QUICK_LOOK_KIND_TILE: Pixels = px(32.);
+    /// The narrowest the header's kind tile, name and type get together: in a narrow window the
+    /// tabs move off centre instead of squeezing them.
+    pub const QUICK_LOOK_HEADING_MIN: Pixels = px(196.);
     /// The narrowest the full screen bar's title gets before the format controls give way.
     pub const QUICK_LOOK_FULL_TITLE_MIN: Pixels = px(160.);
     /// Side of the file icon drawn on the kind tile.
