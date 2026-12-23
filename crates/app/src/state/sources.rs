@@ -892,6 +892,9 @@ pub struct PasswordQuestion {
     pub wrong: bool,
     /// The question is for an encrypted volume, not an archive.
     pub volume: bool,
+    /// The volume asked about; `None` for an archive. Two volumes may have the same name
+    /// ("Partition 1" of two images): this tells their questions apart.
+    pub source: Option<SourceId>,
     /// The volume's format name; empty for an archive.
     pub format: SharedString,
     /// Why the last try of a volume failed, when it was not a wrong password.
@@ -3699,6 +3702,7 @@ impl Sources {
                 name: ask.name.clone(),
                 wrong: ask.wrong,
                 volume: true,
+                source: Some(ask.id),
                 format: ask.format.clone(),
                 failure: ask.failure.clone(),
                 hint: ask.hint.clone(),
@@ -3715,6 +3719,7 @@ impl Sources {
                 name: SharedString::from(name),
                 wrong: ask.wrong,
                 volume: false,
+                source: None,
                 format: SharedString::default(),
                 failure: None,
                 hint: None,
@@ -3869,6 +3874,17 @@ impl Sources {
             write: false,
         });
         cx.notify();
+    }
+
+    /// The window the user is in now shows the source `here`. A question about another volume
+    /// goes, as by Cancel: its sheet must not stay over other places, and a password still being
+    /// tried is ignored when it comes back. An archive's question is not touched.
+    pub fn leave_unlock(&mut self, here: SourceId, cx: &mut Context<Self>) {
+        if self.volume_ask.as_ref().is_some_and(|ask| ask.id != here) {
+            self.volume_ask = None;
+            self.unlock_request = self.unlock_request.wrapping_add(1);
+            cx.notify();
+        }
     }
 
     /// Asks the password of the unlocked BitLocker volume `id` once more, to write to it.
@@ -5053,6 +5069,61 @@ mod tests {
         assert!(same_volume_root(Path::new("//?/volume{A}"), &through));
         assert!(!same_volume_root(Path::new("C:/"), &through));
         assert!(!same_volume_root(Path::new("Y:/"), &through));
+    }
+
+    /// Y5 D1: an unlock question goes when the window leaves the volume it asks about, and stays
+    /// while the window is on it (a click goes there and asks at once). An archive's question is
+    /// not touched.
+    #[gpui::test]
+    fn an_unlock_question_goes_with_the_window(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+
+        let dir = std::env::temp_dir().join(format!("disk-atlas-d1-ask-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sources = cx.new(Sources::new);
+        sources.update(cx, |sources, cx| {
+            let host = sources.add_host_drive_for_test(dir.clone(), cx).unwrap();
+            let outer = Location::root(sources.source(host).unwrap());
+            sources.password_asks.push_back(PasswordAsk {
+                path: dir.join("secret.zip"),
+                then: ArchiveThen::Show {
+                    outer,
+                    navigation: WeakEntity::new_invalid(),
+                },
+                wrong: false,
+            });
+            let locked = sources.next_source_id();
+            sources.volume_ask = Some(VolumeAsk {
+                id: locked,
+                name: "Partition 1".into(),
+                format: "BitLocker".into(),
+                hint: None,
+                failure: None,
+                wrong: false,
+                trying: true,
+                write: false,
+            });
+            let request = sources.unlock_request;
+
+            sources.leave_unlock(locked, cx);
+            assert_eq!(
+                sources.password_ask().and_then(|ask| ask.source),
+                Some(locked)
+            );
+            assert_eq!(sources.unlock_request, request);
+
+            sources.leave_unlock(host, cx);
+            assert_ne!(
+                sources.unlock_request, request,
+                "a try in flight is ignored"
+            );
+            let left = sources.password_ask().unwrap();
+            assert!(
+                !left.volume && left.source.is_none(),
+                "the archive still asks"
+            );
+        });
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[gpui::test]

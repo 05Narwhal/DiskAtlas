@@ -138,7 +138,8 @@ pub struct IndexStore {
     used: HashMap<SourceId, u64>,
     clock: u64,
     queue: BuildQueue,
-    /// The source whose build is running. At most one at a time.
+    /// The source whose build holds the queue: queued builds run one at a time. A source a window
+    /// is searching builds beside it ([`Self::start_next`]) and is only in `build_tasks`.
     running: Option<SourceId>,
     build_tasks: HashMap<SourceId, BuildJob>,
     /// Why each queued source is waiting to build, for the trace.
@@ -974,9 +975,43 @@ impl IndexStore {
         self.start_next(cx);
     }
 
-    /// Starts the first queued build if none is running. Until the folders shown have been
-    /// listed, only a build the user asked for by searching starts.
+    /// Starts the queued builds that are due. A source a window is searching never waits behind
+    /// a build already running: a drive's takes minutes, and a search in a small image waited
+    /// for all of it with nothing shown (Y5 D1). It starts beside the running one.
     fn start_next(&mut self, cx: &mut Context<Self>) {
+        let searched: Vec<SourceId> = self
+            .windows
+            .values()
+            .filter(|window| window.searching)
+            .filter_map(|window| window.current)
+            .map(|source| self.covers.get(&source).copied().unwrap_or(source))
+            .collect();
+        // A free queue takes what is being searched first, so no other scan starts beside it.
+        for &id in &searched {
+            self.queue.prioritize(id);
+        }
+        self.start_queued(cx);
+        for id in searched {
+            if self.queue.waiting.contains(&id) {
+                self.queue.remove(id);
+                self.start(id, cx);
+            }
+        }
+    }
+
+    /// Starts the build of the queued source `id`; false when the source is gone.
+    fn start(&mut self, id: SourceId, cx: &mut Context<Self>) -> bool {
+        let Some(source) = self.sources.read(cx).source(id).cloned() else {
+            self.indexes.remove(&id);
+            return false;
+        };
+        self.start_build(source, cx);
+        true
+    }
+
+    /// Starts the first queued build if none holds the queue. Until the folders shown have been
+    /// listed, only a build the user asked for by searching starts.
+    fn start_queued(&mut self, cx: &mut Context<Self>) {
         if self.running.is_some() {
             return;
         }
@@ -1007,15 +1042,9 @@ impl IndexStore {
             return;
         }
         while let Some(id) = self.queue.pop() {
-            let source = self.sources.read(cx).source(id).cloned();
-            match source {
-                Some(source) => {
-                    self.start_build(source, cx);
-                    return;
-                }
-                None => {
-                    self.indexes.remove(&id);
-                }
+            if self.start(id, cx) {
+                self.running = Some(id);
+                return;
             }
         }
     }
@@ -1115,7 +1144,6 @@ impl IndexStore {
         });
 
         self.indexes.insert(id, IndexState::Building { entries: 0 });
-        self.running = Some(id);
         self.build_tasks.insert(
             id,
             BuildJob {
@@ -1738,6 +1766,47 @@ mod tests {
         assert_eq!(queue.pop(), Some(id(1)));
         assert_eq!(queue.pop(), Some(id(3)));
         assert_eq!(queue.pop(), None);
+    }
+
+    /// Y5 D1: a source a window is searching builds beside the build that holds the queue (a
+    /// drive's scan takes minutes); one that is only wanted waits its turn.
+    #[gpui::test]
+    fn a_searched_source_does_not_wait_for_the_running_build(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        cx.update(|cx| cx.set_global(Settings::defaults()));
+        let base = std::env::temp_dir().join(format!("disk-atlas-d1-queue-{}", std::process::id()));
+        for name in ["drive", "image", "other"] {
+            std::fs::create_dir_all(base.join(name)).unwrap();
+        }
+        let sources = cx.new(Sources::new);
+        let store = cx.new(|cx| IndexStore::new(sources.clone(), cx));
+        let window = cx.new(|_| ()).entity_id();
+        cx.update(|cx| {
+            // Drives of their own: the machine's real `C:\` would otherwise cover them.
+            let [drive, image, other] = ["drive", "image", "other"].map(|name| {
+                sources
+                    .update(cx, |sources, cx| {
+                        sources.add_host_drive_for_test(base.join(name), cx)
+                    })
+                    .unwrap()
+            });
+            store.update(cx, |store, cx| {
+                store.want(drive, cx);
+                assert_eq!(store.running, Some(drive));
+                store.want(other, cx);
+                store.report(window, Some(image), false, true, cx);
+                store.want(image, cx);
+                assert!(matches!(
+                    store.state(image),
+                    Some(IndexState::Building { .. })
+                ));
+                assert!(matches!(store.state(other), Some(IndexState::Absent)));
+                assert_eq!(store.running, Some(drive), "the queue is still the drive's");
+                // Dropped before any of them runs: a test writes no index to the cache.
+                store.build_tasks.clear();
+            });
+        });
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// X5 S2: an index dropped for the budget is `Absent` and in no queue; a window showing its

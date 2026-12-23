@@ -394,6 +394,20 @@ impl Workspace {
             }));
         }
 
+        // An unlock question for a volume the window has left goes (Y5 D1). At the time this
+        // runs, a click that goes to a locked volume and asks has done both. The sources are
+        // shared, so only the window the user is in says where the user is.
+        subscriptions.push(cx.observe(&navigation, |this, navigation, cx| {
+            let active = crate::views::aux_window::main_window(cx);
+            if active.is_some_and(|active| Some(active) != this.main.map(Into::into)) {
+                return;
+            }
+            if let Some(here) = navigation.read(cx).current().map(Location::source) {
+                this.sources
+                    .update(cx, |sources, cx| sources.leave_unlock(here, cx));
+            }
+        }));
+
         // The last folder shown on the host is what "Last location" opens at (X3 Z13).
         subscriptions.push(cx.observe(&navigation, |this, navigation, cx| {
             // A file dialog opened by another program is not where the user last was.

@@ -151,7 +151,7 @@ impl UnlockSheet {
         let other = self
             .question
             .as_ref()
-            .is_none_or(|had| had.name != ask.name || had.write != ask.write);
+            .is_none_or(|had| had.source != ask.source || had.write != ask.write);
         let answered = self.question.as_ref().is_some_and(|had| had.trying) && !ask.trying;
         if !open || other {
             if !open {
