@@ -3676,7 +3676,10 @@ mod tests {
             sections_with_matches("cache folder"),
             [(Section::Advanced, 1)]
         );
-        assert_eq!(sections_with_matches("never writes"), [(Section::About, 1)]);
+        assert_eq!(
+            sections_with_matches("only when you ask"),
+            [(Section::About, 1)]
+        );
     }
 
     #[test]
