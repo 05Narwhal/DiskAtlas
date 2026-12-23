@@ -344,6 +344,7 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 - **Crash cuts**: fail 349, drop 349, tear 364 images, every operation kind and each finished volume, 0 bad under the strict `fsck.f2fs` gate. The old harness kept one image per header state and so judged few completed ones; fixed.
 - **Fuzz** (at least 600 s each on the final sources, no finding): `f2fs_write` 3191 runs, `f2fs_patched` 3161, `f2fs_mount` 70 million (it stays at 53 edges, never past the superblock: `f2fs_patched` is the one that reaches the parsers).
 - **Test data**: this unit's images, cut outputs and fuzz folders deleted; scripts and reports kept in `X:\disk-atlas-testing\y5-l\f2fs\`.
+- **For later lanes**: Claude Code killed both background WSL runs (crash-cut gate, fuzzing) for low system memory while the lane was idle. Foreground calls of at most 10 minutes each worked: one crash-cut mode per call, a fuzz target in two 300 s halves (`cuts.sh`, `fuzz-one.sh` there).
 
 **Open.**
 
