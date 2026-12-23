@@ -43,6 +43,7 @@ if [ "$FS" = hfsplus ]; then
     echo long > "$ROOT/names/$(printf 'n%.0s' $(seq 1 255))"
     ln "$ROOT/edit/keep.txt" "$ROOT/edit/keep-link.txt"
     ln "$ROOT/edit/grow.bin" "$ROOT/names/grow-link.bin"
+    ln "$ROOT/edit/keep.txt" "$ROOT/names/keep-third.txt"
     ln -s ../edit/keep.txt "$ROOT/names/symlink"
     setfattr -n user.note -v "made by linux" "$ROOT/edit/keep.txt"
     setfattr -n user.big -v "$(head -c 2000 /dev/zero | tr '\0' x)" "$ROOT/edit/shrink.bin" || true

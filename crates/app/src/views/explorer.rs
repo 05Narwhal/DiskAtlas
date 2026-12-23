@@ -4071,7 +4071,7 @@ impl Explorer {
                 self.run_op(window, cx, move || {
                     match writer
                         .check_name(dir, &name)
-                        .and_then(|()| writer.rename(node, dir, &name))
+                        .and_then(|()| writer.rename(node, dir, &old, &name))
                     {
                         Ok(()) => OpOutcome {
                             select: Some((name, false)),

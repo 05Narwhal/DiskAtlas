@@ -2,7 +2,7 @@
 # Disk Atlas Y5 N4: the HFS and HFS+ writers on volumes another system made, judged by it.
 #
 #   mkfs.hfsplus (plain, HFSX, journaled) and mkfs.hfs make volumes, the Linux driver fills
-#   them, atlas_check compares our reader with the kernel's view, the crates' ignored test
+#   them (and HFSX's hard links are chained as a Mac does, hfs-chain.py), atlas_check compares our reader with the kernel's view, the crates' ignored test
 #   `writes_on_a_volume_linux_made` changes them with our writers, fsck judges the result, the
 #   kernel reads it (compared with our reader again) and goes on writing to it, and fsck judges
 #   once more. Image files only: nothing here touches a disk.
@@ -87,6 +87,10 @@ for name in plus hfsx jnl hfs; do
     type=hfsplus
     [ "$name" = hfs ] && type=hfs
     kernel "base-$name.img" rw hfs-populate.sh "pop-$name"
+    # One volume gets the hard link chain a Mac writes and Linux does not.
+    if [ "$name" = hfsx ]; then
+        python3 "$HERE/hfs-chain.py" "base-$name.img" > "chain-$name.log" || fail "$name: chaining the hard links"
+    fi
     fsck "base-$name.img" "$type"
     compare "base-$name" "$type"
     if [ "$name" = hfs ]; then

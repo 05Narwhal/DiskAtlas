@@ -278,11 +278,28 @@ impl HfsWriter {
     }
 
     /// Renames `node` to `name` inside `new_parent` (a move when it is another folder).
+    #[cfg(test)]
     pub fn rename(&self, node: NodeId, new_parent: NodeId, name: &str) -> Result<()> {
         let (_gate, writer) = self.write()?;
         Self::allowed(writer, node, |support| &support.rename)?;
         self.dirty.store(true, Ordering::Release);
         writer.rename(node, new_parent, name)
+    }
+
+    /// Renames or moves the item the person reached as `old` in `from`: where
+    /// one file has several names, only that one moves.
+    pub fn rename_item(
+        &self,
+        from: NodeId,
+        old: &str,
+        node: NodeId,
+        new_parent: NodeId,
+        name: &str,
+    ) -> Result<()> {
+        let (_gate, writer) = self.write()?;
+        Self::allowed(writer, node, |support| &support.rename)?;
+        self.dirty.store(true, Ordering::Release);
+        disk_atlas_lib::fs::bin::rename_item(writer, from, old, node, new_parent, name)
     }
 
     /// Deletes `nodes` and what is in them, children first. The walk is bounded; nothing is
@@ -1781,10 +1798,11 @@ fn delete_order(fs: &dyn FileSystem, tops: &[Top], names: bool) -> Result<Vec<Do
     let mut seen: HashSet<NodeId> = HashSet::new();
     let mut folders: Vec<NodeId> = Vec::new();
     for top in tops {
-        if !seen.insert(top.node) {
+        let dir = fs.metadata(top.node)?.kind == NodeKind::Directory;
+        // Two picked names of one file share a node; each still goes.
+        if (dir || !names || top.name.is_none()) && !seen.insert(top.node) {
             continue;
         }
-        let dir = fs.metadata(top.node)?.kind == NodeKind::Directory;
         order.push(Doomed {
             node: top.node,
             dir,
@@ -2438,6 +2456,21 @@ mod tests {
         assert!(log.contains(&"remove_name inner.txt".to_owned()));
         assert!(log.contains(&"remove sub".to_owned()));
         assert_eq!(log.last().map(String::as_str), Some("remove dir"));
+    }
+
+    #[test]
+    fn two_picked_names_of_one_file_both_go() {
+        let (mem, dir, file) = linked();
+        mem.aliases
+            .lock()
+            .unwrap()
+            .push((dir, "also.txt".to_owned(), file));
+        let picked = ["one.txt", "also.txt"].map(|n| (NodeId(file), n.to_owned()));
+        writer(&mem).delete_in(NodeId(dir), &picked).unwrap();
+        let mut log = mem.log();
+        log.retain(|l| l != "close");
+        log.sort();
+        assert_eq!(log, ["remove_name also.txt", "remove_name one.txt"]);
     }
 
     #[test]

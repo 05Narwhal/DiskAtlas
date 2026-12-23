@@ -579,7 +579,7 @@ fn restore_one(
             }
         }
     }
-    writer.rename(node, folder, &name)?;
+    super::bin::rename_item(writer, entry.bin, &entry.name, node, folder, &name)?;
     if let Some(record) = entry.record {
         writer.remove(record)?;
     }

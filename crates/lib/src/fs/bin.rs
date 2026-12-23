@@ -465,6 +465,41 @@ fn make_steps(
     Ok(parent)
 }
 
+/// Renames or moves the item the person reached as `name` in `from` (its node
+/// `node`) to `new_name` in `to`. Where a file has several names and they all
+/// show as one node (HFS+ hard links), only that name moves
+/// ([`FileSystemWrite::rename_name`]); elsewhere the node does.
+pub fn rename_item(
+    writer: &dyn FileSystemWrite,
+    from: NodeId,
+    name: &str,
+    node: NodeId,
+    to: NodeId,
+    new_name: &str,
+) -> Result<()> {
+    let by_name = matches!(writer.write_support(node).links, crate::fs::Allowed::Yes);
+    rename_one(writer, by_name, from, name, node, to, new_name)
+}
+
+/// [`rename_item`] once it is known whether the node allows acting on one name.
+fn rename_one(
+    writer: &dyn FileSystemWrite,
+    by_name: bool,
+    from: NodeId,
+    name: &str,
+    node: NodeId,
+    to: NodeId,
+    new_name: &str,
+) -> Result<()> {
+    if by_name {
+        match writer.rename_name(from, name, to, new_name) {
+            Err(Error::Unsupported(_)) => {}
+            done => return done,
+        }
+    }
+    writer.rename(node, to, new_name)
+}
+
 /// Moves `items` (node and name), which are in `from`, into the volume's bin: a rename each, no copy. A name the
 /// bin has already gets " 2", " 3", ... like macOS. Makes the bin first when it is missing.
 ///
@@ -544,11 +579,15 @@ pub fn move_to_trash_in(
             "the top folder and the bin itself cannot be deleted into the bin",
         ));
     }
+    // Also which files may have other names, asked before the first rename for the same reason.
+    let mut by_name = Vec::with_capacity(items.len());
     for &(node, _) in items {
-        match writer.write_support(node).remove {
+        let support = writer.write_support(node);
+        match support.remove {
             crate::fs::Allowed::Yes => {}
             crate::fs::Allowed::No(reason) => return Err(Error::ReadOnly { reason }),
         }
+        by_name.push(matches!(support.links, crate::fs::Allowed::Yes));
     }
     let folder = match target {
         TrashTarget::Existing { folder, .. } => folder,
@@ -601,8 +640,8 @@ pub fn move_to_trash_in(
         chosen.insert(candidate.to_lowercase());
         names.push(candidate);
     }
-    for ((node, _), candidate) in items.iter().zip(&names) {
-        writer.rename(*node, folder, candidate)?;
+    for (((node, name), candidate), by_name) in items.iter().zip(&names).zip(by_name) {
+        rename_one(writer, by_name, from, name, *node, folder, candidate)?;
     }
     let mut put_back = false;
     if let (BinKind::Mac, Some(path)) = (kind, from_path) {

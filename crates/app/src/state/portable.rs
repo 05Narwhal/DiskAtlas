@@ -132,10 +132,10 @@ impl PortableWriter {
         self.is_volume()
     }
 
-    /// Renames `node` inside `new_parent`. Blocking.
-    pub fn rename(&self, node: NodeId, new_parent: NodeId, name: &str) -> Result<(), Error> {
+    /// Renames `node`, called `old` in `parent`, to `name` there. Blocking.
+    pub fn rename(&self, node: NodeId, parent: NodeId, old: &str, name: &str) -> Result<(), Error> {
         match &self.backend {
-            Backend::Hfs(fs) => fs.rename(node, new_parent, name),
+            Backend::Hfs(fs) => fs.rename_item(parent, old, node, parent, name),
             _ => Err(Error::unsupported("renaming on this storage")),
         }
     }
