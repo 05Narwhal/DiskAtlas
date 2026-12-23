@@ -260,8 +260,16 @@ fn open_amiga(target: Arc<dyn BlockTarget>, utc_offset_secs: i32) -> Result<Arc<
 }
 
 fn open_ext(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>> {
-    let opts = atlas_ext::WriteOptions::default();
+    let opts = ext_options(atlas_ext::WriteOptions::default());
     Ok(Arc::new(atlas_ext::mount_writable(target, opts)?))
+}
+
+/// The ext writer's options, with the journal that lets it repair ([`crate::fs::repair`]).
+fn ext_options(opts: atlas_ext::WriteOptions) -> atlas_ext::WriteOptions {
+    match crate::fs::repair::journal() {
+        Some(journal) => opts.with_repair(journal),
+        None => opts,
+    }
 }
 
 fn open_udf(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>> {
@@ -282,8 +290,16 @@ fn f2fs_options(opts: atlas_f2fs::WriteOptions) -> atlas_f2fs::WriteOptions {
 }
 
 fn open_xfs(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>> {
-    let opts = atlas_xfs::WriteOptions::default();
+    let opts = xfs_options(atlas_xfs::WriteOptions::default());
     Ok(Arc::new(atlas_xfs::mount_writable(target, opts)?))
+}
+
+/// The XFS writer's options, with the journal that lets it repair ([`crate::fs::repair`]).
+fn xfs_options(opts: atlas_xfs::WriteOptions) -> atlas_xfs::WriteOptions {
+    match crate::fs::repair::journal() {
+        Some(journal) => opts.with_repair(journal),
+        None => opts,
+    }
 }
 
 /// An APFS container has one writer for all its volumes, so one volume cannot

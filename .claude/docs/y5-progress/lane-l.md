@@ -450,3 +450,42 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
 NEXT: L8
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+## L8 (2026-12-23): ext fast-commit replay; repair inside a write for ext and XFS; unit done
+
+`main` of `atlas-ext` is at `32a337e`, `atlas-xfs` at `1acc04a`, `atlas-btrfs` at `5d8751e` (nothing pushed). App: `open_ext` and `open_xfs` pass the repair journal, `docs/capabilities.md` ext, XFS and Btrfs rows regenerated, `release.md` ext3 and XFS rows extended.
+
+**Done**
+- **Fast commits are applied on read** (`atlas-ext` `src/fast.rs`), in memory, as Linux 7.2.15 replays them: inodes, block ranges, names, new folders. Compared with what the kernel shows after its own replay on 17 QEMU crash images and the fixture `fcr.zst`: identical but for one. Harness: `X:\disk-atlas-testing\y5-l\ext\fc\` (`mk.sh`, `changes-*.sh`, `cmp.sh`, `fcdump.py`, `pack.py`).
+- **The one difference is Linux's**: a new file that took a deleted file's inode number is shown by the kernel with that file's in-inode attributes (a fast commit holds 160 of the 256 inode bytes). We show none. README and CHANGELOG say so.
+- **Not applied, and `Partial`**: the first fast commit damaged or of unknown features (the kernel refuses such a volume), and fast commits of inline files (kernel 7.2 cannot replay them; the mount fails). A later damaged one ends the replay after the earlier ones, as the kernel does; one of another transaction is left over.
+- **Writing such a volume is still refused**, with not a byte changed (`a_volume_with_fast_commits_is_left_untouched_by_a_write_mount`: recovery opens the journal, which refuses the feature, before it writes).
+- **Repair inside a write, what the native checkers fix without asking** (measured with `e2fsck -fp`, script `ext\preen\preen.sh`: stale totals, descriptor counts, bad descriptor checksum, lost and wrongly free blocks and inodes, link and block counts are fixed; an unattached inode is not). Built: **ext superblock free totals** (`src/write/repair.rs`) and **XFS superblock free block and inode counts** (`xfs_repair` rewrites them). Both only with a repair journal, only before the first change the caller asks for, with the old superblock saved first. Btrfs: `NotApplicable`.
+- **Deliberately narrower than `e2fsck -p`**: a group whose count disagrees with its bitmap, lost blocks and inodes and link counts are not repaired: only a walk of every inode says which side is right, and the writer's "count equals bitmap" check is what keeps a damaged bitmap from being allocated over.
+- **Limit of contract rule 4**: a change that takes or frees space writes these totals anyway, as it always has. So when the journal cannot keep the old superblock, there is no repair, but the totals may still be rewritten by that change (one line says the save failed).
+- **Commit-time advisor call**: the inline-file refusal fired on stale leftover blocks (it now counts only in a sealed fast commit), and the ext line said "not repaired" though the change then wrote the totals. Both fixed, with tests.
+- **Gates**: fmt and clippy `-D warnings` (all targets and features, and `--lib`) in the three crates. `atlas-ext` full release suite 132 passed, 1 ignored (about 20 minutes, debug or release); `atlas-xfs` 81 passed, 12 ignored; capability tests in all three.
+- **Fuzz** (601 s each, no finding): `ext mount` 24 534 runs (final fast-commit code; a fuzzing build lets a wrong fast-commit checksum through), `journal` 40 408, `ext_write` 25 485 and `xfs_write` 12 123 (both with a repair journal).
+- **Outside checks**: `e2fsck -fn` flags the counts on seven stale images and is silent on the repaired ones; `xfs_repair -n` exit 1 on four stale images, 0 on the repaired. Of 105 ext cut images, 86 clean, 15 with only the stale counts, 4 torn superblock writes on a one-group volume (the known `CrashSafety` limit).
+
+**Test data**: this unit's images, cut outputs, fuzz folders and build folders are deleted; scripts and reports kept in `X:\disk-atlas-testing\y5-l\ext\` and `xfs\`. L1's `~/y5l-fuzz/ext` (5.2 GB) and L2's `y5-l\btrfs\img` (4.1 GB) are still there.
+
+**Open.**
+
+- missing: XFS default ACL inheritance; XFS attribute node form; F2FS writing over `fsync`'d files; the app's Realtime device inside an unlocked encrypted volume; RAID6 rebuild with two devices missing; ext `ea_inode` values -> L9
+- missing: ext writing with an external journal or a journal that has the fast-commit feature (refused) -> L9
+- missing: the app mounts one Btrfs device only: multi-device sets are not assembled and a degraded or stale set is not shown -> L9
+- unverified: a stale Btrfs device holding an older valid block of data with no checksum is read without a warning -> L9
+- missing: F2FS `lookup` by the shown name does not find a name that is not UTF-8 -> L9
+- unverified: the cost of the F2FS roll-forward walk on a large volume is not measured; the F2FS, ext and XFS repairs are tested in the crates with a test journal, not seen through the app's journal -> L9
+- missing: XFS `health()` must take "can be written" from the writer's own decision: `Replayed` now covers our log (writable) and Linux's (refused) -> L6
+- missing: on an ext volume with pending fast commits, the free-space figure and the allocation map stay those of the last full commit (CHANGELOG) -> Z
+- unverified: ext fast commits on casefold folders, `bigalloc` and volumes above 2^32 blocks (no kernel image of those); replay on a real device -> Z
+- missing: Btrfs multi-device writing; Btrfs snapshot create, delete and rollback; XFS realtime writing (the plan makes each conditional on being safe or small; none is) -> Z
+- missing: fscrypt (ext4, F2FS): a documented limit, noted for Y6 -> Julian e1223160313c41
+- missing: XFS version 4 and external logs are reported, not replayed (the capability note says so) -> Z
+- unverified: XFS replay paths no kernel image reached (L7's list: unfinished attribute or exchange intent, a folder block logged twice, `xfs_fsr` owner changes, a record split over the log's end, two transactions in one record); no regression test for trimming a half-written record at log block 0; replay on a real device -> Z
+- unverified: Btrfs log replay of older kernels' logs (reported, not replayed); replay on a real device -> Z
+
+NEXT: L9
+MODEL: sonnet   ADVISOR: opus   EFFORT: high

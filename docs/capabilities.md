@@ -248,7 +248,7 @@ Names: up to 255 UTF-16 units, UTF-16, folded by the volume's up-case table; ref
 |---|---|---|
 | Browse | generated images (`release:ext2`, `release:ext3`, `release:ext4`) | - |
 | Read data | generated images (`release:ext2`, `release:ext3`, `release:ext4`) | - |
-| Journal | generated images (`release:ext3`): JBD2 replay in memory (checksums v2 and v3, revokes); newer fast commits are not applied and are reported | generated images (`release:ext3`): every journaled cut passes e2fsck -fn after replay |
+| Journal | generated images (`release:ext3`, `test:fast_commits_read_as_the_kernel_replays_them`): JBD2 replay in memory (checksums v2 and v3, revokes) and pending fast commits; those damaged from the first on, or of inline files, are not applied and are reported | generated images (`release:ext3`): every journaled cut passes e2fsck -fn after replay |
 | Extended attributes | generated images (`test:kernel_made_volume_reads_back`) | generated images (`release:ext4`) |
 | Symbolic links | generated images (`test:kernel_made_volume_reads_back`) | - |
 | Hard links | generated images (`test:links_on_a_journaled_1k_volume`) | generated images (`release:ext4`) |
@@ -264,7 +264,7 @@ Names: up to 255 UTF-16 units, UTF-16, folded by the volume's up-case table; ref
 | Check | - | generated images (`release:ext4`) |
 | Crash safety | - | partial (`release:ext2`, `release:ext3`, `release:ext4`): a torn write of the 1 KiB superblock on a one-group volume has no backup and cannot be repaired (as for the kernel) |
 | Verify after write | - | implemented (`test:a_copy_that_reads_back_wrong_stops_and_names_the_file`): every file copied in is read back after the commit and compared with the source (Y5 A2, in the app's writer); a difference stops the job and names the file; on by default except NTFS on Windows |
-| Repair inside a write | - | not supported: contract in Y5 A1, engine work later |
+| Repair inside a write | - | generated images (`test:stale_free_counts_are_saved_and_put_right_at_the_first_change`): the superblock's free block and inode counts only, with a repair journal that keeps the old superblock first; e2fsck judged |
 
 Limits and unsupported features:
 
@@ -294,7 +294,7 @@ Limits and unsupported features:
 | Check | - | generated images (`release:XFS`) |
 | Crash safety | - | generated images (`release:XFS`): 144 kernel-replayed cut images |
 | Verify after write | - | implemented (`test:a_copy_that_reads_back_wrong_stops_and_names_the_file`): every file copied in is read back after the commit and compared with the source (Y5 A2, in the app's writer); a difference stops the job and names the file; on by default except NTFS on Windows |
-| Repair inside a write | - | not supported: contract in Y5 A1, engine work later |
+| Repair inside a write | - | generated images (`test:stale_counts_are_saved_and_put_right_at_the_first_change`): stale free block and inode counts in the superblock, with a repair journal that keeps the old sector first; xfs_repair judged |
 
 Limits and unsupported features:
 
@@ -323,7 +323,7 @@ Limits and unsupported features:
 | Check | - | generated images (`release:Btrfs`) |
 | Crash safety | - | generated images (`release:Btrfs`): every cut checks clean |
 | Verify after write | - | implemented (`test:a_copy_that_reads_back_wrong_stops_and_names_the_file`): every file copied in is read back after the commit and compared with the source (Y5 A2, in the app's writer); a difference stops the job and names the file; on by default except NTFS on Windows |
-| Repair inside a write | - | not supported: contract in Y5 A1, engine work later |
+| Repair inside a write | n/a | n/a: btrfs check changes nothing unless told to repair, so there is no fault it puts right without asking |
 
 ### F2FS
 
@@ -880,13 +880,10 @@ Cells where the format has the feature and the crate lacks it or does it in part
 - NTFS write Repair inside a write: not supported: contract in Y5 A1, engine work later
 - ext2, ext3 and ext4 read Encryption: not supported: fscrypt folders are not opened
 - ext2, ext3 and ext4 write Crash safety: partial (`release:ext2`, `release:ext3`, `release:ext4`): a torn write of the 1 KiB superblock on a one-group volume has no backup and cannot be repaired (as for the kernel)
-- ext2, ext3 and ext4 write Repair inside a write: not supported: contract in Y5 A1, engine work later
 - XFS write Multi-device: not supported (`test:a_volume_with_a_realtime_section_is_refused_for_writing_and_left_untouched`): a volume with a realtime section is never written
-- XFS write Repair inside a write: not supported: contract in Y5 A1, engine work later
 - Btrfs read Encryption: not supported
 - Btrfs write Snapshots: not supported: snapshots are not created, deleted or rolled back; files in a writable snapshot are written like any others
 - Btrfs write Multi-device: not supported: writing a volume of several devices is refused
-- Btrfs write Repair inside a write: not supported: contract in Y5 A1, engine work later
 - F2FS read Encryption: not supported: encrypted files do not open; names list as base64
 - F2FS write Journal: not supported: a volume with fsync'd files not yet rolled forward is refused
 - F2FS write Multi-device: not supported: several devices stay read-only
