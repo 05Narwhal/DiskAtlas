@@ -707,10 +707,10 @@ Limits and unsupported features:
 
 | Feature | Read | Write |
 |---|---|---|
-| Read data | generated images (`test:every_level_reads_like_the_kernel_complete_and_degraded`): RAID 0, 1, 4, 5, 6 and 10, every layout mdadm makes, byte for byte against what the kernel read from 50 mdadm-made arrays, with every single member left out (every pair for RAID 6 and 10); a parity array that was not shut down cleanly is not rebuilt; reshaping, journals not yet replayed and unknown features are refused | - |
+| Read data | generated images (`test:every_level_reads_like_the_kernel_complete_and_degraded`): RAID 0, 1, 4, 5, 6 and 10, every layout mdadm makes, byte for byte against what the kernel read from 53 mdadm-made arrays, with every single member left out (every pair for RAID 6 and 10); a parity array that was not shut down cleanly is not rebuilt; reshaping, journals not yet replayed and unknown features are refused | - |
 | Multi-device | generated images (`test:mdadm_arrays_match_what_mdadm_says`): superblocks 0.90, 1.0, 1.1 and 1.2; members grouped by array, stale and rebuilding members left out, degraded arrays named | - |
 | Check | generated images (`test:damaged_superblocks_stay_members_but_take_no_part`): superblock checksums, slot, size and chunk bounds, stale and rebuilding members | - |
-| Overwrite | - | generated images (`test:random_writes_match_a_model_and_touch_only_the_data_areas`): RAID 0, 1 and 10 of a complete, clean array with no bitmap or journal, into the data areas only; RAID 1 and 10 are marked dirty (superblocks, all members alike) before the first write and clean after the flush, so a cut is resynchronised by Linux; the kernel's own check finds no mismatch; parity arrays and arrays with a write-intent bitmap stay read only |
+| Overwrite | - | generated images (`test:random_writes_match_a_model_and_touch_only_the_data_areas`): RAID 0, 1 and 10 of a complete, clean array with no journal; array bytes go into the data areas only; RAID 1 and 10 are marked dirty (superblocks, all members alike) before the first write and clean after the flush, and every bit of an internal write-intent bitmap is set for as long, so a cut is resynchronised whole by Linux; the kernel's own check finds no mismatch; parity arrays, journals and bitmaps of another version (clustered) stay read only |
 
 ### LVM2
 
