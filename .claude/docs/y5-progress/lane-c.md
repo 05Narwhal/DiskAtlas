@@ -29,13 +29,14 @@ Fix now (the manager, after the first hand-off; Julian's answers in brackets):
 - A confined instance leaves the real Temp folders and Recycle Bin unread; the Quick Look type line ends in an ellipsis; a name editor closed by a refresh drops the emoji button's hover.
 - The space map's "Nothing in this folder takes up space." stays (Julian: "Keep it").
 
-**Checks**: fmt clean; clippy `-D warnings` clean for the app (all features and none) and the engine; focused tests of the app (test pipe, state, explorer, space map, settings, preview, components, ops, keymap) and of the engine's `io::device` and `sizes` passed; `tools/test-pipe/smoke.ps1` passed in the first session. The whole workspace test run was not made (low memory).
+**Checks**: fmt clean; clippy `-D warnings` clean for the app (all features and none) and the engine; all 1621 app tests passed after the rebase on `dev` (the size and Properties tests again after the last fix), as did the engine's `io::device` and `sizes`; `tools/test-pipe/smoke.ps1` passed on the final build. The whole workspace test run was not made (low memory).
 
 - note: the test images are deleted; `X:\disk-atlas-testing\y5-c\make-images.py` rebuilds them from `X:\disk-atlas-testing\images\hfs`. The other fixtures are gone; `preview-pass.ps1` and `narrow.ps1` need new ones.
 - note: the write tests used the real Recycle Bin of `X:`; a few small scratch files of theirs may still be in it. Nothing was emptied.
 - note: dev builds show "the disk helper is not next to the app" in the sidebar; expected.
 
 **Open.**
+- missing: the space map of a place whose sizes are not measured is blank (the setting off, network drives, and now removable ones); asked what it should do -> Julian e1223223201205
 - missing: Properties of a host folder has no "What is inside" (Julian chose Size and Contains only) -> Julian e12231912163eb
 - unverified: the name editor following its item was driven in the list of a host folder only, not the grid, search results or a written volume -> Z
 - unverified: "Calculate size" was run through a temporary keyboard command, not picked from the row menu (the test pipe opens no menus), and not on a network or removable drive -> Z
