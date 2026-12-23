@@ -334,11 +334,11 @@ Limits and unsupported features:
 | Browse | generated images (`release:F2FS`) | - |
 | Read data | generated images (`release:F2FS`) | - |
 | Compression | generated images (`release:F2FS compressed`): LZO, LZ4, zstd, LZO-RLE clusters | generated images (`release:F2FS compressed`) |
-| Case folding | generated images (`release:F2FS`): casefold folders, hashed by their fold | generated images (`release:F2FS compressed`) |
-| Extended attributes | implemented | - |
-| Symbolic links | implemented | - |
-| Hard links | implemented | - |
-| Sparse files | implemented | - |
+| Case folding | generated images (`release:F2FS`): casefold folders, hashed by their fold | generated images (`release:F2FS`) |
+| Extended attributes | generated images (`test:plain_volume_matches_the_kernel`) | generated images (`release:F2FS`): in the inode's inline area and one attribute node |
+| Symbolic links | generated images (`test:plain_volume_matches_the_kernel`) | generated images (`release:F2FS`) |
+| Hard links | generated images (`test:plain_volume_matches_the_kernel`) | generated images (`release:F2FS`) |
+| Sparse files | generated images (`test:plain_volume_matches_the_kernel`) | - |
 | Encryption | not supported: encrypted files do not open; names list as base64 | - |
 | ACLs | generated images (`test:acls_read_as_the_kernel_shows_them`): POSIX ACLs in the form Linux hands to programs | generated images (`test:acls_are_written_as_the_kernel_writes_them`): set, removed, followed by chmod, inherited from a folder's default list |
 | Journal | generated images (`test:a_crashed_volume_reads_as_the_kernel_recovers_it`): what fsync saved after the last checkpoint is rolled forward in memory | not supported: a volume with fsync'd files not yet rolled forward is refused |
@@ -346,6 +346,7 @@ Limits and unsupported features:
 | Rename and move | - | generated images (`release:F2FS`) |
 | Remove | - | generated images (`release:F2FS`) |
 | Overwrite | - | generated images (`release:F2FS`) |
+| Times, mode, owner | - | generated images (`release:F2FS`): mode, owner and times |
 | Check | - | generated images (`release:F2FS`) |
 | Crash safety | - | generated images (`release:F2FS`): 1062 images of cuts in every kind of operation pass fsck.f2fs with no line saying otherwise |
 | Multi-device | - | not supported: several devices stay read-only |
