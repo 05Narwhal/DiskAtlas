@@ -483,6 +483,11 @@ impl Render for SpaceMapView {
                     colors,
                 )
             }
+            // A folder of nothing but empty files and folders has no region to draw.
+            (MapState::Ready, Some(loaded), None) if holds_nothing(&loaded.root) => {
+                let why = "Nothing in this folder takes up space.".into();
+                self.message(&MapState::Unavailable(why), &colors, cx)
+            }
             (MapState::Ready, Some(loaded), None) => self.canvas(
                 Arc::clone(loaded),
                 None,
@@ -539,6 +544,12 @@ impl Render for SpaceMapView {
             .child(body)
             .children(info)
     }
+}
+
+/// Whether the map of `root` would have no region: every size in it is nil and known to be, not
+/// merely not read yet.
+fn holds_nothing(root: &MapNode) -> bool {
+    !root.item.lower_bound && root.children.iter().all(|child| child.item.bytes == 0)
 }
 
 impl SpaceMapView {
@@ -821,6 +832,7 @@ fn paint_label(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use disk_atlas_lib::sizes::MapItem;
 
     fn tile(x: f32, y: f32, w: f32, h: f32, depth: u8, path: (u32, Option<u32>)) -> Tile {
         Tile {
@@ -886,5 +898,26 @@ mod tests {
         assert_eq!(percent(38, 100), "38 %");
         assert_eq!(percent(1, 10_000), "under 1 %");
         assert_eq!(percent(0, 0), "0 %");
+    }
+
+    #[test]
+    fn only_a_folder_known_to_hold_nothing_says_so() {
+        let node = |bytes, lower_bound, children| MapNode {
+            item: MapItem {
+                name: String::new(),
+                target: MapTarget::Free,
+                is_folder: true,
+                bytes,
+                class: KindClass::Other,
+                lower_bound,
+            },
+            children,
+        };
+        assert!(holds_nothing(&node(0, false, Vec::new())));
+        let empties = vec![node(0, false, Vec::new())];
+        assert!(holds_nothing(&node(0, false, empties)));
+        let file = vec![node(1, false, Vec::new())];
+        assert!(!holds_nothing(&node(1, false, file)));
+        assert!(!holds_nothing(&node(0, true, Vec::new())));
     }
 }
