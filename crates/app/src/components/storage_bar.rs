@@ -1296,14 +1296,12 @@ impl StorageBar {
                     }
                     Some(IndexState::Ready(_)) => Status::Measuring,
                     Some(IndexState::Failed(_)) => Status::None,
-                    Some(IndexState::Absent) | None => {
+                    Some(IndexState::Absent) | None => unbuilt_status(
+                        current,
+                        current_source.availability.is_browsable(),
                         // A snapshot is never read on open: its index builds on first use.
-                        if index_on_open(cx) && current_source.snapshot.is_none() {
-                            Status::Reading(0, None)
-                        } else {
-                            Status::Calculate(current)
-                        }
-                    }
+                        index_on_open(cx) && current_source.snapshot.is_none(),
+                    ),
                 };
                 Some(Model {
                     title: sources.disk_label(disk),
@@ -2428,6 +2426,18 @@ fn legend_bytes(classes: &ClassBytes, used: u64, width_px: f32, piece: Piece) ->
         .map_or(0, |(_, bytes)| bytes)
 }
 
+/// What the bar says of a volume with no index: nothing when it cannot be browsed (none will
+/// be built), else that one is coming, or that it can be asked for.
+fn unbuilt_status(source: SourceId, browsable: bool, reads_on_open: bool) -> Status {
+    if !browsable {
+        Status::None
+    } else if reads_on_open {
+        Status::Reading(0, None)
+    } else {
+        Status::Calculate(source)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2776,5 +2786,20 @@ mod tests {
         assert_eq!(done[0], pieces[0]);
         assert_eq!(done[1], pieces[1]);
         assert_eq!(done[2].1 + done[2].2, 110.0);
+    }
+
+    #[test]
+    fn an_unreadable_volume_is_never_said_to_be_indexing() {
+        let id = SourceId::for_test(7);
+        assert!(matches!(unbuilt_status(id, false, true), Status::None));
+        assert!(matches!(unbuilt_status(id, false, false), Status::None));
+        assert!(matches!(
+            unbuilt_status(id, true, true),
+            Status::Reading(0, None)
+        ));
+        assert!(matches!(
+            unbuilt_status(id, true, false),
+            Status::Calculate(_)
+        ));
     }
 }
