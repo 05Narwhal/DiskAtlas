@@ -441,7 +441,6 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 - missing: F2FS `lookup` by the shown name does not find a name that is not UTF-8 -> L9
 - unverified: the cost of the F2FS roll-forward walk on a large volume is not measured; the stale-checkpoint repair not seen through the app's journal -> L9
 - missing: XFS `health()` must take "can be written" from the writer's own decision: `Replayed` now covers our log (writable) and Linux's (refused) -> L6
-- missing: F2FS and Btrfs cannot rename one name of a file with several (lane N is adding `rename_name`) -> N5c
 - missing: Btrfs multi-device writing; Btrfs snapshot create, delete and rollback; XFS realtime writing (the plan makes each conditional on being safe or small; none is) -> Z
 - missing: fscrypt (ext4, F2FS): a documented limit, noted for Y6 -> Julian e1223160313c41
 - missing: XFS version 4 and external logs are reported, not replayed (the capability note says so) -> Z
