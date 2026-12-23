@@ -438,6 +438,11 @@ impl Workspace {
     /// "Last location" to reopen. The first field is the shown tab's place among the folders
     /// written; a tab on a disk or in an archive has no host path and is left out.
     pub(super) fn save_session_tabs(&mut self, cx: &mut Context<Self>) {
+        // Only the window in use saves: two windows each writing their own tabs never settle.
+        // The file picker is a window of another program's dialog and leaves the app's alone.
+        if crate::picker::active().is_some() || self.is_background_window(cx) {
+            return;
+        }
         let active = self.tabs.active_id();
         let live = self.navigation.read(cx).current().cloned();
         let sources = self.sources.read(cx);

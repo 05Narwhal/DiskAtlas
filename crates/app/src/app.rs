@@ -628,6 +628,12 @@ impl Workspace {
             });
         }));
 
+        // The window in use was closed: the one that takes its place saves where it is, whether
+        // or not the system activates it.
+        let this = cx.weak_entity();
+        subscriptions.push(App::on_window_closed(cx, move |cx| {
+            this.update(cx, |this, cx| this.save_session_tabs(cx)).ok();
+        }));
         // Coming back to the window: a volume that changed meanwhile is read again, and the
         // system's reduced-motion setting is asked for again.
         subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
@@ -1762,17 +1768,40 @@ mod two_windows {
         assert!(saved(cx, "start.last").ends_with("right"));
         assert!(saved(cx, "start.tabs").ends_with("right"));
 
+        // What the window behind does on its own leaves the saved place alone.
+        let third = base.join("third");
+        std::fs::create_dir_all(&third).expect("a scratch folder");
+        first
+            .update(cx, |workspace, _, cx| {
+                workspace.open_host_folder(third.clone(), cx);
+            })
+            .expect("the window is open");
+        cx.run_until_parked();
+        for key in ["start.last", "start.tabs"] {
+            assert!(saved(cx, key).ends_with("right"), "{}", saved(cx, key));
+        }
+
         // Back to the first window: what is saved follows it.
         first
             .update(cx, |_, window, _| window.activate_window())
             .expect("the window is open");
         cx.run_until_parked();
         assert!(
-            saved(cx, "start.last").ends_with("left"),
+            saved(cx, "start.last").ends_with("third"),
             "{}",
             saved(cx, "start.last")
         );
-        assert!(saved(cx, "start.tabs").ends_with("left"));
+        assert!(saved(cx, "start.tabs").ends_with("third"));
+        // That window is closed: the one that takes its place is saved.
+        first
+            .update(cx, |_, window, _| window.remove_window())
+            .expect("the window is open");
+        cx.run_until_parked();
+        assert!(
+            saved(cx, "start.tabs").ends_with("right"),
+            "{}",
+            saved(cx, "start.tabs")
+        );
         std::fs::remove_dir_all(&base).ok();
     }
 }
