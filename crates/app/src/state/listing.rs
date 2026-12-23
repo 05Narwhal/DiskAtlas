@@ -50,7 +50,7 @@ use super::portable::PortableWriter;
 use super::selection::Selection;
 use super::settings::Settings;
 use super::sizes::{
-    LiveResolved, Mode, ResortGuard, SizeState, VISIBLE_MAX, VISIBLE_SETTLE, resolve_live,
+    LiveResolved, ResortGuard, SizeState, VISIBLE_MAX, VISIBLE_SETTLE, resolve_live, sizes_off,
 };
 use super::sources::{Availability, SourceId, SourceKind, Sources, SourcesEvent};
 use super::visibility::{Rule, Visibility};
@@ -1248,12 +1248,12 @@ impl Listing {
     }
 
     fn request_visible(&mut self, cx: &mut Context<Self>) {
-        if Mode::current(cx) == Mode::Off {
-            return;
-        }
         let Some((_, sizes, folder)) = self.host_ctx(cx) else {
             return;
         };
+        if sizes_off(Some(&sizes), cx) {
+            return;
+        }
         let mut names: Vec<String> = Vec::new();
         for position in self.visible.clone() {
             if names.len() >= VISIBLE_MAX {
@@ -2395,8 +2395,10 @@ impl Listing {
         // The writer of a phone's storage, or of a volume that writing is on for.
         let writer = sources.writer_of(id);
         let volume = writer.is_some_and(PortableWriter::is_volume);
+        let host = matches!(source.kind, SourceKind::Host);
         Some(SourceFacts {
-            host: matches!(source.kind, SourceKind::Host),
+            host,
+            sizes_off: host && sizes_off(self.hosts.get(&id).map(Arc::as_ref), cx),
             portable: matches!(source.kind, SourceKind::Portable { .. }) || volume,
             portable_write: writer.is_some_and(PortableWriter::writable),
             portable_delete: writer.is_some_and(PortableWriter::can_delete),

@@ -97,6 +97,9 @@ pub struct SourceFacts {
     pub portable_delete: bool,
     /// HFS, HFS+ or HFSX: offers "Mac path with colons".
     pub hfs_family: bool,
+    /// A folder of this computer where sizes are not measured by themselves: offers
+    /// "Calculate size".
+    pub sizes_off: bool,
     /// A volume of a disk or image that writing is on for: Rename is offered, and New folder,
     /// Paste and Delete go to the volume as they do on a phone or camera.
     pub writing: bool,
@@ -500,6 +503,10 @@ fn rows_menu(
     let mut place = Vec::new();
     if single && !in_search && source.host && first.is_some_and(|row| row.folder) {
         place.push(MenuItem::action("Pin to sidebar", context::PinFolder).icon(Icon::Pin));
+    }
+    // Where sizes are off (the setting, or a network drive), a folder is measured when asked.
+    if source.sizes_off && !in_search && rows.iter().any(|row| row.folder && !row.original) {
+        place.push(MenuItem::action("Calculate size", workspace::CalculateSize).icon(Icon::Drive));
     }
     // The map and the disk view show the folder shown: a search hit is not in it.
     if single && !in_search {
@@ -1012,6 +1019,7 @@ mod tests {
             portable_delete: false,
             hfs_family: hfs,
             writing: false,
+            sizes_off: false,
         }
     }
 
@@ -1077,6 +1085,21 @@ mod tests {
             in_search,
             compress_name: "Name".to_owned(),
         }
+    }
+
+    #[test]
+    fn calculate_size_is_offered_for_folders_only_where_sizes_are_off() {
+        let off = SourceFacts {
+            sizes_off: true,
+            ..source(true, false)
+        };
+        let offered = |source, row, in_search| {
+            menu(&rows(source, vec![row], in_search)).contains(&"Calculate size".to_owned())
+        };
+        assert!(offered(off, folder("a"), false));
+        assert!(!offered(off, file("a.txt"), false));
+        assert!(!offered(off, folder("a"), true));
+        assert!(!offered(source(true, false), folder("a"), false));
     }
 
     #[test]

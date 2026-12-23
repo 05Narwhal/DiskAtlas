@@ -1220,3 +1220,8 @@ Not changed, and looked at: the kinds table against R1's twelve tints (they matc
 
 - **R17.7:** custom icons go through the thumbnail pipeline (`state/thumbnails.rs`, `Origin`): a folder's `Icon\r` (looked up by name; no custom-icon flag is read, so every visible folder costs one failed lookup on the background executor, cached as absent), a package's `CFBundleIconFile` (`mac::bundle::icon_file_name`, plist over 1 MiB or a name with a separator or `..` is refused) A volume's `.VolumeIcon.icns` is not built: the sidebar draws no icons yet, so it waits for that design. A failure keeps the kind's glyph without a message.
 - **R17.8:** dropped as decision 35 allows; `finder_layout` is removed from the settings table (§ settings above and `state/settings.rs`).
+
+2026-12-23, lane C (Y5 C1), §3.2 and §6:
+
+- "Calculate size" is on the row menu of folders on this computer when sizes are off for the place (`state::sizes::sizes_off`): the setting, or a network or removable drive while "Network and removable drives" is off (removable drives were measured anyway until now; Julian, ask e1223211700121). It measures the selected folders only; such a drive gets a tree when asked, which is not watched, not saved and measures nothing else. Not on the menu in search results. No keyboard-settings command and no default key; the Menu key and Shift+F10 reach it.
+- Properties of a folder or a selection reads sizes where they are off: what was calculated shows, and opening Properties measures nothing.

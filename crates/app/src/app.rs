@@ -44,11 +44,11 @@ use crate::components::{
     toolbar::FilterRow,
 };
 use crate::keymap::workspace::{
-    CopyToComputer, EditPath, EjectDisk, FocusNext, FocusPrev, GoBack, GoForward, GoUp,
-    LeaveSearch, NewWindow, OpenImage, OpenImageFolder, OpenLogConsole, OpenSettings, Properties,
-    Refresh, Search as FocusSearch, ShowColumns, ShowIcons, ShowList, ShowOnDisk, ShowSpaceMap,
-    ToggleDetails, ToggleFullscreen, ToggleHidden, ToggleHiddenSidebar, ToggleSystemItems,
-    ToggleSystemVolumes,
+    CalculateSize, CopyToComputer, EditPath, EjectDisk, FocusNext, FocusPrev, GoBack, GoForward,
+    GoUp, LeaveSearch, NewWindow, OpenImage, OpenImageFolder, OpenLogConsole, OpenSettings,
+    Properties, Refresh, Search as FocusSearch, ShowColumns, ShowIcons, ShowList, ShowOnDisk,
+    ShowSpaceMap, ToggleDetails, ToggleFullscreen, ToggleHidden, ToggleHiddenSidebar,
+    ToggleSystemItems, ToggleSystemVolumes,
 };
 use crate::keymap::{context, file_list, pick, quick_look};
 use crate::state::settings::{SettingValue, Settings};
@@ -878,6 +878,11 @@ impl Workspace {
     }
 
     /// Ctrl+3: the folder as the space map.
+    /// "Calculate size" on the selected folders, where sizes are not measured by themselves.
+    fn calculate_size(&mut self, _: &CalculateSize, _: &mut Window, cx: &mut Context<Self>) {
+        self.sizes.update(cx, |sizes, cx| sizes.calculate(cx));
+    }
+
     fn show_space_map(&mut self, _: &ShowSpaceMap, window: &mut Window, cx: &mut Context<Self>) {
         self.view_state
             .update(cx, |view, cx| view.set_mode(ViewMode::SpaceMap, cx));
@@ -1441,6 +1446,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::show_list))
             .on_action(cx.listener(Self::show_icons))
             .on_action(cx.listener(Self::show_space_map))
+            .on_action(cx.listener(Self::calculate_size))
             .on_action(cx.listener(Self::show_columns))
             .on_action(cx.listener(Self::show_on_disk))
             .on_action(cx.listener(Self::toggle_details_action))

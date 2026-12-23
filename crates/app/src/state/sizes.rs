@@ -380,11 +380,6 @@ impl Mode {
             _ => Self::OpenFolders,
         }
     }
-
-    /// The mode in the app's settings; the default where there are none (tests).
-    pub fn current(cx: &App) -> Self {
-        Switches::current(cx).mode
-    }
 }
 
 /// The three settings the host sizes follow, as last seen.
@@ -416,6 +411,14 @@ impl Switches {
             Self::of,
         )
     }
+}
+
+/// True where folder sizes are not measured by themselves: the setting, or a network or removable
+/// drive while `folder_sizes_network` is off (its tree, if there is one, was made because the
+/// user asked). A folder there is measured by "Calculate size" (`r10-everyday.md` §3.2).
+pub fn sizes_off(tree: Option<&HostSizes>, cx: &App) -> bool {
+    let switches = Switches::current(cx);
+    switches.mode == Mode::Off || tree.is_none_or(|tree| tree.is_on_request() && !switches.network)
 }
 
 /// When each folder of a host source was last shown or reported changed, to apply
@@ -868,6 +871,8 @@ pub struct HostTrees {
     listed: Arc<Listed>,
     /// The host folder each window shows now.
     shown: HashMap<EntityId, (SourceId, PathBuf)>,
+    /// Folders asked for by "Calculate size" whose tree is still being made.
+    asked: HashMap<SourceId, Vec<PathBuf>>,
     /// The settings the host sizes follow, as last seen.
     switches: Switches,
     /// Numbers the watcher starts, so an answer for one that was replaced is dropped.
@@ -953,6 +958,7 @@ impl HostTrees {
             hosts: HashMap::new(),
             listed,
             shown: HashMap::new(),
+            asked: HashMap::new(),
             switches: Switches::current(cx),
             watcher_serial: 0,
             unsaved: HashSet::new(),
@@ -1021,6 +1027,42 @@ impl HostTrees {
         }
     }
 
+    /// "Calculate size": the user asked for the folders `dirs` of `source`, so they are measured
+    /// where sizes are off, a network drive included.
+    pub fn calculate(&mut self, source: SourceId, dirs: Vec<PathBuf>, cx: &mut Context<Self>) {
+        match self.hosts.get(&source) {
+            Some(HostSlot::Ready(table)) => {
+                let (sizes, gate) = (Arc::clone(&table.sizes), Arc::clone(&table.gate));
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .spawn(async move {
+                            let _turn = lock(&gate);
+                            for dir in &dirs {
+                                // The tree would take a link or a file for a folder.
+                                if !std::fs::symlink_metadata(dir).is_ok_and(|at| at.is_dir()) {
+                                    continue;
+                                }
+                                #[cfg(feature = "test-driver")]
+                                if !crate::platform::test_pipe::scans(Some(dir)) {
+                                    continue;
+                                }
+                                sizes.request(dir, Priority::Listed);
+                            }
+                        })
+                        .await;
+                    this.update(cx, |_, cx| cx.emit(HostTreesEvent::Measured { source }))
+                        .ok();
+                })
+                .detach();
+            }
+            Some(HostSlot::Creating) => self.asked.entry(source).or_default().extend(dirs),
+            Some(HostSlot::Skipped) | None => {
+                self.asked.entry(source).or_default().extend(dirs);
+                self.create_host(source, cx);
+            }
+        }
+    }
+
     /// Creates the tree of `source` on the background executor: it asks the drive's type, which
     /// reads the system, and the engine reads the root's device.
     fn create_host(&mut self, source: SourceId, cx: &mut Context<Self>) {
@@ -1036,7 +1078,11 @@ impl HostTrees {
         crate::state::index_trace::line(|| {
             format!("host sizes tree created for {}", root.display())
         });
-        let network_ok = self.switches.network;
+        // Saved numbers of such a drive are read again in full, so only when it is measured.
+        let network_on = self.switches.network;
+        // A network share or an optical drive; asked of memory.
+        let away = self.sources.read(cx).is_hang_prone(source);
+        let network_ok = network_on || self.asked.contains_key(&source);
         let load_saved = self.switches.mode != Mode::Off;
         let fanout = Arc::clone(&self.fanout);
         cx.spawn(async move |this, cx| {
@@ -1048,32 +1094,40 @@ impl HostTrees {
                     // share: both run on the network pool with a limit (Y5 S2b). A drive that
                     // does not answer gets no tree.
                     let probe_place = place.clone();
-                    let (network, serial) = crate::platform::guarded::run(
+                    let (network, removable, serial) = crate::platform::guarded::run(
                         crate::platform::guarded::Class::Network,
                         crate::platform::guarded::NETWORK_LIMIT,
                         move || {
                             (
                                 is_network_drive(&probe_place),
+                                disk_atlas_lib::io::device::on_removable_disk(&probe_place),
                                 crate::platform::volume::serial(&probe_place),
                             )
                         },
                     )
                     .done()?;
-                    if !network_ok && network {
+                    // Measured only when asked while the setting is off.
+                    let on_request = network || removable || away;
+                    if !network_ok && on_request {
                         return None;
                     }
                     // A share that stops answering must not hold the tree's workers or the
                     // caller of `invalidate`: a remote tree gives up on a read that makes no
                     // progress (Y5 S2b).
                     let on_change = Box::new(move || fanout.changed(source));
-                    let sizes = Arc::new(if network {
+                    let mut sizes = if network {
                         HostSizes::new_remote(place.clone(), on_change)
                     } else {
                         HostSizes::new(place.clone(), on_change)
-                    });
+                    };
+                    if on_request {
+                        sizes = sizes.only_on_request();
+                    }
+                    let sizes = Arc::new(sizes);
                     // The saved numbers show at once; the quiet walk in `host_created` corrects
                     // them. A drive whose serial is unknown or changed loads nothing.
                     let seeded = load_saved
+                        && (!on_request || network_on)
                         && serial
                             .and_then(|serial| saved_sizes::load(&place, serial))
                             .is_some_and(|saved| sizes.seed(&saved));
@@ -1105,6 +1159,7 @@ impl HostTrees {
             seeded,
         }) = made
         else {
+            self.asked.remove(&source);
             if still_wanted {
                 tracing::debug!(root = %root.display(), "folder sizes are not measured on this drive");
                 self.hosts.insert(source, HostSlot::Skipped);
@@ -1113,6 +1168,7 @@ impl HostTrees {
         };
         if !still_wanted {
             // The source went away while the tree was being made.
+            self.asked.remove(&source);
             retire(sizes, None, cx);
             return;
         }
@@ -1150,6 +1206,9 @@ impl HostTrees {
         for (window, dir) in windows {
             self.measure(window, source, dir, cx);
         }
+        if let Some(dirs) = self.asked.remove(&source) {
+            self.calculate(source, dirs, cx);
+        }
     }
 
     /// The windows that show a folder of `source`, with the folder.
@@ -1172,7 +1231,6 @@ impl HostTrees {
         dir: PathBuf,
         cx: &mut Context<Self>,
     ) {
-        let mode = self.switches.mode;
         let others: Vec<PathBuf> = self
             .shown
             .iter()
@@ -1181,6 +1239,12 @@ impl HostTrees {
             .collect();
         let Some(HostSlot::Ready(table)) = self.hosts.get_mut(&source) else {
             return;
+        };
+        // A tree made for "Calculate size" is measured only as asked.
+        let mode = if table.sizes.is_on_request() && !self.switches.network {
+            Mode::Off
+        } else {
+            self.switches.mode
         };
         let stale = lock(&table.validated).touch(&dir, Instant::now());
         let mut plan = plan(mode, &table.root, &dir, stale);
@@ -1236,7 +1300,9 @@ impl HostTrees {
         let Some(HostSlot::Ready(table)) = self.hosts.get_mut(&source) else {
             return;
         };
-        if !matches!(table.watcher, WatcherSlot::Off | WatcherSlot::Failed) {
+        // Nothing is watched on a drive that is not measured.
+        let unmeasured = table.sizes.is_on_request() && !self.switches.network;
+        if unmeasured || !matches!(table.watcher, WatcherSlot::Off | WatcherSlot::Failed) {
             return;
         }
         self.watcher_serial += 1;
@@ -1357,6 +1423,11 @@ impl HostTrees {
             // A drive that was skipped is asked again.
             self.hosts
                 .retain(|_, slot| !matches!(slot, HostSlot::Skipped));
+            if now.network && now.watch {
+                for id in self.hosts.keys().copied().collect::<Vec<_>>() {
+                    self.start_watcher(id, cx);
+                }
+            }
         }
         if now.network != before.network || now.mode != before.mode {
             for (window, (source, dir)) in self.shown.clone() {
@@ -1370,7 +1441,9 @@ impl HostTrees {
     fn mark_unsaved(&mut self, source: SourceId, cx: &mut Context<Self>) {
         let saveable = matches!(
             self.hosts.get(&source),
-            Some(HostSlot::Ready(table)) if table.serial.is_some()
+            Some(HostSlot::Ready(table))
+                if table.serial.is_some()
+                    && (self.switches.network || !table.sizes.is_on_request())
         ) && self.switches.mode != Mode::Off;
         if !saveable {
             return;
@@ -1606,6 +1679,28 @@ impl Sizes {
                 self.shown = None;
                 self.trees.update(cx, |trees, _| trees.unshown(window));
             }
+        }
+    }
+
+    /// "Calculate size": measures the folders selected in the folder of this computer shown.
+    pub fn calculate(&mut self, cx: &mut Context<Self>) {
+        let listing = self.listing.read(cx);
+        let Some((source, ..)) = listing.host_view_key() else {
+            return;
+        };
+        let Some(folder) = listing.host_folder_path(cx) else {
+            return;
+        };
+        let dirs: Vec<PathBuf> = listing
+            .selected_positions(usize::MAX)
+            .into_iter()
+            .filter_map(|position| listing.row(position))
+            .filter(|row| row.entry.is_browsable())
+            .map(|row| folder.join(row.entry.name))
+            .collect();
+        if !dirs.is_empty() {
+            self.trees
+                .update(cx, |trees, cx| trees.calculate(source, dirs, cx));
         }
     }
 
@@ -2511,6 +2606,36 @@ mod tests {
             assert_eq!(tree.state(&env.dir.join("sub")), HostState::Unknown);
             assert_eq!(tree.state(&env.dir), HostState::Unknown);
             env.finish(cx);
+        }
+
+        #[gpui::test]
+        fn calculate_size_measures_only_the_selected_folder_with_sizes_off(
+            cx: &mut TestAppContext,
+        ) {
+            let folders = [("sub", 1000), ("other", 5)];
+            let env = open(cx, "sizes-asked", &[], &folders, true, "off");
+            wait_for(cx, "the folder to load", |cx| env.ready(cx, 2));
+            wait_for(cx, "the tree", |cx| env.tree(cx).is_some());
+            env.select(cx, &["sub"]);
+            cx.update(|cx| env._sizes.update(cx, |sizes, cx| sizes.calculate(cx)));
+            wait_for(cx, "the asked folder's size", |cx| {
+                env.size(cx, "sub") == Some(SizeState::Exact(1000))
+            });
+            assert_eq!(env.size(cx, "other"), Some(SizeState::Unknown));
+            env.finish(cx);
+        }
+
+        #[gpui::test]
+        fn a_drive_measured_on_request_reads_as_sizes_off_until_the_setting_is_on(
+            cx: &mut TestAppContext,
+        ) {
+            cx.update(|cx| {
+                cx.set_global(Settings::defaults());
+                let tree = HostSizes::new(std::env::temp_dir(), Box::new(|| {})).only_on_request();
+                assert!(sizes_off(Some(&tree), cx));
+                Settings::set(cx, "folder_sizes_network", SettingValue::Bool(true));
+                assert!(!sizes_off(Some(&tree), cx));
+            });
         }
 
         #[gpui::test]

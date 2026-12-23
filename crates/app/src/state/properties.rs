@@ -58,7 +58,7 @@ use crate::state::navigation::{Crumb, Location, Navigation};
 use crate::state::permissions::{Ancestor, Lookup, permissions_with_security};
 use crate::state::search::Search;
 use crate::state::settings::{SettingValue, Settings};
-use crate::state::sizes::{Mode, SizeState, Sizes, size_text};
+use crate::state::sizes::{SizeState, Sizes, size_text, sizes_off};
 use crate::state::sources::{
     Availability, Disk, DiskId, Source, SourceGroup, SourceId, SourceKind, Sources,
 };
@@ -1582,16 +1582,14 @@ impl Properties {
         let Some(totalling) = &mut self.totalling else {
             return;
         };
-        if totalling.asking
-            || totalling.measure.folders.is_empty()
-            // The tree is there with measuring off too, and would still walk what it is asked.
-            || Mode::current(cx) == Mode::Off
-        {
+        if totalling.asking || totalling.measure.folders.is_empty() {
             return;
         }
         let Some(tree) = self.env.sizes.read(cx).host(totalling.source) else {
             return;
         };
+        // Where sizes are off the tree is only read: what "Calculate size" measured shows.
+        let off = sizes_off(Some(&tree), cx);
         totalling.asking = true;
         let folders = totalling.measure.folders.clone();
         self.spawn(
@@ -1608,15 +1606,24 @@ impl Properties {
                         if !crate::platform::test_pipe::scans(Some(path)) {
                             return None;
                         }
-                        tree.request(path, Priority::Visible);
+                        if !off {
+                            tree.request(path, Priority::Visible);
+                        } else if tree.state(path) == disk_atlas_lib::sizes::SizeState::Unknown {
+                            // A total would leave this folder out.
+                            return None;
+                        }
                         tree.dir(path)
                     })
                     .collect();
                 (tree, dirs)
             },
-            |this, (tree, dirs), _, _| {
-                if let (Some(totalling), Some(dirs)) = (&mut this.totalling, dirs) {
-                    totalling.asked = Some((tree, dirs));
+            move |this, (tree, dirs), _, _| {
+                if let Some(totalling) = &mut this.totalling {
+                    match dirs {
+                        Some(dirs) => totalling.asked = Some((tree, dirs)),
+                        // Not calculated yet: look again when the sizes change.
+                        None => totalling.asking = !off,
+                    }
                 }
                 this.show_totals();
             },

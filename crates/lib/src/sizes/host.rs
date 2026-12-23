@@ -2107,6 +2107,8 @@ struct Workers {
 pub struct HostSizes {
     inner: Arc<Inner>,
     workers: Mutex<Workers>,
+    /// See [`Self::only_on_request`].
+    on_request: bool,
 }
 
 impl HostSizes {
@@ -2129,6 +2131,18 @@ impl HostSizes {
                 ..Config::standard()
             },
         )
+    }
+
+    /// Tags the tree of a drive the app measures only when asked (a network or removable drive
+    /// while its setting is off). The tree itself behaves no differently.
+    pub fn only_on_request(mut self) -> Self {
+        self.on_request = true;
+        self
+    }
+
+    /// True for a tree tagged by [`Self::only_on_request`].
+    pub fn is_on_request(&self) -> bool {
+        self.on_request
     }
 
     /// Folder reads given up on so far because they made no progress (a dead share or disk).
@@ -2161,6 +2175,7 @@ impl HostSizes {
                 #[cfg(test)]
                 seam: config.seam,
             }),
+            on_request: false,
             workers: Mutex::new(Workers::default()),
         }
     }

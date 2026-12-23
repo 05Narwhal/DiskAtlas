@@ -798,6 +798,7 @@ pub mod workspace {
             ShowIcons,
             /// Show the folder as the space map (Ctrl+3).
             ShowSpaceMap,
+            CalculateSize,
             /// Show the folder as columns (Ctrl+Shift+4).
             ShowColumns,
             /// Open the disk view in Layout mode: where the selected file lies on the disk.

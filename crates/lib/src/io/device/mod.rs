@@ -206,6 +206,35 @@ pub fn load_media(path: &Path) -> Result<()> {
     }
 }
 
+/// True when the drive or mount holding `root` is a removable one (removable media, or attached
+/// over USB). False when that cannot be told, as for a network path. Blocking: it asks the
+/// drives.
+pub fn on_removable_disk(root: &Path) -> bool {
+    let Ok(disks) = list() else {
+        return false;
+    };
+    // Windows answers by drive letter, the others by mount point; each is empty on the other.
+    let letters = host_volumes().unwrap_or_default();
+    let mut mounts = Vec::new();
+    for disk in &disks {
+        let by_letter = letters.iter().filter(|volume| volume.disk == disk.path);
+        mounts.extend(by_letter.map(|volume| (volume.root.clone(), disk.removable)));
+        let points = mounted_volumes(&disk.path).unwrap_or_default();
+        let points = points.into_iter().filter_map(|volume| volume.mount_point);
+        mounts.extend(points.map(|point| (point, disk.removable)));
+    }
+    removable_at(root, &mounts)
+}
+
+/// Whether the mount holding `root` (the deepest that does) is on a removable disk.
+fn removable_at(root: &Path, mounts: &[(PathBuf, bool)]) -> bool {
+    mounts
+        .iter()
+        .filter(|(at, _)| root.starts_with(at))
+        .max_by_key(|(at, _)| at.as_os_str().len())
+        .is_some_and(|&(_, removable)| removable)
+}
+
 /// A host volume (a drive letter on Windows) and the physical disk it lives on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -574,6 +603,17 @@ mod tests {
     use super::*;
     use crate::error::Error;
     use std::cell::Cell;
+
+    #[test]
+    fn the_deepest_mount_decides_whether_a_path_is_on_a_removable_disk() {
+        let mounts = [
+            (PathBuf::from("/"), false),
+            (PathBuf::from("/media/stick"), true),
+        ];
+        assert!(removable_at(Path::new("/media/stick/photos"), &mounts));
+        assert!(!removable_at(Path::new("/home/a"), &mounts));
+        assert!(!removable_at(Path::new("elsewhere"), &mounts));
+    }
 
     fn pattern(len: usize) -> Vec<u8> {
         (0..len).map(|i| (i * 7 + i / 251) as u8).collect()
