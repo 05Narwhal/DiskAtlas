@@ -416,3 +416,38 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
 NEXT: L7
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+## L7 (2026-12-23): XFS reads a log Linux wrote; unit done
+
+`atlas-xfs` `main` is fast-forwarded to `4851b91` (from `5c5c6e1`, nothing pushed). App: `docs/capabilities.md` XFS read Journal cell regenerated (now `generated images`).
+
+**Done**
+- **Kernel log replay on read** (version 5, internal log): buffer, inode, inode chunk and intent items, merged in memory (`src/write/recover.rs`). Cancelled buffers are left out, a newer object on disk is kept, records at the head that are not whole are trimmed. An unfinished block mapping, attribute or exchange intent is `Partial`. The writer still refuses such a log.
+- **Oracle**: 34 of 35 QEMU crash images (`X:\disk-atlas-testing\y5-l\xfs-log\`: `mk.sh`, `changes-*.sh`, `derive.py`) show what kernel 7.2 shows after its own recovery, including bigtime/nrext64 off, 16 KiB folder blocks, 256 KiB log buffers and wrapped logs; the 35th ends inside a block mapping change and reads as `Partial`, as intended. Two images the kernel refuses to mount read as `NotReplayed`.
+- **Measured rules to remember**: kernel 7.2 trims a damaged record only among the last eight (the 9th: "failed to locate log tail"), so we do the same. A record's CRC covers `ceil(h_len / 32 KiB) - 1` extended headers of 260 bytes, not all of them. After a replay the superblock's free count is stale; it is summed from the AGF headers, which gave the kernel's figure on seven of seven.
+- **From the commit-time advisor call**, all fixed with tests: a damaged record far back was trimmed silently; a second transaction starting in the same record lost its change to an inode; the saved-index identity did not move with the replay; the memory cap counted sectors, not bytes.
+- **Gates**: fmt, clippy `-D warnings` (all targets and features, and `--lib`), `cargo test --all-features` (78 passed, 12 ignored). Fuzz 601 s each, no finding: `xfs_log` 81 198 runs, `xfs_write` 16 238 (on `c7ba564`; the two commits after it change tests only).
+
+**Left on disk**: nothing new from this unit but its scripts and `xfs-log\pk\`; L1's `~/y5l-fuzz/ext` (5.2 GB) and L2's `y5-l\btrfs\img` (4.1 GB) are still there.
+
+**Open.**
+
+- missing: ext fast-commit replay (pending fast commits are `JournalState::Partial`) -> L8
+- missing: repair inside a confirmed write for ext and XFS -> L8
+- missing: XFS default ACL inheritance; XFS attribute node form; F2FS writing over `fsync`'d files; the app's Realtime device inside an unlocked encrypted volume; RAID6 rebuild with two devices missing; ext `ea_inode` values -> L9
+- missing: ext writing with an external journal or a journal that has the fast-commit feature (refused) -> L9
+- missing: the app mounts one Btrfs device only: multi-device sets are not assembled and a degraded or stale set is not shown -> L9
+- unverified: a stale Btrfs device holding an older valid block of data with no checksum is read without a warning -> L9
+- missing: F2FS `lookup` by the shown name does not find a name that is not UTF-8 -> L9
+- unverified: the cost of the F2FS roll-forward walk on a large volume is not measured; the stale-checkpoint repair not seen through the app's journal -> L9
+- missing: XFS `health()` must take "can be written" from the writer's own decision: `Replayed` now covers our log (writable) and Linux's (refused) -> L6
+- missing: F2FS and Btrfs cannot rename one name of a file with several (lane N is adding `rename_name`) -> N5c
+- missing: Btrfs multi-device writing; Btrfs snapshot create, delete and rollback; XFS realtime writing (the plan makes each conditional on being safe or small; none is) -> Z
+- missing: fscrypt (ext4, F2FS): a documented limit, noted for Y6 -> Julian e1223160313c41
+- missing: XFS version 4 and external logs are reported, not replayed (the capability note says so) -> Z
+- unverified: XFS replay paths no kernel image reached: an unfinished attribute or exchange intent, a folder block logged in two places, `xfs_fsr` owner changes (each reads as `Partial`), a record split over the end of the log, a second transaction starting in one record (crafted test only); the sequence-number skip is proven by crafted tests only; replay on a real device -> Z
+- unverified: Btrfs log replay of older kernels' logs (reported, not replayed); replay on a real device -> Z
+- unverified: XFS: no regression test for trimming a half-written record that starts at log block 0 (it needs a wrapped log fixture; before the fix such a volume read as `NotReplayed`, no wrong data) -> Z
+
+NEXT: L8
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
