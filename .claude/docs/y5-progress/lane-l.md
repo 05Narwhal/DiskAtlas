@@ -296,34 +296,36 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 NEXT: L3
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
-## L3 (2026-12-23, session 3): XFS realtime read and two refusal tests; merged; unit done
+## L3 (2026-12-23, session 3): XFS realtime read, in the app too; two refusal tests; merged; unit done
 
-The crashed session left the realtime read **committed** (`2e2921e`, `a066f32` on `atlas-xfs` `y5-l`), fuzzed but not merged or recorded. `atlas-xfs` `main` is now fast-forwarded to `d894d0b`.
+The crashed session left the realtime read **committed** (`2e2921e`, `a066f32` on `atlas-xfs` `y5-l`), fuzzed but not merged or recorded. `atlas-xfs` `main` is now fast-forwarded to `52f8a4f`. App commits `4fb160e9`, `b89ec785`.
 
 **Done**
 - **Realtime volume read**: `mount_with_realtime(data, Some(rt))` reads realtime files (holes, unwritten extents; fixtures `rt_data` / `rt_dev`, kernel-made). `mount` alone refuses a realtime file by name; the writer refuses the whole volume and writes nothing (`a_volume_with_a_realtime_section_is_refused_for_writing_and_left_untouched`).
+- **Realtime files in the app** (Julian's "Fix now" on the first hand-off): an XFS volume with a realtime section says so in the footer and its menu has **Realtime device**, listing the unrecognised volumes large enough to be it. The pick opens both for reading only with `mount_with_realtime`, ticks the device, refreshes the preview and drops the thumbnails made before (a picture refused before the pick would have kept its plain icon). Tests `a_picked_realtime_device_opens_the_realtime_files`, `a_volume_with_a_realtime_section_lists_what_can_be_the_device`, `a_forgotten_source_is_asked_for_again`. Seen in the running window on the kernel-made fixtures, dark and light, also with the file selected before the pick (cloaked test-pipe instance, scratch profile): `X:\disk-atlas-testing\y5-l\xfs\shots\`. Outside lane L's files: small edits in `components/sidebar.rs`, `app.rs`, `state/thumbnails.rs`, `state/index_store.rs`, and `atlas-xfs` `test-util` as an app dev-dependency.
 - **Log header search bounded** (`write/log.rs` `MAX_SEARCH`): the previous session measured 0.5 s for 1.5 GB of zeros before the bound (code comment; not re-measured). New test `a_record_header_beyond_the_search_bound_is_not_taken` (fails with the bound removed).
 - **Attribute list too large for one leaf** (node form, not written): refused, nothing written, list and check unchanged: `an_attribute_list_too_large_for_a_leaf_is_refused_and_nothing_changes`.
 - **A2's carried test** (a log only Linux can replay is refused): `a_volume_with_a_log_only_linux_can_replay_is_refused_and_left_untouched`.
-- **Fuzz** (10 min each, no finding): `xfs_log` 209090 and `xfs_write` 11782 runs on the `2e2921e` tree, `xfs_mount` 322211 runs after `a066f32`. The two commits after that add tests and capability text only.
+- **Fuzz** (10 min each, no finding): `xfs_log` 209090 and `xfs_write` 11782 runs on the `2e2921e` tree, `xfs_mount` 322211 runs after `a066f32`. The later commits add tests, test images behind `test-util` and capability text only.
 - **Capability page**: XFS rows only (Multi-device read and write, the attribute limit, realtime in the limits).
 
-**Gates**: fmt, clippy `-D warnings` all targets all features and `--lib`, 65 lib tests and the capabilities test; app: capability tests 7, XFS tests 4 (1 ignored). The app tests did not compile against the working copy of `atlas-spaces` (lane W's uncommitted change), so they ran against its commit `5f6737a` through a temporary worktree (removed; `Cargo.toml` restored).
+**Limits of the app flow**: nothing on a realtime device says whose it is, so a wrong device that is large enough is accepted and its files read as other bytes (the footer says to pick another). A volume some format recognises (an old signature left on it) is not offered. The pick is not kept: after the app restarts or the disk is read again it is made again.
 
-**Test data**: deleted this unit's XFS images, XFS fuzz corpus and build (WSL), the frozen fuzz worktree, `atlas-xfs-y5l/target` and the app worktree's `target`; scripts, reports and logs kept.
+**Gates**: `atlas-xfs`: fmt, clippy `-D warnings` all targets all features and `--lib`, 65 lib tests (11 ignored) and the capabilities test. App, on the final tree: fmt, clippy `-D warnings` all targets all features, `disk-atlas` 1586 passed (27 ignored); `disk-atlas-lib` 860 passed (73 ignored) against lane W's committed `atlas-spaces` (`15714fa`). One earlier full app run had 3 failures in `state::sizes::tests::live` (filesystem watchers, under load); those tests passed alone and in the later full runs.
+
+**Test data**: deleted this unit's XFS images, the WSL XFS fuzz corpus and build, the frozen fuzz worktree and both worktrees' `target` folders; shots, scripts, reports and logs kept. L1's and L2's data is still there (below).
 
 **Open.**
 
 - missing: XFS attribute node form is not written (hundreds of attributes, or about 140 hard links with parent pointers) -> L5
-- missing: the app never calls `mount_with_realtime`, so realtime files are refused by name in the app; a classic realtime device has no superblock to find it by (checked on the `rt_dev` fixture: file data starts at byte 0), so this needs a "choose the device" flow (adding it is a scope decision for Julian) -> Z
 - unverified: kernel `getfacl` on an ACL image our writer made (WSL root blocked; make a plain copy of `x_attr5` with `src/fixtures/make_attr_fixtures.sh`, root in WSL, then `XFS_ACL_IMAGE=<copy> cargo test --lib acls_on_an_image -- --ignored`) -> Z
 - missing: a new XFS file does not inherit its folder's default ACL -> L5
 - missing: replay of a log the kernel wrote -> L5
 - missing: XFS repair inside a confirmed write -> L5
 - missing: XFS realtime writing -> L5
+- missing: the app offers no Realtime device for XFS inside an unlocked encrypted volume (`finish_unlock` records no realtime size; from the code, not tried) -> L5
 - missing: XFS `capabilities()`, `volume_uuid()`, `link_count()`, `health()` on the trait -> L6
-- unverified: `disk-atlas-lib` tests against lane W's finished `atlas-spaces` change (`testing::Plan` gained `cache` and `thin`) -> W
-- missing: L1's and L2's test data is still there (`y5-l\ext` 1.9 GB, `y5-l\btrfs` 5.1 GB; WSL `~/y5l-fuzz` about 7 GB) -> Z
+- missing: L1's and L2's test data is still there: `X:\disk-atlas-testing\y5-l\ext\*.img` and `ext\rerun\*.img` (ext folder 1.9 GB), `btrfs\img` 4.1 GB, `btrfs\writecheck` 1.1 GB, `seed.img`, and about 7 GB of fuzz corpora, seeds and builds in WSL `~/y5l-fuzz`; also a 1.1 MB XFS corpus in `y5-l\fuzz`. The auto mode check refused the deletion, so it needs Julian's approval -> Z
 
 NEXT: L4
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
