@@ -338,10 +338,17 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: medium
 - **Checks:** the harness now chains the HFSX volume as a Mac does (`tools/y5/hfs-chain.py`) and passes on all four; `fsck.hfsplus` judges the chain. Crash cuts over the initialisation; `hfsplus_write` extended to the linked names, 601 s, 8,023 runs, no finding; 372 tests, clippy clean; release row updated. Crate `main` is at 554007a. App commit ff0d1f15.
 - **Not done:** the writer and journal changes had no advisor review (no advisor tool in this session).
 
+**Second "fix now" (e1223140511748, 2026-12-23): renaming one name of a hard-linked file on NTFS, ext and XFS.**
+- ext (470794f) and XFS (6b6a1c5) renamed whichever name the listing had noted last. NTFS did not act on a wrong name (the earlier note was wrong): it refused to rename a linked file at all. All three now implement `rename_name` (NTFS 1458d16), so the app renames the name picked.
+- **`chkdsk` caught a bug our checker passed:** the first NTFS version gave each renamed name an 8.3 short name, three on one file, and `chkdsk` failed the Windows-made image. A linked file's new name now takes a short name only from the name it replaces; second run clean (admin jobs e1223142902d82, e1223143110264).
+- **Checks:** NTFS 354 tests with crash cuts, ext 123, XFS 66; clippy and fmt clean; fuzz `ntfs_write` 175,208 runs and `xfs_write` 6,963 runs, no finding (10 minutes each; ext's write target does not reach the by-name lookup). Release rows updated.
+
 **Open.**
-- unverified: HFS+ journal replay, journal initialisation and names above U+FFFF have no outside judge without a Mac (Linux's driver only confirms what it can read) -> Z (no-Mac list)
+- unverified: HFS+ journal replay, journal initialisation and names above U+FFFF have no outside judge without a Mac (Linux's driver only confirms what it can read) -> Z
 - unverified: resource forks were not on the Linux-made volumes, so writes of them have `fsck` as their only outside check -> N5
-- bug: renaming a hard-linked file acts on another name than the one picked: NTFS takes its first name, ext and XFS whichever name the listing last noted; none implements `rename_name` yet (the trait and the app's call exist) -> N5
+- missing: APFS and UDF refuse to rename a file that has several names (they have no `rename_name`); nothing acts on a wrong name there -> N5
+- missing: F2FS and Btrfs refuse the same way -> L5
+- missing: `atlas-ntfs` `check` does not report a second short name on a linked file, which `chkdsk` does -> N5
 
 ```
 NEXT: N5
