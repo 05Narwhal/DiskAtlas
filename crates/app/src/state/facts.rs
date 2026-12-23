@@ -27,7 +27,7 @@ use disk_atlas_lib::fs::{
 };
 use disk_atlas_lib::mac::xattr::MacAttributes;
 use disk_atlas_lib::partition::Scheme;
-use disk_atlas_lib::sizes::{ClassBytes, Totals};
+use disk_atlas_lib::sizes::{ClassBytes, SizeState as HostState, Totals};
 use gpui::SharedString;
 
 use crate::components::storage_bar::{legend, piece_name};
@@ -816,6 +816,72 @@ fn capitalised(text: &str) -> String {
 /// A size row: "18.2 GB (19,540,221,184 bytes)", copying the bare digit count.
 fn size_fact(label: &'static str, bytes: u64) -> Fact {
     Fact::new(label, size_with_bytes(bytes)).copying(bytes.to_string())
+}
+
+/// What General adds up for a folder on this computer or for several items: what is already
+/// known, and the folders the host's size tree measures.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Measure {
+    /// The selected files and folders themselves, and what lies in folders whose totals the
+    /// listing held.
+    pub known: Totals,
+    /// The folders on this computer whose contents are still to be added.
+    pub folders: Vec<std::path::PathBuf>,
+}
+
+/// `known` with the measured folders' contents: one that is not measured makes the total
+/// unknown, one still being measured makes it running, one not wholly read a lower bound.
+pub fn combined_total(known: Totals, measured: impl IntoIterator<Item = HostState>) -> HostState {
+    let mut total = known;
+    let (mut running, mut at_least) = (false, false);
+    for state in measured {
+        let inside = match state {
+            HostState::Unknown => return HostState::Unknown,
+            HostState::Running(totals) => {
+                running = true;
+                totals
+            }
+            HostState::Exact(totals) => totals,
+            HostState::AtLeast(totals) => {
+                at_least = true;
+                totals
+            }
+        };
+        total.bytes = total.bytes.saturating_add(inside.bytes);
+        total.files = total.files.saturating_add(inside.files);
+        total.folders = total.folders.saturating_add(inside.folders);
+    }
+    if running {
+        HostState::Running(total)
+    } else if at_least {
+        HostState::AtLeast(total)
+    } else {
+        HostState::Exact(total)
+    }
+}
+
+/// Puts the size (under `label`) and "Contains" for `total` after the first row of General, in
+/// place of any there: an ellipsis after a total still being counted, "over" before a lower bound, and
+/// neither row when it is unknown.
+pub fn set_total(rows: &mut Vec<Fact>, label: &'static str, total: HostState) {
+    rows.retain(|fact| fact.label != label && fact.label != "Contains");
+    let facts = match total {
+        HostState::Unknown => return,
+        HostState::Exact(totals) => [
+            size_fact(label, totals.bytes),
+            Fact::new("Contains", contains_text(totals)),
+        ],
+        HostState::Running(totals) => [
+            Fact::new(label, format!("{}\u{2026}", format::size(totals.bytes))),
+            Fact::new("Contains", format!("{}\u{2026}", contains_text(totals))),
+        ],
+        HostState::AtLeast(totals) => [
+            Fact::new(label, format!("over {}", format::size(totals.bytes))),
+            Fact::new("Contains", format!("over {}", contains_text(totals))),
+        ],
+    };
+    let at = rows.len().min(1);
+    rows.splice(at..at, facts);
 }
 
 /// "2,140 files, 96 folders"; "1 file", "1 folder".
@@ -2590,6 +2656,73 @@ mod tests {
         );
         assert_eq!(scheme_name(Scheme::Mbr), "Master Boot Record");
         assert_eq!(scheme_name(Scheme::Apm), "Apple partition map");
+    }
+
+    #[test]
+    fn a_folder_total_still_being_counted_is_never_shown_as_exact() {
+        let inside = Totals {
+            bytes: 10,
+            files: 1,
+            folders: 0,
+        };
+        let known = Totals {
+            bytes: 5,
+            files: 2,
+            folders: 1,
+        };
+        let sum = Totals {
+            bytes: 15,
+            files: 3,
+            folders: 1,
+        };
+        let (exact, part) = (HostState::Exact(inside), HostState::AtLeast(inside));
+        assert_eq!(combined_total(known, [exact]), HostState::Exact(sum));
+        assert_eq!(combined_total(known, [part]), HostState::AtLeast(sum));
+        assert!(matches!(
+            combined_total(known, [part, HostState::Running(inside)]),
+            HostState::Running(_)
+        ));
+        assert_eq!(
+            combined_total(known, [exact, HostState::Unknown]),
+            HostState::Unknown
+        );
+
+        let mut state = SectionState::Ready(vec![
+            Fact::new("Kind", "Folder"),
+            Fact::new("Where", "Photos"),
+        ]);
+        for (total, size, contains) in [
+            (
+                HostState::Running(sum),
+                "15 bytes\u{2026}",
+                "3 files, 1 folder\u{2026}",
+            ),
+            (
+                HostState::AtLeast(sum),
+                "over 15 bytes",
+                "over 3 files, 1 folder",
+            ),
+            (HostState::Exact(sum), "15 bytes", "3 files, 1 folder"),
+        ] {
+            let SectionState::Ready(rows) = &mut state else {
+                panic!("ready")
+            };
+            set_total(rows, "Size", total);
+            assert_eq!(
+                pairs(&state),
+                [
+                    ("Kind", "Folder"),
+                    ("Size", size),
+                    ("Contains", contains),
+                    ("Where", "Photos")
+                ]
+            );
+        }
+        let SectionState::Ready(rows) = &mut state else {
+            panic!("ready")
+        };
+        set_total(rows, "Size", HostState::Unknown);
+        assert_eq!(pairs(&state), [("Kind", "Folder"), ("Where", "Photos")]);
     }
 
     #[test]

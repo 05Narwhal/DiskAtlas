@@ -38,6 +38,7 @@ use disk_atlas_lib::search::{HEAD, HitOrder, Hits, Index, order_hits};
 use disk_atlas_lib::sizes::{HostSizes, IndexSizes, Priority, Totals};
 use gpui::{App, Context, Entity, EventEmitter, SharedString, Subscription, Task};
 
+use super::facts::Measure;
 use super::loader::{Loader, Outcome, RowSource, Rows, Step, sort_rows_visible};
 use super::menus::SourceFacts;
 use super::name_match::NameMatcher;
@@ -1037,6 +1038,47 @@ impl Listing {
             }
         }
         Some(total)
+    }
+
+    /// What the selected rows add up to, for Properties: a folder on this computer is left to
+    /// its size tree. `None` in search results, or when a folder inside a disk has no total.
+    /// Only reads memory.
+    pub fn selection_measure(&self, cx: &App) -> Option<Measure> {
+        let RowSource::Folder(rows) = &self.shown.rows else {
+            return None;
+        };
+        let here = self.host_folder_path(cx);
+        let mut measure = Measure::default();
+        for (arrival, entry) in rows.iter() {
+            if !self.shown.selection.is_selected(arrival) {
+                continue;
+            }
+            if entry.kind == NodeKind::Directory {
+                measure.known.folders += 1;
+                if let Some(here) = &here {
+                    measure.folders.push(here.join(entry.name));
+                }
+            } else {
+                let bytes = entry.size.unwrap_or(0);
+                measure.known.files += 1;
+                measure.known.bytes = measure.known.bytes.saturating_add(bytes);
+            }
+        }
+        if here.is_none() {
+            let mut unsized_folders = measure.known.folders;
+            for (arrival, totals) in rows.totals() {
+                if self.shown.selection.is_selected(*arrival) {
+                    unsized_folders = unsized_folders.saturating_sub(1);
+                    measure.known.bytes = measure.known.bytes.saturating_add(totals.bytes);
+                    measure.known.files = measure.known.files.saturating_add(totals.files);
+                    measure.known.folders = measure.known.folders.saturating_add(totals.folders);
+                }
+            }
+            if unsized_folders > 0 {
+                return None;
+            }
+        }
+        Some(measure)
     }
 
     /// The size table of `source` arrived (or went: `None`). Rows already listed get their totals

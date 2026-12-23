@@ -37,17 +37,18 @@ use disk_atlas_lib::fs::{
 use disk_atlas_lib::mac::xattr::read_attributes;
 use disk_atlas_lib::search::Index;
 use disk_atlas_lib::search::kind::classify_entry;
-use disk_atlas_lib::sizes::{ClassBytes, IndexSizes, Totals};
+use disk_atlas_lib::sizes::{ClassBytes, HostDir, HostSizes, IndexSizes, Priority, Totals};
 use gpui::{AnyWindowHandle, App, Context, Entity, Global, SharedString, Subscription, Task};
 
 use crate::format;
 use crate::platform::file_meta::WriteOutcome;
 use crate::state::checksum::{self, Outcome, PROGRESS_INTERVAL, Phase, Progress};
 use crate::state::facts::{
-    DiskDescription, Fact, FactLink, HostFlags, ItemFacts, LISTED_LARGEST, LargestItem,
-    PartitionFacts, PartitionRow, PieceStrip, SectionId, SectionState, VolumeState,
+    DiskDescription, Fact, FactLink, HostFlags, ItemFacts, LISTED_LARGEST, LargestItem, Measure,
+    PartitionFacts, PartitionRow, PieceStrip, SectionId, SectionState, VolumeState, combined_total,
     copy_everything, disk_sections, general_item, inside_section, mac_item, on_disk_item,
-    permissions_item, scheme_name, several_items, subtitle, volume_sections, xattrs_with_mac,
+    permissions_item, scheme_name, set_total, several_items, subtitle, volume_sections,
+    xattrs_with_mac,
 };
 use crate::state::label_sync;
 use crate::state::labels;
@@ -57,7 +58,7 @@ use crate::state::navigation::{Crumb, Location, Navigation};
 use crate::state::permissions::{Ancestor, Lookup, permissions_with_security};
 use crate::state::search::Search;
 use crate::state::settings::{SettingValue, Settings};
-use crate::state::sizes::Sizes;
+use crate::state::sizes::{Mode, SizeState, Sizes, size_text};
 use crate::state::sources::{
     Availability, Disk, DiskId, Source, SourceGroup, SourceId, SourceKind, Sources,
 };
@@ -116,7 +117,7 @@ impl PropertiesTarget {
 pub fn sections_for(target: &PropertiesTarget, host: bool, folder: bool) -> Vec<SectionId> {
     use SectionId::{Checksum, General, Image, Inside, Mac, OnDisk, Permissions, Volume, Xattrs};
     match target {
-        // The host's folder sizes are R14: "What is inside" waits there, listed but empty.
+        // What is inside a folder on this computer is not drawn yet: listed, but left empty.
         PropertiesTarget::Item { .. } if host && folder => vec![General, Inside, Permissions],
         // A file also gets a Checksum; the metadata drops it for a link, a device or a socket.
         PropertiesTarget::Item { .. } if host => vec![General, Image, Permissions, Checksum],
@@ -261,6 +262,14 @@ impl Sheet {
             .filter(|(id, _)| matches!(id, SectionId::Provided(_)) && !ids.contains(id));
         sections.splice(at..at, provided);
         self.sections = sections;
+    }
+
+    /// The rows of section `id`, once it has them.
+    pub fn rows_mut(&mut self, id: SectionId) -> Option<&mut Vec<Fact>> {
+        match self.sections.iter_mut().find(|(held, _)| *held == id) {
+            Some((_, SectionState::Ready(rows))) => Some(rows),
+            _ => None,
+        }
     }
 
     /// Puts `state` into section `id`. False, and nothing changes, when `generation` is not the
@@ -483,6 +492,18 @@ pub struct Request {
     pub folder: bool,
     /// The bytes of the selected rows, for several items.
     pub selection_total: Option<u64>,
+    /// What several items add up to, when the list they were picked in can say.
+    pub measure: Option<Measure>,
+}
+
+/// The size General shows for a folder on this computer, or for several items.
+struct Totalling {
+    source: SourceId,
+    label: &'static str,
+    measure: Measure,
+    /// The host's tree and the folders' handles in it, once they are asked for.
+    asked: Option<(Arc<HostSizes>, Vec<HostDir>)>,
+    asking: bool,
 }
 
 /// The entities the loaders read; cloned into every window.
@@ -673,6 +694,7 @@ pub fn ask_for_selection(
             host_path: listing.host_folder_path(cx),
             folder: true,
             selection_total: None,
+            measure: None,
         };
         let target = match &from {
             Some(parent) => PropertiesTarget::Item {
@@ -692,6 +714,7 @@ pub fn ask_for_selection(
             host_path: None,
             folder: false,
             selection_total: listing.selection_total(),
+            measure: (!results).then(|| listing.selection_measure(cx)).flatten(),
         };
         let target = PropertiesTarget::Items {
             source,
@@ -716,6 +739,7 @@ pub fn ask_for_selection(
             host_path,
             folder,
             selection_total: None,
+            measure: None,
         };
         let target = PropertiesTarget::Item {
             source,
@@ -740,6 +764,7 @@ pub fn ask_for_selection(
                 host_path: None,
                 folder,
                 selection_total: None,
+                measure: None,
             };
             let target = PropertiesTarget::Item {
                 source,
@@ -763,6 +788,7 @@ pub fn ask_for_selection(
                     host_path,
                     folder,
                     selection_total: None,
+                    measure: None,
                 },
             }))
         }
@@ -1056,6 +1082,7 @@ pub struct Properties {
     /// True when a size table would change what this window shows and the source has none yet:
     /// the window loads again when one arrives.
     waiting_for_table: bool,
+    totalling: Option<Totalling>,
     tasks: Vec<Task<()>>,
     /// The SHA-256 being calculated, if one is.
     checksum: Option<ChecksumRun>,
@@ -1120,6 +1147,7 @@ impl Properties {
             usage: None,
             places: HashMap::new(),
             waiting_for_table: false,
+            totalling: None,
             tasks: Vec::new(),
             checksum: None,
             labels: None,
@@ -1439,6 +1467,11 @@ impl Properties {
         let Some(source) = self.target.source() else {
             return;
         };
+        if self.totalling.is_some() {
+            self.ask_totals(cx);
+            self.show_totals();
+            cx.notify();
+        }
         if self.waiting_for_table && self.env.sizes.read(cx).table(source).is_some() {
             self.load(cx);
         }
@@ -1510,7 +1543,100 @@ impl Properties {
     ) {
         self.spawn(cx, work, move |this, state, generation, _| {
             this.sheet.apply(generation, id, state);
+            if id == SectionId::General {
+                this.show_totals();
+            }
         });
+    }
+
+    /// What General has to add up for `target`: the contents of a folder on this computer, or
+    /// several items.
+    fn totalling_of(&self, target: &PropertiesTarget, host: bool) -> Option<Totalling> {
+        let request = &self.env.request;
+        let (label, measure) = match target {
+            PropertiesTarget::Item { .. } if host && request.folder => {
+                let folders = vec![request.host_path.clone()?];
+                (
+                    "Size",
+                    Measure {
+                        known: Totals::default(),
+                        folders,
+                    },
+                )
+            }
+            PropertiesTarget::Items { .. } => ("Total size", request.measure.clone()?),
+            _ => return None,
+        };
+        Some(Totalling {
+            source: target.source()?,
+            label,
+            measure,
+            asked: None,
+            asking: false,
+        })
+    }
+
+    /// Asks the host's tree to measure the folders `totalling` needs, once the tree is there.
+    /// With measuring off, or a drive it is not measured on, there is none and no total shows.
+    fn ask_totals(&mut self, cx: &mut Context<Self>) {
+        let Some(totalling) = &mut self.totalling else {
+            return;
+        };
+        if totalling.asking
+            || totalling.measure.folders.is_empty()
+            // The tree is there with measuring off too, and would still walk what it is asked.
+            || Mode::current(cx) == Mode::Off
+        {
+            return;
+        }
+        let Some(tree) = self.env.sizes.read(cx).host(totalling.source) else {
+            return;
+        };
+        totalling.asking = true;
+        let folders = totalling.measure.folders.clone();
+        self.spawn(
+            cx,
+            move || {
+                let dirs: Option<Vec<HostDir>> = folders
+                    .iter()
+                    .map(|path| {
+                        // The tree would take a link or a file for a folder: only real ones.
+                        if !std::fs::symlink_metadata(path).is_ok_and(|found| found.is_dir()) {
+                            return None;
+                        }
+                        tree.request(path, Priority::Visible);
+                        tree.dir(path)
+                    })
+                    .collect();
+                (tree, dirs)
+            },
+            |this, (tree, dirs), _, _| {
+                if let (Some(totalling), Some(dirs)) = (&mut this.totalling, dirs) {
+                    totalling.asked = Some((tree, dirs));
+                }
+                this.show_totals();
+            },
+        );
+    }
+
+    /// Writes the total as it stands into General, when both are there.
+    fn show_totals(&mut self) {
+        let Some(totalling) = &self.totalling else {
+            return;
+        };
+        let known = totalling.measure.known;
+        let total = match &totalling.asked {
+            Some((tree, dirs)) => combined_total(known, dirs.iter().map(|&dir| tree.state_of(dir))),
+            None if totalling.measure.folders.is_empty() => combined_total(known, []),
+            None => return,
+        };
+        let label = totalling.label;
+        if label == "Total size" {
+            self.header.subtitle = size_text(SizeState::from_host(total)).unwrap_or_default();
+        }
+        if let Some(rows) = self.sheet.rows_mut(SectionId::General) {
+            set_total(rows, label, total);
+        }
     }
 
     /// Reads `source` and its kind of place, from memory.
@@ -1689,6 +1815,7 @@ impl Properties {
         self.usage = None;
         self.places.clear();
         self.waiting_for_table = false;
+        self.totalling = None;
         let target = self.target.clone();
         let host = target
             .source()
@@ -1734,6 +1861,7 @@ impl Properties {
             });
         }
         self.sheet.begin(&ids);
+        self.totalling = self.totalling_of(&target, host);
         self.start_providers(provided, cx);
         self.start_labels(cx);
         match target {
@@ -1747,6 +1875,8 @@ impl Properties {
             PropertiesTarget::Volume { source } => self.load_volume(source, host, cx),
             PropertiesTarget::Disk { disk } => self.load_disk(disk, cx),
         }
+        self.ask_totals(cx);
+        self.show_totals();
         cx.notify();
     }
 

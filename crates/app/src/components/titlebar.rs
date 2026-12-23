@@ -321,6 +321,7 @@ impl TitleBar {
                     host_path,
                     folder: true,
                     selection_total: None,
+                    measure: None,
                 };
                 (target, request)
             }
