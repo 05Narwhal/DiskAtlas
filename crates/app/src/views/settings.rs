@@ -334,7 +334,7 @@ fn about_lines() -> [String; 4] {
         "Free software, GPL-3.0-or-later.".to_owned(),
         "The text is set in Atkinson Hyperlegible Next, under the SIL Open Font License."
             .to_owned(),
-        "Disk Atlas never writes to a disk it reads itself.".to_owned(),
+        "Disk Atlas writes to a disk it reads itself only when you ask it to.".to_owned(),
     ]
 }
 
