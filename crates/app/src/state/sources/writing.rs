@@ -42,6 +42,7 @@ use disk_atlas_lib::layer::LayerKind;
 use gpui::App;
 
 use crate::platform::guarded::SpawnCaught;
+use crate::state::hfs_writer::ReadHold;
 
 use super::sets::{self, SetTarget};
 
@@ -2438,7 +2439,40 @@ impl Sources {
     /// marked cleanly unmounted) on the background executor, then the volume is mounted
     /// read-only again. A failure keeps writing on and says why.
     pub fn disable_writing(&mut self, id: SourceId, cx: &mut Context<Self>) {
+        if self.copy_reads_an_apfs_writer(id) {
+            let label = self
+                .write_target(id)
+                .map(|target| target.label)
+                .unwrap_or_default();
+            cx.emit(SourcesEvent::Notice {
+                text: format!(
+                    "Could not turn writing off for \u{201c}{label}\u{201d}: a copy is reading \
+                     from this volume. Turn it off when the copy has finished, or cancel it"
+                ),
+                failed: true,
+            });
+            return;
+        }
         self.disable_writing_with(id, Vec::new(), cx);
+    }
+
+    /// True when turning writing off for `id` would close an APFS writer a copy reads through:
+    /// that ends the streams of every volume of the container, so the copy would fail.
+    fn copy_reads_an_apfs_writer(&self, id: SourceId) -> bool {
+        let in_a_container = self
+            .writing
+            .get(&id)
+            .is_some_and(|writing| writing.container.is_some());
+        // While another volume of the container is written, the writer stays.
+        in_a_container
+            && self.apfs_together(id).is_empty()
+            && self
+                .apfs_siblings(id)
+                .iter()
+                .map(|(sibling, _)| *sibling)
+                .chain([id])
+                .filter_map(|one| self.source(one))
+                .any(|source| ReadHold::held(&source.fs))
     }
 
     /// The other volumes under write that share `id`'s APFS container writer.

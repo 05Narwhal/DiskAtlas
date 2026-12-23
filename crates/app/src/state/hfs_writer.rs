@@ -108,7 +108,8 @@ impl ReadHold {
         Self(key)
     }
 
-    fn held(fs: &Arc<dyn FileSystem>) -> bool {
+    /// True while a job reads from `fs`, or from its volume mounted before.
+    pub(crate) fn held(fs: &Arc<dyn FileSystem>) -> bool {
         let (mount, id) = reading_key(fs);
         READING
             .lock()

@@ -139,6 +139,7 @@ pub(crate) mod ole {
     use windows::core::{HRESULT, Ref, Result, implement};
 
     use super::{VirtualSource, group_descriptor, usable};
+    use crate::state::hfs_writer::ReadHold;
 
     /// Most bytes one `Read` returns: a target that asks for more gets a short read, which the
     /// interface allows.
@@ -288,6 +289,8 @@ pub(crate) mod ole {
                 .get_or_insert_with(Instant::now);
             Some(
                 ContentStream {
+                    // Another program copies from the volume for as long as it holds this.
+                    _reading: ReadHold::new(&self.shared.source.fs),
                     len: source.len(),
                     source,
                     position: Cell::new(0),
@@ -359,6 +362,8 @@ pub(crate) mod ole {
     /// One file's bytes, read from the engine as the target asks.
     #[implement(IStream, Agile = false)]
     struct ContentStream {
+        /// Refuses deletes on the volume while this stream may still be read ([`ReadHold`]).
+        _reading: ReadHold,
         source: Arc<dyn BlockSource>,
         len: u64,
         position: Cell<u64>,
