@@ -138,3 +138,5 @@ Found at the start: V3 was complete and committed, but the commit-time advisor r
 
 NEXT: V4
 MODEL: sonnet   ADVISOR: opus   EFFORT: medium
+
+**Stall, 2026-12-23 13:00 to 13:50** (manager asked): my `atlas-raid` test run was not waiting on a lock. A new test helper scanned a whole image once per byte compared (quadratic), so the `write` tests spun for 53 CPU-minutes. Stopped my own run, fixed the test, reran. Julian meanwhile decided **add bitmap writing** (e1223124412231) and **allow raw and fixed VHD again** (e12231246069b3): both in progress, this entry and its Open block are rewritten when done.

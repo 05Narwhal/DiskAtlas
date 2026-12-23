@@ -25,7 +25,9 @@
 //! refuses (an HFS wrapper, a volume that needs First Aid), fail with
 //! [`Error::ReadOnly`] and a reason for the user.
 
-use std::path::Path;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError, Weak};
 
 /// Mounts a volume of one format for writing. The offset is what
 /// [`mount_writable`] was given.
@@ -884,6 +886,9 @@ pub fn image_write_check(path: &Path) -> Result<ImageFormat> {
 pub fn open_image_writable(path: &Path, start: u64, len: u64) -> Result<Arc<dyn BlockTarget>> {
     // Read-only first: no write handle exists for an image that is refused.
     let format = image_write_check(path)?;
+    if matches!(format, ImageFormat::Raw | ImageFormat::Vhd) {
+        return open_in_place(path, format, start, len);
+    }
     // A bundle is a folder of band files: it has no one file to open.
     let disk: Arc<dyn BlockTarget> = if format == ImageFormat::SparseBundle {
         Arc::new(image::sparsebundle::SparseBundleTarget::new(path)?)
@@ -893,7 +898,6 @@ pub fn open_image_writable(path: &Path, start: u64, len: u64) -> Result<Arc<dyn 
     } else {
         let file: Arc<dyn BlockTarget> = Arc::new(FileTarget::open(path)?);
         match format {
-            ImageFormat::Vhd => Arc::new(image::vhd::VhdTarget::new(file)?),
             ImageFormat::Udif => match udif_mode(Arc::new(FileSource::open(path)?))? {
                 UdifMode::InPlace => Arc::new(image::udif::UdifTarget::new(file)?),
                 UdifMode::Append(_) => Arc::new(image::udif::UdifWriter::new(file)?),
@@ -906,6 +910,129 @@ pub fn open_image_writable(path: &Path, start: u64, len: u64) -> Result<Arc<dyn 
         return Ok(disk);
     }
     Ok(Arc::new(WritableSlice::new(disk, start, len)?))
+}
+
+/// A raw image or fixed VHD open for writing. Nothing in one ever moves, so the writers of its
+/// partitions share one handle, each with bytes no other writer has.
+struct InPlace {
+    path: PathBuf,
+    disk: Arc<dyn BlockTarget>,
+    taken: Mutex<Vec<Range<u64>>>,
+}
+
+/// The open ones. A second handle on the same file is refused by Windows.
+static IN_PLACE: Mutex<Vec<Weak<InPlace>>> = Mutex::new(Vec::new());
+
+/// One writer's part of an [`InPlace`] image, given back when dropped.
+struct Taken {
+    image: Arc<InPlace>,
+    range: Range<u64>,
+    bytes: Arc<dyn BlockTarget>,
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn open_in_place(
+    path: &Path,
+    format: ImageFormat,
+    start: u64,
+    len: u64,
+) -> Result<Arc<dyn BlockTarget>> {
+    // One file under two spellings gets one handle. Under two hard links it gets two, and the
+    // operating system decides.
+    let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    // Held until the range is taken, so two callers do not both open the file.
+    let mut open = locked(&IN_PLACE);
+    open.retain(|image| image.strong_count() > 0);
+    let image = match open
+        .iter()
+        .filter_map(Weak::upgrade)
+        .find(|image| image.path == key)
+    {
+        Some(image) => image,
+        None => {
+            let file: Arc<dyn BlockTarget> = Arc::new(FileTarget::open(path)?);
+            let disk: Arc<dyn BlockTarget> = if format == ImageFormat::Vhd {
+                Arc::new(image::vhd::VhdTarget::new(file)?)
+            } else {
+                file
+            };
+            let image = Arc::new(InPlace {
+                path: key,
+                disk,
+                taken: Mutex::new(Vec::new()),
+            });
+            open.push(Arc::downgrade(&image));
+            image
+        }
+    };
+    // The whole disk may also change its length, so it is shared with nobody.
+    let whole = start == 0 && len == image.disk.len();
+    let range = if whole {
+        0..u64::MAX
+    } else {
+        start..start.saturating_add(len)
+    };
+    let bytes: Arc<dyn BlockTarget> = if whole {
+        Arc::clone(&image.disk)
+    } else {
+        Arc::new(WritableSlice::new(Arc::clone(&image.disk), start, len)?)
+    };
+    {
+        let mut taken = locked(&image.taken);
+        if taken
+            .iter()
+            .any(|other| range.start < other.end && other.start < range.end)
+        {
+            return Err(Error::unsupported(
+                "writing to bytes of this image that are already being written",
+            ));
+        }
+        taken.push(range.clone());
+    }
+    Ok(Arc::new(Taken {
+        image,
+        range,
+        bytes,
+    }))
+}
+
+impl Drop for Taken {
+    fn drop(&mut self) {
+        let mut taken = locked(&self.image.taken);
+        if let Some(at) = taken.iter().position(|range| *range == self.range) {
+            taken.swap_remove(at);
+        }
+    }
+}
+
+impl BlockSource for Taken {
+    fn len(&self) -> u64 {
+        self.bytes.len()
+    }
+    fn sector_size(&self) -> u32 {
+        self.bytes.sector_size()
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        self.bytes.read_at(offset, buf)
+    }
+    fn read_bulk(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        self.bytes.read_bulk(offset, buf)
+    }
+}
+
+impl BlockTarget for Taken {
+    fn write_at(&self, offset: u64, buf: &[u8]) -> Result<()> {
+        self.bytes.write_at(offset, buf)
+    }
+    fn flush(&self) -> Result<()> {
+        self.bytes.flush()
+    }
+    fn set_len(&self, len: u64) -> Result<()> {
+        self.bytes.set_len(len)
+    }
 }
 
 /// Seconds to add to UTC to get this machine's local time now, for classic
@@ -1233,6 +1360,57 @@ mod tests {
         assert_eq!(&bytes[4096..4099], b"xyz");
         assert_eq!(bytes[1023 + 4096], 0);
         std::fs::remove_file(&path).unwrap();
+    }
+
+    /// Two partitions of one raw image are written at once through one handle; bytes a writer
+    /// holds are not handed out again.
+    #[test]
+    fn parts_of_a_raw_image_or_fixed_vhd_are_written_side_by_side() {
+        let raw = temp_path("parts.img");
+        std::fs::write(&raw, vec![0u8; 8192]).unwrap();
+        let vhd = temp_path("parts.vhd");
+        std::fs::write(&vhd, fixed_vhd(&[0; 8192])).unwrap();
+        for path in [raw, vhd] {
+            let first = open_image_writable(&path, 0, 4096).unwrap();
+            let second = open_image_writable(&path, 4096, 4096).unwrap();
+            first.write_at(10, b"one").unwrap();
+            second.write_at(10, b"two").unwrap();
+            first.flush().unwrap();
+            second.flush().unwrap();
+            for (start, len) in [(0, 4096), (512, 512), (4095, 2), (0, 8192)] {
+                assert!(
+                    open_image_writable(&path, start, len).is_err(),
+                    "{start}+{len}"
+                );
+            }
+            drop(first);
+            open_image_writable(&path, 0, 4096).unwrap();
+            drop(second);
+            // With every writer gone the file is closed, and the whole disk can be taken.
+            drop(FileTarget::open(&path).unwrap());
+            let whole = open_image_writable(&path, 0, 8192).unwrap();
+            assert!(open_image_writable(&path, 4096, 4096).is_err());
+            drop(whole);
+            let bytes = std::fs::read(&path).unwrap();
+            assert_eq!(&bytes[10..13], b"one");
+            assert_eq!(&bytes[4106..4109], b"two");
+            std::fs::remove_file(&path).unwrap();
+        }
+    }
+
+    /// The data and the footer of a fixed VHD.
+    fn fixed_vhd(data: &[u8]) -> Vec<u8> {
+        let mut footer = [0u8; 512];
+        footer[..8].copy_from_slice(b"conectix");
+        footer[8..12].copy_from_slice(&2u32.to_be_bytes());
+        footer[12..16].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        footer[16..24].copy_from_slice(&u64::MAX.to_be_bytes());
+        footer[40..48].copy_from_slice(&(data.len() as u64).to_be_bytes());
+        footer[48..56].copy_from_slice(&(data.len() as u64).to_be_bytes());
+        footer[60..64].copy_from_slice(&2u32.to_be_bytes());
+        let sum = !footer.iter().map(|&b| u32::from(b)).sum::<u32>();
+        footer[64..68].copy_from_slice(&sum.to_be_bytes());
+        [data, &footer].concat()
     }
 
     /// A GPT disk holding an HFS+ volume: writing through the partition's

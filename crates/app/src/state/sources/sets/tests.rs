@@ -58,6 +58,7 @@ fn disk(id: u32, group: SourceGroup, set: Option<DiskSet>) -> Disk {
         whole: None,
         portable: None,
         set,
+        in_place: false,
     }
 }
 
@@ -470,12 +471,24 @@ fn a_second_writer_never_opens_an_image_that_is_being_written() {
     assert!(twice((&member, None), (&group, None)));
     assert!(!twice((&group, None), (&elsewhere, None)));
     assert!(!twice((&physical, None), (&physical, None)));
-    // Two partitions of one image, and two APFS containers on it, are two writers.
-    assert!(twice((&member, None), (&member, None)));
-    assert!(twice((&member, Some(40)), (&member, Some(4096))));
-    assert!(twice((&member, Some(40)), (&member, None)));
+    // Two partitions of a qcow2 or sparse image, and two APFS containers on it, are two writers.
+    let (hfs, later) = (Some((40, false)), Some((4096, false)));
+    let (apfs, other_apfs) = (Some((40, true)), Some((4096, true)));
+    assert!(twice((&member, hfs), (&member, later)));
+    assert!(twice((&member, apfs), (&member, other_apfs)));
+    assert!(twice((&member, apfs), (&member, later)));
     // The volumes of one APFS container share theirs.
-    assert!(!twice((&member, Some(40)), (&member, Some(40))));
+    assert!(!twice((&member, apfs), (&member, apfs)));
+    // Two partitions of a raw image or fixed VHD share the file and move nothing.
+    let mut plain = on(5, image, &images[0].0, None);
+    plain.in_place = true;
+    assert!(!twice((&plain, hfs), (&plain, later)));
+    assert!(!twice((&plain, apfs), (&plain, other_apfs)));
+    // The same bytes, a source that is not one volume, or a set over the image: still two.
+    assert!(twice((&plain, hfs), (&plain, hfs)));
+    assert!(twice((&plain, None), (&plain, later)));
+    assert!(twice((&plain, hfs), (&group, None)));
+    assert!(twice((&group, None), (&plain, hfs)));
 }
 
 #[test]

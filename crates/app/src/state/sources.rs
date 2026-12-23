@@ -46,7 +46,7 @@ use disk_atlas_lib::fs::probe::{
     probe as probe_content,
 };
 use disk_atlas_lib::fs::{DirStream, FileSystem, Metadata, NodeId, SnapshotInfo, VolumeInfo};
-use disk_atlas_lib::image;
+use disk_atlas_lib::image::{self, ImageFormat};
 use disk_atlas_lib::io::block::{BlockSource, Slice};
 use disk_atlas_lib::io::cache::{CachedSource, ChunkCache, DEFAULT_BUDGET};
 use disk_atlas_lib::io::device::{self, Bus, DeviceInfo, HostVolume};
@@ -443,6 +443,8 @@ pub struct Disk {
     pub portable: Option<Portable>,
     /// Set for a multi-device set put together from members of other disks (`sets`).
     pub set: Option<sets::DiskSet>,
+    /// An image whose blocks stay where they are (raw, fixed VHD).
+    pub in_place: bool,
 }
 
 /// What a portable device is, for its icon and the format shown on its storages.
@@ -1468,6 +1470,9 @@ struct Found {
     optical: bool,
     burner: bool,
     media_present: bool,
+    /// An image whose blocks stay where they are (raw, fixed VHD), so two writers on separate
+    /// partitions of it do not disturb each other.
+    in_place: bool,
 }
 
 impl Found {
@@ -1483,6 +1488,7 @@ impl Found {
             optical: false,
             burner: false,
             media_present: true,
+            in_place: false,
         }
     }
 }
@@ -1731,6 +1737,7 @@ fn scan_device(
         optical: info.optical,
         burner: info.burner,
         media_present: info.media_present,
+        in_place: false,
     };
     if info.optical && !info.media_present {
         // An empty drive is not an error: one row, nothing to open.
@@ -1781,15 +1788,18 @@ fn scan_image(path: PathBuf, cache: &Arc<ChunkCache>) -> PreparedDisk {
         || path.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
     );
+    let mut in_place = false;
     let opened = match image::open(&path) {
-        Ok(opened) => cached(opened.source, cache, "image"),
+        Ok(opened) => {
+            in_place = matches!(opened.format, ImageFormat::Raw | ImageFormat::Vhd);
+            cached(opened.source, cache, "image")
+        }
         Err(error) => Err(image_failure(&error)),
     };
     let size = opened.as_ref().map_or(0, |source| source.len());
-    prepare(
-        Found::plain(SourceGroup::DiskImages, label, path, size),
-        opened,
-    )
+    let mut found = Found::plain(SourceGroup::DiskImages, label, path, size);
+    found.in_place = in_place;
+    prepare(found, opened)
 }
 
 /// A host root probed on the background executor, not yet given an id.
@@ -2777,6 +2787,7 @@ impl Sources {
             whole,
             portable: Some(Portable { kind, device_id }),
             set: None,
+            in_place: false,
         });
         cx.emit(SourcesEvent::Changed);
         cx.notify();
@@ -4405,6 +4416,7 @@ impl Sources {
             whole,
             portable: None,
             set,
+            in_place: found.in_place,
         });
         if !members.is_empty() {
             self.members.insert(disk, members);
