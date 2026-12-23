@@ -449,6 +449,36 @@ fn a_simple_dynamic_volume_on_images_can_be_written() {
 }
 
 #[test]
+fn a_second_writer_never_opens_an_image_that_is_being_written() {
+    let dir = scratch("shared");
+    let images = image_group(&dir);
+    let (_, set) = scanned(&images);
+    let on = |id: u32, group: SourceGroup, path: &Path, set: Option<DiskSet>| {
+        let mut disk = disk(id, group, set);
+        disk.path = path.to_path_buf();
+        disk
+    };
+    let image = SourceGroup::DiskImages;
+    let group = on(9, image, Path::new("layer://lvm/a"), Some(set.clone()));
+    let second = on(10, image, Path::new("layer://md/b"), Some(set));
+    let member = on(1, image, &images[0].0, None);
+    let elsewhere = on(3, image, &dir.join("other.img"), None);
+    let physical = on(4, SourceGroup::Disks, &images[0].0, None);
+    let twice = |mine, theirs| opens_an_image_twice(mine, theirs);
+    assert!(twice((&group, None), (&second, None)));
+    assert!(twice((&group, None), (&member, None)));
+    assert!(twice((&member, None), (&group, None)));
+    assert!(!twice((&group, None), (&elsewhere, None)));
+    assert!(!twice((&physical, None), (&physical, None)));
+    // Two partitions of one image, and two APFS containers on it, are two writers.
+    assert!(twice((&member, None), (&member, None)));
+    assert!(twice((&member, Some(40)), (&member, Some(4096))));
+    assert!(twice((&member, Some(40)), (&member, None)));
+    // The volumes of one APFS container share theirs.
+    assert!(!twice((&member, Some(40)), (&member, Some(40))));
+}
+
+#[test]
 fn a_mirror_on_images_is_written_into_both_and_an_unclean_one_says_why_not() {
     let dir = scratch("mirror");
     let make = |clean: bool| -> Vec<(PathBuf, Vec<u8>)> {

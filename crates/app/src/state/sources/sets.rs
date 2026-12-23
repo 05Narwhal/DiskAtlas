@@ -143,6 +143,29 @@ pub(super) fn write_in(
     }
 }
 
+/// A volume being written or about to be: the disk it is on and, for an APFS volume, where its
+/// container starts.
+pub(super) type Writer<'a> = (&'a Disk, Option<u64>);
+
+/// Whether writers on `mine` and `theirs` would each open one image for themselves. Writers of
+/// images that allocate (qcow2, sparse) keep their own copy of its tables, so two of them damage
+/// it. The volumes of one APFS container go through one writer, so they are not two.
+pub(super) fn opens_an_image_twice((disk, container): Writer<'_>, theirs: Writer<'_>) -> bool {
+    fn images(disk: &Disk) -> Vec<&Path> {
+        match &disk.set {
+            Some(set) => set.parts.iter().map(|part| part.path.as_path()).collect(),
+            None if disk.group == SourceGroup::DiskImages => vec![disk.path.as_path()],
+            None => Vec::new(),
+        }
+    }
+    let (other, others_container) = theirs;
+    if disk.id == other.id && container.is_some() && container == others_container {
+        return false;
+    }
+    let others = images(other);
+    images(disk).iter().any(|path| others.contains(path))
+}
+
 /// What the user reads for a set that can be written.
 fn group_word(kind: LayerKind) -> &'static str {
     match kind {

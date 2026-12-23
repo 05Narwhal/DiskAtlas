@@ -1938,6 +1938,33 @@ impl Sources {
             // What is written are the images the group lies on.
             group = SourceGroup::DiskImages;
         }
+        // And from outside it: every writer but an APFS container's opens its image itself.
+        let container = |source: &Source| match source.kind {
+            SourceKind::Volume { start, .. } => {
+                (self.format_to_write(source) == Some("APFS")).then_some(start)
+            }
+            _ => None,
+        };
+        if !self.writing.contains_key(&id)
+            && let Some(other) = self
+                .writing
+                .keys()
+                .chain(&self.write_busy)
+                .find_map(|other| {
+                    let theirs = self.source(*other)?;
+                    let SourceKind::Volume { disk: on, .. } = theirs.kind else {
+                        return None;
+                    };
+                    let theirs_at = (self.disk(on)?, container(theirs));
+                    (*other != id
+                        && sets::opens_an_image_twice((drive, container(source)), theirs_at))
+                    .then(|| theirs.label.clone())
+                })
+        {
+            return Some(WriteOffer::Blocked(format!(
+                "Writing is on for \u{201c}{other}\u{201d}, on the same disk image: turn it off first"
+            )));
+        }
         Some(write_offer(&OfferFacts {
             format: self.format_to_write(source),
             browsable: source.availability.is_browsable(),

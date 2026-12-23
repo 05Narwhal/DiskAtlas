@@ -506,3 +506,111 @@ fn a_group_with_a_pv_that_keeps_no_metadata_reads_and_is_not_written() {
     assert!(volume.target.is_none());
     assert!(volume.read_only.expect("a reason").contains("no copy"));
 }
+
+/// The set of the members held by the image files at `paths`, opened as the app opens them.
+fn mirror_of(paths: &[PathBuf]) -> Set {
+    use crate::fs::writable::open_image_writable;
+    let members: Vec<(Member, Arc<dyn BlockTarget>)> = paths
+        .iter()
+        .map(|path| {
+            let len = crate::image::open(path).unwrap().source.len();
+            let leg = open_image_writable(path, 0, len).unwrap();
+            let member = probe(&(Arc::clone(&leg) as Arc<dyn BlockSource>))
+                .unwrap()
+                .expect("an MD member");
+            (member, leg)
+        })
+        .collect();
+    assemble_writable(&members).unwrap()
+}
+
+/// What each image file holds as a disk, read through its own format's reader.
+fn disks_of(paths: &[PathBuf]) -> Vec<Vec<u8>> {
+    paths
+        .iter()
+        .map(|path| all_of(crate::image::open(path).unwrap().source.as_ref()))
+        .collect()
+}
+
+/// A RAID 1 `mdadm` made, its members as fixed VHD files and as sparse qcow2 files
+/// (`r1v12wq-N.qcow2`, made by `qemu-img convert`): written through the image stack, the array
+/// reads back what was written and both superblocks end clean. With `DISK_ATLAS_MD_OUT` the
+/// written members and what they must hold are left there for Linux to check.
+#[test]
+fn a_mirror_on_vhd_and_qcow2_members_is_written_through() {
+    let Ok(dir) = std::env::var("DISK_ATLAS_MD_LEVELS") else {
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    let footer = |size: u64| {
+        let mut f = vec![0u8; 512];
+        f[..8].copy_from_slice(b"conectix");
+        f[8..12].copy_from_slice(&2u32.to_be_bytes());
+        f[12..16].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        f[16..24].copy_from_slice(&u64::MAX.to_be_bytes());
+        f[40..48].copy_from_slice(&size.to_be_bytes());
+        f[48..56].copy_from_slice(&size.to_be_bytes());
+        f[60..64].copy_from_slice(&2u32.to_be_bytes());
+        let sum = !f.iter().fold(0u32, |s, b| s.wrapping_add(u32::from(*b)));
+        f[64..68].copy_from_slice(&sum.to_be_bytes());
+        f
+    };
+    let work = std::env::temp_dir().join(format!("atlas-md-images-{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+    for (name, ext) in [("mdvhd", "vhd"), ("mdqcow", "qcow2")] {
+        let paths: Vec<PathBuf> = (0..2)
+            .map(|n| {
+                let path = work.join(format!("{name}-{n}.{ext}"));
+                if ext == "vhd" {
+                    let mut file = std::fs::read(dir.join(format!("r1v12w-{n}.img"))).unwrap();
+                    let size = file.len() as u64;
+                    file.extend_from_slice(&footer(size));
+                    std::fs::write(&path, file).unwrap();
+                } else {
+                    let from = dir.join(format!("r1v12wq-{n}.qcow2"));
+                    std::fs::copy(from, &path).unwrap();
+                }
+                path
+            })
+            .collect();
+        let mut model = {
+            let set = mirror_of(&paths);
+            let target = set.target.clone().expect("a target");
+            let mut model = all_of(&*(Arc::clone(&target) as Arc<dyn BlockSource>));
+            for (k, at) in [0, model.len() / 3, model.len() - 70_000]
+                .into_iter()
+                .enumerate()
+            {
+                let data = vec![0xC0 + k as u8; 70_000];
+                target.write_at(at as u64, &data).unwrap();
+                model[at..at + data.len()].copy_from_slice(&data);
+            }
+            target.flush().unwrap();
+            model
+        };
+        let again = mirror_of(&paths);
+        assert_eq!(again.read_only, None, "{name}: not clean after writing");
+        let target = again.target.clone().expect("a target");
+        assert!(
+            all_of(&*(Arc::clone(&target) as Arc<dyn BlockSource>)) == model,
+            "{name}"
+        );
+        drop((target, again));
+        let disks = disks_of(&paths);
+        if let Ok(out) = std::env::var("DISK_ATLAS_MD_OUT") {
+            let out = PathBuf::from(out);
+            std::fs::create_dir_all(&out).unwrap();
+            std::fs::write(out.join(format!("{name}.model")), &model).unwrap();
+            for (n, (path, disk)) in paths.iter().zip(&disks).enumerate() {
+                if ext == "vhd" {
+                    std::fs::write(out.join(format!("{name}-{n}.img")), disk).unwrap();
+                } else {
+                    // Linux converts this itself, so qemu reads what was written too.
+                    std::fs::copy(path, out.join(format!("{name}-{n}.qcow2"))).unwrap();
+                }
+            }
+        }
+        model.clear();
+    }
+    std::fs::remove_dir_all(&work).unwrap();
+}
