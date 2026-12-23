@@ -320,3 +320,25 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 NEXT: N3
 MODEL: sonnet   ADVISOR: opus   EFFORT: medium
 ```
+
+## N4: HFS and HFS+ against volumes another system made (2026-12-23)
+
+**Done.** `tools/y5/hfs-native.sh` (one command, about 6 minutes, image files only): `mkfs.hfsplus` (plain, HFSX, journaled) and `mkfs.hfs` make volumes, the **Linux driver** fills them (1,600+ files, fragmented files with overflow extents, holes, and on HFS+ hard links, a symbolic link, attributes, Unicode and a 255-unit name), our writers change them (the crates' ignored test `writes_on_a_volume_linux_made`: remove, rename, move, overwrite, 900 new files), then `fsck` and the driver judge: `atlas_check` compares our reader with the driver's view, contents included, before and after our writes, and the driver writes into our result with `fsck` still clean. **All four volumes pass.** The WSL kernel has no `hfs`/`hfsplus` module, so Kali's own kernel package boots in QEMU without KVM (`tools/y5/hfs-kernel.sh`; packages in `X:\disk-atlas-testing\y5-n\kernel`, used as a black box). Classic HFS had no outside reader of file contents before (`release.md` row noted it closed).
+- **No engine bug found, no writer or journal code changed**, so no release row, fuzz run or advisor call was due. Found and fixed: `atlas_check` skipped classic HFS ("no reader yet").
+- **Journal replay:** A1 and A2 named no open case; `atlas-hfsplus` `journal.rs` re-read for bounds, nothing changed. It still has no outside oracle (Linux's driver and `fsck.hfsplus` do not replay HFS+ journals).
+- **Carried from A1, closed:** the HFS+ ACL cell stays `partial` and is accurate (`com.apple.system.Security` is read as an ordinary attribute, nothing interprets it); the "read-only" prose is gone from the READMEs and `Cargo.toml` descriptions of `atlas-hfsplus`, `atlas-hfs`, `atlas-ntfs` and `atlas-apfs`.
+- **Matrix:** HFS+ hard links, symbolic links and extended attributes `implemented` -> `generated images`; two limits added (hard links are not renamed or removed; a journal no Mac has initialised, as Linux's `mkfs.hfsplus -J` leaves it, is refused).
+- Crates, committed and in their `main`: `atlas-hfsplus` 5e52e25, `atlas-hfs` a5556fc, `atlas-ntfs` 9474239, `atlas-apfs` ef69021 (the last two: README and description only). Gates: fmt, clippy `-D warnings` (all features and `--lib`) on the HFS crates and `disk-atlas-lib`; `atlas-hfsplus` 368 tests, `atlas-hfs` 146, 7 `capab` tests.
+
+**What the Linux driver cannot judge:** names above U+FFFF (it stores `????` and cannot look such a name up) and non-ASCII names on classic HFS (no Mac Roman table); the crates' own tests cover both.
+
+**Open.**
+- missing: HFS+ hard links cannot be renamed or removed, nor a folder holding one (a deliberate refusal; changing it is a new writer feature) -> Z (scope, Julian)
+- missing: a journal no Mac has initialised is refused; the writer could initialise it as a Mac's first mount does -> Z (scope, Julian)
+- unverified: HFS+ journal replay and names above U+FFFF have no outside judge without a Mac -> Z (no-Mac list)
+- unverified: resource forks were not on the Linux-made volumes, so writes of them have `fsck` as their only outside check -> N5
+
+```
+NEXT: N5
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
