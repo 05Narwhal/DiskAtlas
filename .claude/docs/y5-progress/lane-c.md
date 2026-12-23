@@ -20,17 +20,20 @@ App, found by testing:
 - An empty partition is not called a format with no reader, and a folder holding only hidden items no longer says nothing is stored (`3379913b`).
 - The name editor stays on its own item when another program changes the folder, and closes when the item is gone (`d7d7adf1`). Before, it was drawn over another file's row.
 
-Looked at with no fault found: preview of 49 file types (dark and light), the ten Settings pages (dark, light, minimum size), the space map, eight HFS+ and hostile or unreadable images, search inside images, new folder, new text file, duplicate, Recycle Bin, undo and redo in a scratch folder (a junction loop, a read-only file and non-ASCII names included).
+Looked at, with no further fault found: preview of about 50 fixture files (dark and light), the ten Settings pages (dark, light, minimum size), the space map, eight HFS+ and hostile or unreadable images, search inside images, new folder, new text file, duplicate, Recycle Bin, undo and redo in a scratch folder (a junction loop, a read-only file and non-ASCII names included).
 
 **Checks**: fmt clean; clippy `-D warnings` clean for the app, with all features and with none; 329 focused tests passed (`test_pipe`, `state::{sources,index_store,sizes,properties,facts,listing}`, `views::{space_map,explorer,settings,preview}`, `components::storage_bar`); `tools/test-pipe/smoke.ps1` passed. The whole workspace test run was not made (low memory).
 
 **Open.**
-- missing: Duplicate and copy leave symlinks and junctions out without saying so (intended in `ops/mod.rs`; no message) -> Z
+- missing: Duplicate and copy leave symlinks and junctions out without saying so (intended in `ops/mod.rs`; no message). Report `2026-12-23-duplicate-leaves-links-out-silently.md`; the wording is Julian's -> Z
 - missing: after Duplicate the original stays selected, not the new copy -> Z
 - missing: Properties of a host folder has no "What is inside" and no hard-link note (Julian chose Size and Contains); no Size when measuring is off or the folder is on a network -> Z
 - unverified: the name editor following its item was driven in the list of a host folder only, not the grid, search results or a written volume -> Z
 - missing: a confined instance still reads the Temp and Recycle Bin sizes for the storage page's cards (reads only) -> Z
 - missing: the Quick Look header's type line is cut without an ellipsis at some widths -> Z
+- unverified: new wording Julian has not seen: the space map's "There is no map" / "Nothing in this folder takes up space." -> Z
+- missing: an editor closed by `follow_rename` leaves `emoji_hover` set, as a folder change already did -> Z
+- note: the test images are deleted; `X:\disk-atlas-testing\y5-c\make-images.py` rebuilds them from `X:\disk-atlas-testing\images\hfs`. The other fixtures are gone; `preview-pass.ps1` and `narrow.ps1` need new ones.
 - note: the write tests used the real Recycle Bin of `X:`; a few small scratch files of theirs may still be in it. Nothing was emptied.
 - note: dev builds show "the disk helper is not next to the app" in the sidebar; expected.
 
