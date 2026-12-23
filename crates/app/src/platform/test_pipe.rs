@@ -197,10 +197,10 @@ pub fn write_allowed_here(
     }
 }
 
-/// Whether an instance indexes the source found at `at` (its folder, image file, archive or
-/// device). With a root set only what lies below it, so a test run does not scan the computer's
-/// drives.
-pub fn may_index(root: Option<&Path>, at: Option<&Path>, drives_too: bool) -> bool {
+/// Whether an instance scans (indexes, or walks to measure) the source found at `at`: its folder,
+/// image file, archive or device. With a root set only what lies below it, so a test run does not
+/// read the computer's drives from end to end.
+pub fn may_scan(root: Option<&Path>, at: Option<&Path>, drives_too: bool) -> bool {
     match root {
         None => true,
         Some(_) if drives_too => true,
@@ -219,10 +219,10 @@ pub fn test_root() -> Option<&'static Path> {
     .as_deref()
 }
 
-/// [`may_index`] for this process.
-pub fn indexes(at: Option<&Path>) -> bool {
+/// [`may_scan`] for this process.
+pub fn scans(at: Option<&Path>) -> bool {
     let drives_too = std::env::var(INDEX_DRIVES_ENV).is_ok_and(|value| value == "1");
-    may_index(test_root(), at, drives_too)
+    may_scan(test_root(), at, drives_too)
 }
 
 /// Whether the pipe may run the command `id`.
@@ -1124,15 +1124,15 @@ mod tests {
     }
 
     #[test]
-    fn a_confined_instance_indexes_only_below_its_root() {
+    fn a_confined_instance_scans_only_below_its_root() {
         let root = PathBuf::from(abs("scratch"));
         let image = PathBuf::from(abs("scratch\\disk.img"));
         let drive = PathBuf::from(abs(""));
-        assert!(may_index(None, Some(&drive), false));
-        assert!(may_index(Some(&root), Some(&image), false));
-        assert!(!may_index(Some(&root), Some(&drive), false));
-        assert!(!may_index(Some(&root), None, false));
-        assert!(may_index(Some(&root), Some(&drive), true));
+        assert!(may_scan(None, Some(&drive), false));
+        assert!(may_scan(Some(&root), Some(&image), false));
+        assert!(!may_scan(Some(&root), Some(&drive), false));
+        assert!(!may_scan(Some(&root), None, false));
+        assert!(may_scan(Some(&root), Some(&drive), true));
     }
 
     #[test]

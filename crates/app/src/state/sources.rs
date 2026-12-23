@@ -2903,6 +2903,29 @@ impl Sources {
             .map(|(_, root)| root.as_path())
     }
 
+    /// Whether this process may scan `id` (index it, or walk it to measure it): always, except in
+    /// a test instance confined to a folder (`test-driver`), which scans only what lies below it.
+    pub fn may_scan(&self, id: SourceId) -> bool {
+        #[cfg(feature = "test-driver")]
+        {
+            let at = self.source(id).and_then(|item| match &item.kind {
+                SourceKind::Host => self.host_root(id),
+                SourceKind::Archive { path } => Some(path.as_path()),
+                SourceKind::Volume { disk, .. }
+                | SourceKind::WholeDisk { disk }
+                | SourceKind::Portable { disk, .. } => {
+                    self.disk(*disk).map(|disk| disk.path.as_path())
+                }
+            });
+            crate::platform::test_pipe::scans(at)
+        }
+        #[cfg(not(feature = "test-driver"))]
+        {
+            let _ = id;
+            true
+        }
+    }
+
     /// Every whole local drive (not a network or optical one), with its root and the sidebar's
     /// name for it: what Settings, Storage measures.
     pub fn local_drives(&self) -> Vec<(SourceId, PathBuf, SharedString)> {

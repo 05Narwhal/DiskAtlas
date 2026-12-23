@@ -365,6 +365,9 @@ impl StorageScan {
             }
         }
         for (id, root, label) in sources.local_drives() {
+            if !sources.may_scan(id) {
+                continue;
+            }
             plans.push(Plan {
                 key: root.to_string_lossy().into_owned(),
                 label,
@@ -386,6 +389,9 @@ impl StorageScan {
                 let SourceKind::Volume { start, len, .. } = source.kind else {
                     continue;
                 };
+                if !sources.may_scan(volume) {
+                    continue;
+                }
                 plans.push(Plan {
                     key: format!("disk:{}:{start}", disk.path.display()),
                     label: source.label.clone(),
