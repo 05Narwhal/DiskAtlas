@@ -47,6 +47,7 @@ use gpui::{AnyWindowHandle, App, Context, EventEmitter, PathPromptOptions, Task}
 
 use super::archives::{ExtractMode, ExtractPlan, extract_plan};
 use super::drag_stage::Owed;
+use super::hfs_writer::ReadHold;
 use super::history::History;
 use super::hop_job::{HopEnd, HopWork, ReceiveWork, SendWork};
 use super::listing::Listing;
@@ -1317,6 +1318,17 @@ fn make_folder(dest: &Path, stem: &str) -> Result<PathBuf, String> {
 impl Launch {
     /// Runs the work, sending events to the entity. Blocking: run it on the background executor.
     pub fn run(self) {
+        // What the job reads rows of is not deleted from while it runs.
+        let _reading: Option<ReadHold> = match &self.work {
+            Work::Copy { fs, .. } | Work::Stage { fs, .. } => Some(ReadHold::new(fs)),
+            Work::CopyIn {
+                from: Some(from), ..
+            } => Some(ReadHold::new(&from.fs)),
+            Work::CopyIn { writer, within, .. } if !within.is_empty() => {
+                writer.volume_fs().map(ReadHold::new)
+            }
+            _ => None,
+        };
         let result = match &self.work {
             Work::Copy { fs, items } => self.copy(fs.as_ref(), items, &self.dest),
             Work::Stage { fs, items, owed } => {

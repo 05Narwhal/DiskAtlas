@@ -130,12 +130,12 @@ Names: up to 255 UTF-16 units, UTF-16, decomposed form on disk; refused: colon i
 | Browse | generated images (`release:APFS`) | - |
 | Read data | generated images (`release:APFS`) | - |
 | Snapshots | generated images (`test:a_snapshot_is_listed_and_reads_back`): opened as read-only views; files are restored by copying them out or into the volume | generated images (`release:APFS`): kept unchanged while the volume is written; snapshots are never created or deleted |
-| Clones | implemented: cloned extents | generated images (`release:APFS`): a copy inside one volume shares its blocks; volumes of one container share none, and a file of more than 4,096 extents is copied byte for byte |
-| Sparse files | implemented | - |
-| Compression | implemented: decmpfs through atlas-hfsplus | - |
-| Encryption | implemented: software encryption: password or recovery key; Secure Enclave keys are reported unreadable | generated images (`release:APFS Encrypted`): judged by our check and libfsapfs; no outside checker can exist |
-| Case folding | implemented: case-sensitive and case-insensitive volumes | - |
-| Extended attributes | implemented | - |
+| Clones | generated images (`test:a_clone_shares_the_blocks_and_reads_back`): cloned extents | generated images (`release:APFS`): a copy inside one volume shares its blocks; volumes of one container share none, and a file of more than 4,096 extents is copied byte for byte |
+| Sparse files | generated images (`test:truncated_content_is_corrupt_unless_the_file_is_sparse`) | - |
+| Compression | generated images (`test:lists_describes_and_reads_a_volume`): decmpfs through atlas-hfsplus | - |
+| Encryption | generated images (`test:an_encrypted_volume_opens_with_its_password_and_reads_like_the_plain_one`): software encryption: password or recovery key; Secure Enclave keys are reported unreadable | generated images (`release:APFS Encrypted`): judged by our check and libfsapfs; no outside checker can exist |
+| Case folding | generated images (`test:insensitive_volumes_use_hashed_keys_and_fold_names`): case-sensitive and case-insensitive volumes | - |
+| Extended attributes | generated images (`test:lists_describes_and_reads_a_volume`) | - |
 | Multi-device | generated images (`test:files_on_the_second_device_read_whichever_order_the_devices_come_in`): Fusion Drive: SSD and hard drive read as one container (second-tier addresses, the middle tree's newer copies); images built from Apple's reference, no oracle (no Mac); a write-back cache with entries not written back is refused | - |
 | Create | - | generated images (`release:APFS`): apfsck silent; Apple's own check has not run |
 | Rename and move | - | generated images (`release:APFS`) |
@@ -160,10 +160,10 @@ Limits and unsupported features:
 |---|---|---|
 | Browse | real images (`release:NTFS`): Windows-made base volumes | - |
 | Read data | real images (`release:NTFS`) | - |
-| Compression | implemented: LZNT1 | - |
-| Alternate data streams | implemented: read as extended attributes | partial: lane N audits create and remove of streams |
-| Symbolic links | implemented: reported as stored, never followed | - |
-| Hard links | implemented | - |
+| Compression | generated images (`test:a_compressed_file_reads_through_a_mounted_volume`): LZNT1 | - |
+| Alternate data streams | generated images (`test:streams_are_written_replaced_and_removed`): read as extended attributes | generated images (`test:streams_are_written_replaced_and_removed`): named streams of files and folders are created, replaced and removed (up to 128 an item), with crash cuts for both; Windows chkdsk was clean after a copy that wrote one (Y5 N2c), and has not judged a removal |
+| Symbolic links | generated images (`test:links_to_paths_are_read_back_and_indexed`): reported as stored, never followed | - |
+| Hard links | generated images (`test:a_link_is_one_file_under_two_names`) | - |
 | ACLs | real images (`test:every_node_of_a_windows_made_volume_reads_back_a_valid_descriptor`): owner, group and every entry of the DACL and SACL are parsed (`security::Descriptor`); every item of a Windows-made volume with ACL folders reads back a valid descriptor, and `$Secure` is checked link by link; Properties shows them | real images (`release:NTFS`): a new item takes the parent's inheritable entries; `set_security` for one item and below a folder; Windows chkdsk clean with no event 55 on the images where the engine wrote `$Secure` (s5-inherit, s5-root, s5b-set, s5b-push, s5b-cross); a copy inside the volume keeps owner and explicit entries and re-inherits (the app, Y5 N2); reading the descriptors back with `icacls` was a hand check (y3 hand-check row 6) |
 | Encryption | real images (`test:windows_made_efs_files_decrypt_to_the_recorded_hashes`): EFS (AES-256) files are listed and marked (`EntryFlags::ENCRYPTED`) and read, with their alternate streams, through a `KeyProvider` (a `.pfx` file with feature `pfx`; a provider can also be written over a certificate store, and Disk Atlas has a Windows one that has not been run yet): every file of a Windows-made volume decrypts to the SHA-256 Windows recorded before encrypting; ECC keys and files made with DESX or 3DES are not read; the entry of a recovery agent is tried and has not been tested on a real one; a copy leaves encrypted files out | not supported (`test:nothing_is_written_into_an_encrypted_folder_and_an_encrypted_file_is_not_overwritten`): EFS is never written: an encrypted file's content and streams are not changed, nothing is made in an encrypted folder; renaming and removing them is allowed |
 | Journal | partial (`test:finished_changes_are_redone_and_unfinished_ones_taken_back`): an unclean $LogFile is replayed in memory: six crash images Windows 11 made (writers paused during the copy, 2 MiB logs only) match its own recovery file for file; a version 1.1 log or an operation not measured is not replayed and Ntfs::log_status says so | not supported: the writer adds no $LogFile records: it refuses an unclean log or hibernation and marks the volume dirty while it writes |
@@ -867,7 +867,6 @@ Cells where the format has the feature and the crate lacks it or does it in part
 - NTFS read Journal: partial (`test:finished_changes_are_redone_and_unfinished_ones_taken_back`): an unclean $LogFile is replayed in memory: six crash images Windows 11 made (writers paused during the copy, 2 MiB logs only) match its own recovery file for file; a version 1.1 log or an operation not measured is not replayed and Ntfs::log_status says so
 - NTFS write Crash safety: partial (`release:NTFS`): 25 cuts on a Windows-made base: chkdsk clean on 9, the other 16 clean after chkdsk /f /x (the $MFTMirr lags the $MFT)
 - NTFS write Encryption: not supported (`test:nothing_is_written_into_an_encrypted_folder_and_an_encrypted_file_is_not_overwritten`): EFS is never written: an encrypted file's content and streams are not changed, nothing is made in an encrypted folder; renaming and removing them is allowed
-- NTFS write Alternate data streams: partial: lane N audits create and remove of streams
 - NTFS write Journal: not supported: the writer adds no $LogFile records: it refuses an unclean log or hibernation and marks the volume dirty while it writes
 - NTFS write Repair inside a write: not supported: contract in Y5 A1, engine work later
 - ext2, ext3 and ext4 read Encryption: not supported: fscrypt folders are not opened

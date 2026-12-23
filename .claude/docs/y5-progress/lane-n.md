@@ -354,3 +354,32 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: medium
 NEXT: N5
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## N5: the data-safety part of the gap list (2026-12-23; the rest is unit N5b)
+
+**Done.**
+- **A delete while a copy reads the volume** (app): deleting freed blocks the running copy had not read, the next write could reuse them, and the copy would take those bytes and still pass verify-after-write. `ReadHold` (`state/hfs_writer.rs`) is held by copy-out, stage, copy between volumes and copy inside one volume for the whole job; delete, Shift+Delete, emptying a bin and undo refuse with "a copy is reading from this volume. Delete when it has finished, or cancel it". Rename and move to a bin free nothing and stay allowed. Test `nothing_is_deleted_from_a_volume_a_copy_is_reading`. The wording is mine; not seen on screen.
+- **APFS refuses an unclean container** (from A2): test `a_container_that_was_not_closed_cleanly_is_refused` covers the four refusals of `write/tx.rs`.
+- **NTFS check** reports a second short name on a record, as `chkdsk` does; 0 problems on the five Windows-made bases.
+- **Matrix:** NTFS read compression, streams, symbolic links, hard links and APFS read clones, sparse files, compression, encryption, case folding, xattrs: `implemented` -> `generated images`, each with its test. NTFS write alternate streams `partial` -> `generated images`: create and remove were built and tested before (N1's and A1's note was stale). NTFS crash safety stays `partial`: the `$MFTMirr` lag needs `$LogFile` writing, which Julian refused (e1216151724b15).
+- Crates, committed and in their `main`: `atlas-ntfs` 73f7bc0, `atlas-apfs` 42151df. Gates: fmt, clippy `-D warnings` (all features and `--lib`), 354 and 193 tests. App: fmt, workspace clippy `-D warnings`, 54 writer and transfer tests, 7 `capab` tests.
+- **Cells re-run** (from A2): all 32 `apfsck` tests of `atlas-apfs` pass and `apfsck` is silent on the 8 images the A1 and A2 oracle tests write, so the APFS release-row cells hold. The base images in WSL `~/a1` were gone and were made again with `mkapfs` (deleted after). The APFS Encrypted row has no outside checker to re-run. NTFS: the cells stand on the Y4 release row and N4's `chkdsk` runs of today; the 25-cut `chkdsk` run was not repeated, the NTFS write path being unchanged by this unit.
+- Two background runs were stopped by Claude Code for low memory and run again one at a time; nothing failed from it.
+
+**Not done:** no advisor review (no advisor tool in this session; no writer's write path changed).
+
+**Open.**
+- missing: an APFS writable mount's listing or scan held across two commits can read reused blocks (in the code, not reproduced) -> N5b
+- missing: a copy of rows loses NTFS read-only, system, archive and compressed without counting it, gives folders a new date and fills holes -> N5b
+- missing: APFS and UDF cannot rename one name of a file with several -> N5b
+- missing: RepairInWrite for NTFS, HFS, HFS+ and APFS -> N5b
+- missing: the APFS allocator's first loop never wraps -> N5b
+- unverified: index entries of a free MFT record are listed; a version 1.1 log is not replayed and none can be made with Windows 11; no EFS image with two keys or a recovery agent; DESX and 3DES not tried; resource forks were not on the Linux-made volumes -> N5b
+- unverified: on screen: the delete refusal above, paste between disks in light theme, the Transfers row of a disk-to-disk copy, the wrong-certificate sentence, "Copy to this computer" from a snapshot -> N5b
+- unverified: HFS+ journal replay, journal initialisation and names above U+FFFF have no outside judge without a Mac -> Z
+- missing: F2FS and Btrfs cannot rename one name of a file with several -> L5
+
+```
+NEXT: N5b
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```

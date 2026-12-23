@@ -79,6 +79,54 @@ pub struct RefusedName {
     pub suggestion: Option<String>,
 }
 
+/// One volume a running copy reads from: the mount it was given, and the volume's id, which a
+/// volume mounted again (writing turned on) still has.
+type Reading = (usize, Option<[u8; 16]>);
+
+/// The volumes running copies read from. See [`ReadHold`].
+static READING: Mutex<Vec<Reading>> = Mutex::new(Vec::new());
+
+fn reading_key(fs: &Arc<dyn FileSystem>) -> Reading {
+    (
+        Arc::as_ptr(fs).cast::<()>() as usize,
+        fs.identity().map(|identity| identity.id),
+    )
+}
+
+/// Held by a job for as long as it reads rows of `fs`. A delete on that volume meanwhile would
+/// free blocks the copy has not read yet and let the next write reuse them: the copy would take
+/// another file's bytes and its check would still pass. So [`HfsWriter`] refuses to delete.
+pub struct ReadHold(Reading);
+
+impl ReadHold {
+    pub fn new(fs: &Arc<dyn FileSystem>) -> Self {
+        let key = reading_key(fs);
+        READING
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(key);
+        Self(key)
+    }
+
+    fn held(fs: &Arc<dyn FileSystem>) -> bool {
+        let (mount, id) = reading_key(fs);
+        READING
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|&(other, other_id)| other == mount || (id.is_some() && other_id == id))
+    }
+}
+
+impl Drop for ReadHold {
+    fn drop(&mut self) {
+        let mut reading = READING.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(at) = reading.iter().position(|key| *key == self.0) {
+            reading.swap_remove(at);
+        }
+    }
+}
+
 /// The write side of one mounted HFS family volume.
 pub struct HfsWriter {
     fs: Arc<dyn FileSystem>,
@@ -133,6 +181,11 @@ impl HfsWriter {
             bin: RwLock::new(BinContext::default()),
             binless: AtomicBool::new(false),
         })
+    }
+
+    /// The volume this writes, as the lists read it.
+    pub fn fs(&self) -> &Arc<dyn FileSystem> {
+        &self.fs
     }
 
     /// Marks the volume as one that has no bin: [`HfsWriter::can_trash`] says no, so Delete
@@ -366,6 +419,13 @@ impl HfsWriter {
         if tops.iter().any(|top| top.node == root) {
             return Err(Error::ReadOnly {
                 reason: "the top folder of the volume cannot be deleted".into(),
+            });
+        }
+        if ReadHold::held(&self.fs) {
+            return Err(Error::ReadOnly {
+                reason: "a copy is reading from this volume. Delete when it has finished, or \
+                         cancel it"
+                    .into(),
             });
         }
         // Every item picked is checked before the first is removed, so a refusal for the last
@@ -3014,6 +3074,35 @@ mod tests {
 
     /// A job is one transaction, not one checkpoint per item: nothing in a copy within the
     /// volume, a delete of many files or a delete of a folder commits before its end.
+    #[test]
+    fn nothing_is_deleted_from_a_volume_a_copy_is_reading() {
+        let write = disk_atlas_lib::fs::writable::mount_apfs_writable(
+            atlas_apfs::testing::fixture_target(),
+        )
+        .unwrap();
+        let fs: Arc<dyn FileSystem> = write.volume(0).unwrap();
+        let w = HfsWriter::new(Arc::clone(&fs)).unwrap();
+        let root = fs.root();
+        let t = disk_atlas_lib::fs::NewTimes::default();
+        let file = fs
+            .writer()
+            .unwrap()
+            .create_file(root, "held", &mut &b"data"[..], 4, &t, &mut |_| {
+                ControlFlow::Continue(())
+            })
+            .unwrap();
+        let reading = ReadHold::new(&fs);
+        let refused = w.delete_in(root, &[(file, "held".to_owned())]);
+        assert!(
+            matches!(refused, Err(Error::ReadOnly { .. })),
+            "{refused:?}"
+        );
+        assert_eq!(fs.lookup(root, "held").unwrap(), Some(file));
+        drop(reading);
+        w.delete_in(root, &[(file, "held".to_owned())]).unwrap();
+        assert_eq!(fs.lookup(root, "held").unwrap(), None);
+    }
+
     #[test]
     fn big_jobs_on_an_apfs_volume_commit_once_not_per_item() {
         use disk_atlas_lib::fs::NewTimes;

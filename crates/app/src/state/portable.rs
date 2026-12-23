@@ -122,6 +122,14 @@ impl PortableWriter {
         })
     }
 
+    /// The filesystem of a volume's writer; `None` for a phone or camera.
+    pub fn volume_fs(&self) -> Option<&Arc<dyn FileSystem>> {
+        match &self.backend {
+            Backend::Hfs(writer) => Some(writer.fs()),
+            _ => None,
+        }
+    }
+
     /// True for a volume of a disk or image (as opposed to a phone or camera storage).
     pub fn is_volume(&self) -> bool {
         matches!(self.backend, Backend::Hfs(_))
