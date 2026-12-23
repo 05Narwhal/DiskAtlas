@@ -39,7 +39,7 @@ use super::search::{
     find_by_names, index_on_open, indexable, indexed_on_open, load_meta, run_job, save_live_index,
 };
 use super::settings::Settings;
-use super::sources::{Source, SourceId, SourceKind, Sources, SourcesEvent};
+use super::sources::{Source, SourceGroup, SourceId, SourceKind, Sources, SourcesEvent};
 
 /// Where a source's index stands.
 pub enum IndexState {
@@ -953,7 +953,8 @@ impl IndexStore {
 
     /// Starts the queued builds that are due. A source a window is searching never waits behind
     /// a build already running: a drive's takes minutes, and a search in a small image waited
-    /// for all of it with nothing shown (Y5 D1). It starts beside the running one.
+    /// for all of it with nothing shown (Y5 D1). It starts beside the running one, and so does
+    /// an opened image or archive that is only shown, whose storage bar is waiting.
     fn start_next(&mut self, cx: &mut Context<Self>) {
         let searched: Vec<SourceId> = self
             .windows
@@ -967,12 +968,58 @@ impl IndexStore {
             self.queue.prioritize(id);
         }
         self.start_queued(cx);
-        for id in searched {
+        let mut beside = searched;
+        if !self.listing_holds(cx) {
+            let sources = self.sources.read(cx);
+            beside.extend(self.currents().filter(|&id| {
+                sources.source(id).is_some_and(|source| {
+                    matches!(
+                        source.group,
+                        SourceGroup::DiskImages | SourceGroup::Archives
+                    )
+                })
+            }));
+        }
+        for id in beside {
             if self.queue.waiting.contains(&id) {
                 self.queue.remove(id);
                 self.start(id, cx);
             }
         }
+    }
+
+    /// Whether builds still wait for a folder listing; arms the timer that wakes the queue when
+    /// the wait runs out. Somebody searching ends the wait.
+    fn listing_holds(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.windows.values().any(|window| window.searching) {
+            return false;
+        }
+        let now = Instant::now();
+        // X5 S2: a listing holds the builds for LISTING_HOLD at most, and a timer wakes the
+        // queue when the hold runs out (before, a listing that never ended held every build).
+        let hold = self
+            .windows
+            .values()
+            .filter(|window| window.loading)
+            .filter_map(|window| window.loading_since)
+            .map(|since| LISTING_HOLD.saturating_sub(now.duration_since(since)))
+            .filter(|left| !left.is_zero())
+            .max();
+        let Some(left) = hold else {
+            return false;
+        };
+        if !self.queue.waiting.is_empty() && self.hold_wake.is_none() {
+            index_trace::line(|| format!("builds held {} ms for a listing", left.as_millis()));
+            self.hold_wake = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(left).await;
+                this.update(cx, |this, cx| {
+                    this.hold_wake = None;
+                    this.start_next(cx);
+                })
+                .ok();
+            }));
+        }
+        true
     }
 
     /// Starts the build of the queued source `id`; false when the source is gone.
@@ -988,33 +1035,7 @@ impl IndexStore {
     /// Starts the first queued build if none holds the queue. Until the folders shown have been
     /// listed, only a build the user asked for by searching starts.
     fn start_queued(&mut self, cx: &mut Context<Self>) {
-        if self.running.is_some() {
-            return;
-        }
-        let searching = self.windows.values().any(|window| window.searching);
-        let now = Instant::now();
-        // X5 S2: a listing holds the builds for LISTING_HOLD at most, and a timer wakes the
-        // queue when the hold runs out (before, a listing that never ended held every build).
-        let hold = self
-            .windows
-            .values()
-            .filter(|window| window.loading)
-            .filter_map(|window| window.loading_since)
-            .map(|since| LISTING_HOLD.saturating_sub(now.duration_since(since)))
-            .filter(|left| !left.is_zero())
-            .max();
-        if !searching && let Some(left) = hold {
-            if !self.queue.waiting.is_empty() && self.hold_wake.is_none() {
-                index_trace::line(|| format!("builds held {} ms for a listing", left.as_millis()));
-                self.hold_wake = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(left).await;
-                    this.update(cx, |this, cx| {
-                        this.hold_wake = None;
-                        this.start_next(cx);
-                    })
-                    .ok();
-                }));
-            }
+        if self.running.is_some() || self.listing_holds(cx) {
             return;
         }
         while let Some(id) = self.queue.pop() {
@@ -1744,14 +1765,15 @@ mod tests {
         assert_eq!(queue.pop(), None);
     }
 
-    /// Y5 D1: a source a window is searching builds beside the build that holds the queue (a
-    /// drive's scan takes minutes); one that is only wanted waits its turn.
+    /// Y5 D1: a source a window is searching, or an opened image it shows, builds beside the
+    /// build that holds the queue (a drive's scan takes minutes); a drive that is only shown or
+    /// wanted waits its turn.
     #[gpui::test]
     fn a_searched_source_does_not_wait_for_the_running_build(cx: &mut gpui::TestAppContext) {
         use gpui::AppContext as _;
         cx.update(|cx| cx.set_global(Settings::defaults()));
         let base = std::env::temp_dir().join(format!("disk-atlas-d1-queue-{}", std::process::id()));
-        for name in ["drive", "image", "other"] {
+        for name in ["drive", "image", "other", "shown"] {
             std::fs::create_dir_all(base.join(name)).unwrap();
         }
         let sources = cx.new(Sources::new);
@@ -1759,12 +1781,15 @@ mod tests {
         let window = cx.new(|_| ()).entity_id();
         cx.update(|cx| {
             // Drives of their own: the machine's real `C:\` would otherwise cover them.
-            let [drive, image, other] = ["drive", "image", "other"].map(|name| {
+            let [drive, image, other, shown] = ["drive", "image", "other", "shown"].map(|name| {
                 sources
                     .update(cx, |sources, cx| {
                         sources.add_host_drive_for_test(base.join(name), cx)
                     })
                     .unwrap()
+            });
+            sources.update(cx, |sources, _| {
+                sources.set_group_for_test(shown, SourceGroup::DiskImages);
             });
             store.update(cx, |store, cx| {
                 store.want(drive, cx);
@@ -1777,6 +1802,16 @@ mod tests {
                     Some(IndexState::Building { .. })
                 ));
                 assert!(matches!(store.state(other), Some(IndexState::Absent)));
+                // Shown, not searched: a drive waits, an image does not.
+                store.report(window, Some(other), false, false, cx);
+                assert!(matches!(store.state(other), Some(IndexState::Absent)));
+                store.want(shown, cx);
+                assert!(matches!(store.state(shown), Some(IndexState::Absent)));
+                store.report(window, Some(shown), false, false, cx);
+                assert!(matches!(
+                    store.state(shown),
+                    Some(IndexState::Building { .. })
+                ));
                 assert_eq!(store.running, Some(drive), "the queue is still the drive's");
                 // Dropped before any of them runs: a test writes no index to the cache.
                 store.build_tasks.clear();

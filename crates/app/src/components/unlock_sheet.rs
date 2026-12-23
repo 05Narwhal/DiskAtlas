@@ -66,7 +66,7 @@ enum Slot {
 /// Most digits of a PIM.
 const PIM_DIGITS: usize = 8;
 
-/// The sheet. It shows while [`Sources::password_ask`] holds a volume.
+/// The sheet. It shows while [`Sources::volume_question`] holds a volume this window asked about.
 pub struct UnlockSheet {
     sources: Entity<Sources>,
     phase: Phase,
@@ -98,10 +98,12 @@ impl UnlockSheet {
     /// The sheet of `sources`.
     pub fn new(sources: Entity<Sources>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscription = cx.observe_in(&sources, window, |this, sources, window, cx| {
+            // Only the window that asked shows the sheet.
+            let here = window.window_handle().window_id();
             let ask = sources
                 .read(cx)
-                .password_ask()
-                .filter(|question| question.volume);
+                .volume_question()
+                .filter(|question| question.window.is_none_or(|asked| asked == here));
             this.follow(ask, window, cx);
         });
         Self {
@@ -308,15 +310,14 @@ impl UnlockSheet {
             return;
         };
         self.forget();
-        self.sources.update(cx, |sources, cx| {
-            sources.submit_archive_password(secret, cx)
-        });
+        self.sources
+            .update(cx, |sources, cx| sources.submit_volume_password(secret, cx));
     }
 
     fn dismiss(&mut self, cx: &mut Context<Self>) {
         self.forget();
         self.sources
-            .update(cx, |sources, cx| sources.cancel_archive_password(cx));
+            .update(cx, |sources, cx| sources.cancel_volume_ask(cx));
     }
 
     fn flip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -773,11 +774,17 @@ impl Render for UnlockSheet {
         } else {
             format!("Unlock \u{201c}{}\u{201d}", question.name)
         };
+        // Named with its disk or image: two images may both have a "Partition 1".
+        let volume = match &question.on {
+            Some(on) => format!("volume on {on}"),
+            None => "volume".to_owned(),
+        };
         let about = if question.write {
-            "The volume stays encrypted. Its password is needed once more to write to it."
-                .to_owned()
+            format!(
+                "The {volume} stays encrypted. Its password is needed once more to write to it."
+            )
         } else {
-            format!("This {} volume is encrypted.", question.format)
+            format!("This {} {volume} is encrypted.", question.format)
         };
         let field = self.field(window, &colors, cx);
         let mut extras: Vec<AnyElement> = Vec::new();

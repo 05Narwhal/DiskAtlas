@@ -57,8 +57,8 @@ use disk_atlas_lib::mac::sidecar_fs::SidecarFs;
 use disk_atlas_lib::mac::trash::{TrashFolder, TrashKind, find_trash};
 use disk_atlas_lib::partition::{self, Guid, Partition, PartitionType, Scheme, TypeHint};
 use gpui::{
-    AnyWindowHandle, App, Context, Entity, EventEmitter, SharedString, Subscription, Task,
-    WeakEntity,
+    AnyWindowHandle, App, Context, Entity, EntityId, EventEmitter, SharedString, Subscription,
+    Task, WeakEntity, WindowId,
 };
 use std::sync::{Mutex, OnceLock};
 
@@ -863,11 +863,18 @@ struct PasswordAsk {
     then: ArchiveThen,
     /// A password was tried and refused.
     wrong: bool,
+    /// The window it was asked from.
+    window: Option<WindowId>,
+    /// For an archive opened as a folder: where its window was then. The question goes when
+    /// the window leaves that place.
+    from: Option<(SourceId, NodeId)>,
 }
 
 /// An encrypted volume the unlock sheet asks the secret of.
 struct VolumeAsk {
     id: SourceId,
+    /// The window it was asked from: its sheet alone shows the question.
+    window: Option<WindowId>,
     name: SharedString,
     /// The format's name ("APFS", "BitLocker", "LUKS").
     format: SharedString,
@@ -895,6 +902,10 @@ pub struct PasswordQuestion {
     /// The volume asked about; `None` for an archive. Two volumes may have the same name
     /// ("Partition 1" of two images): this tells their questions apart.
     pub source: Option<SourceId>,
+    /// The window that asked; `None` when it is not known (every window shows it then).
+    pub window: Option<WindowId>,
+    /// The disk or image the volume lies on, as the sidebar calls it.
+    pub on: Option<SharedString>,
     /// The volume's format name; empty for an archive.
     pub format: SharedString,
     /// Why the last try of a volume failed, when it was not a wrong password.
@@ -905,6 +916,18 @@ pub struct PasswordQuestion {
     pub trying: bool,
     /// The password turns writing on for an unlocked volume.
     pub write: bool,
+}
+
+/// The window the user is in: the one a password question is asked from.
+fn asking_window(cx: &App) -> Option<WindowId> {
+    crate::views::aux_window::main_window(cx).map(|window| window.window_id())
+}
+
+/// Where `navigation` is.
+fn place_of(navigation: &WeakEntity<Navigation>, cx: &App) -> Option<(SourceId, NodeId)> {
+    let navigation = navigation.upgrade()?;
+    let here = navigation.read(cx).current()?;
+    Some((here.source(), here.node()))
 }
 
 /// The size of the extraction cache from the settings, in bytes.
@@ -2092,6 +2115,8 @@ pub struct Sources {
     opening: Option<SharedString>,
     /// The navigation of every window, to tell which archives a window shows.
     navigations: Vec<WeakEntity<Navigation>>,
+    /// Where each window was when its history last changed, to tell a move from a notify.
+    window_places: HashMap<Option<WindowId>, (SourceId, NodeId)>,
     /// The volumes writing is on for, with their writers (X9 C6b). The source's filesystem of such
     /// a volume is the writable mount.
     writing: writing::Writers,
@@ -2385,6 +2410,7 @@ impl Sources {
         });
         Self {
             items: Vec::new(),
+            window_places: HashMap::new(),
             disks: Vec::new(),
             paths: Vec::new(),
             drive_roots: Vec::new(),
@@ -2854,6 +2880,14 @@ impl Sources {
         (self.host_roots.len() > before)
             .then(|| self.host_roots.last().map(|(id, _)| *id))
             .flatten()
+    }
+
+    /// Lists the source `id` under `group`, to stand for an opened image in a test.
+    #[cfg(test)]
+    pub fn set_group_for_test(&mut self, id: SourceId, group: SourceGroup) {
+        if let Some(source) = self.items.iter_mut().find(|source| source.id == id) {
+            source.group = group;
+        }
     }
 
     /// [`Self::add_host_for_test`] for a folder that counts as a whole local drive.
@@ -3700,7 +3734,7 @@ impl Sources {
     /// Opens the archive file at `path` in the background as a source, then `navigation` goes to
     /// its top, with `outer` (the host folder holding the file) before it in the breadcrumb. An
     /// archive already open is reused. A password-protected one asks first
-    /// ([`Self::password_ask`]); a failure is a footer notice.
+    /// ([`Self::archive_question`]); a failure is a footer notice.
     ///
     /// At most 8 archives stay open (spec 0.5, a few at a time): adding a 9th closes the least
     /// recently used one that no window shows. A closed source's filesystem stays alive in the
@@ -3728,21 +3762,34 @@ impl Sources {
         self.begin_archive(path, ArchiveThen::Extract(request), None, cx);
     }
 
-    /// What is asked now: an encrypted volume's secret first, else the archive waiting for one.
-    pub fn password_ask(&self) -> Option<PasswordQuestion> {
-        if let Some(ask) = &self.volume_ask {
-            return Some(PasswordQuestion {
-                name: ask.name.clone(),
-                wrong: ask.wrong,
-                volume: true,
-                source: Some(ask.id),
-                format: ask.format.clone(),
-                failure: ask.failure.clone(),
-                hint: ask.hint.clone(),
-                trying: ask.trying,
-                write: ask.write,
-            });
-        }
+    /// The encrypted volume waiting for its secret (the unlock sheet's question).
+    pub fn volume_question(&self) -> Option<PasswordQuestion> {
+        let ask = self.volume_ask.as_ref()?;
+        Some(PasswordQuestion {
+            name: ask.name.clone(),
+            wrong: ask.wrong,
+            volume: true,
+            source: Some(ask.id),
+            window: ask.window,
+            on: self.disk_of_volume(ask.id),
+            format: ask.format.clone(),
+            failure: ask.failure.clone(),
+            hint: ask.hint.clone(),
+            trying: ask.trying,
+            write: ask.write,
+        })
+    }
+
+    /// The label of the disk or image the volume `id` lies on.
+    fn disk_of_volume(&self, id: SourceId) -> Option<SharedString> {
+        let SourceKind::Volume { disk, .. } = self.source(id)?.kind else {
+            return None;
+        };
+        self.disk(disk).map(|disk| self.disk_label(disk))
+    }
+
+    /// The archive waiting for its password (the strip's question).
+    pub fn archive_question(&self) -> Option<PasswordQuestion> {
         self.password_asks.front().map(|ask| {
             let name = ask.path.file_name().map_or_else(
                 || ask.path.display().to_string(),
@@ -3753,6 +3800,8 @@ impl Sources {
                 wrong: ask.wrong,
                 volume: false,
                 source: None,
+                window: ask.window,
+                on: None,
                 format: SharedString::default(),
                 failure: None,
                 hint: None,
@@ -3898,6 +3947,7 @@ impl Sources {
         self.unlock_request = self.unlock_request.wrapping_add(1);
         self.volume_ask = Some(VolumeAsk {
             id,
+            window: asking_window(cx),
             name,
             format,
             hint,
@@ -3909,12 +3959,59 @@ impl Sources {
         cx.notify();
     }
 
-    /// The window the user is in now shows the source `here`. A question about another volume
-    /// goes, as by Cancel: its sheet must not stay over other places, and a password still being
-    /// tried is ignored when it comes back. An archive's question is not touched.
-    pub fn leave_unlock(&mut self, here: SourceId, cx: &mut Context<Self>) {
-        if self.volume_ask.as_ref().is_some_and(|ask| ask.id != here) {
-            self.volume_ask = None;
+    /// The window `window`, whose history is `navigation`, now shows `here`. A question asked
+    /// there about somewhere else goes, as by Cancel: neither the sheet nor the strip stays over
+    /// other places, and a password still being tried is ignored when it comes back.
+    pub fn window_moved(
+        &mut self,
+        window: Option<WindowId>,
+        navigation: EntityId,
+        here: &Location,
+        cx: &mut Context<Self>,
+    ) {
+        let place = (here.source(), here.node());
+        // Only a move counts: a question asked from elsewhere (the sidebar's "Unlock...") must
+        // not go on the next unrelated change of the history.
+        if self.window_places.insert(window, place) == Some(place) {
+            return;
+        }
+        if self.volume_ask.as_ref().is_some_and(|ask| {
+            ask.window.is_none_or(|asked| Some(asked) == window) && ask.id != here.source()
+        }) {
+            self.cancel_volume_ask(cx);
+        }
+        let before = self.password_asks.len();
+        self.password_asks.retain(|ask| match &ask.then {
+            ArchiveThen::Show {
+                navigation: asked, ..
+            } => asked.entity_id() != navigation || ask.from.is_none_or(|from| from == place),
+            // An extract is a job, not a place: its question stays.
+            ArchiveThen::Extract(_) => true,
+        });
+        if self.password_asks.len() != before {
+            cx.notify();
+        }
+    }
+
+    /// The window `window` is gone, and with it what only it asked.
+    pub fn window_closed(&mut self, window: WindowId, cx: &mut Context<Self>) {
+        self.window_places.remove(&Some(window));
+        if self
+            .volume_ask
+            .as_ref()
+            .is_some_and(|ask| ask.window == Some(window))
+        {
+            self.cancel_volume_ask(cx);
+        }
+        self.password_asks.retain(|ask| {
+            !matches!(ask.then, ArchiveThen::Show { .. }) || ask.window != Some(window)
+        });
+        cx.notify();
+    }
+
+    /// Drops the unlock question; a password still being tried is ignored when it comes back.
+    pub fn cancel_volume_ask(&mut self, cx: &mut Context<Self>) {
+        if self.volume_ask.take().is_some() {
             self.unlock_request = self.unlock_request.wrapping_add(1);
             cx.notify();
         }
@@ -3932,6 +4029,7 @@ impl Sources {
         self.unlock_request = self.unlock_request.wrapping_add(1);
         self.volume_ask = Some(VolumeAsk {
             id,
+            window: asking_window(cx),
             name,
             format,
             failure: None,
@@ -3943,10 +4041,10 @@ impl Sources {
         cx.notify();
     }
 
-    /// Tries the password the strip collected on the volume it asked about. The key derivation
+    /// Tries the password the sheet collected on the volume it asked about. The key derivation
     /// runs on the background executor; a refused password asks again, a volume that opens
     /// replaces its locked row.
-    fn submit_volume_password(&mut self, password: String, cx: &mut Context<Self>) {
+    pub fn submit_volume_password(&mut self, password: String, cx: &mut Context<Self>) {
         let Some(ask) = self.volume_ask.as_mut() else {
             return;
         };
@@ -4096,10 +4194,6 @@ impl Sources {
 
     /// Tries the password the strip collected.
     pub fn submit_archive_password(&mut self, password: String, cx: &mut Context<Self>) {
-        if self.volume_ask.is_some() {
-            self.submit_volume_password(password, cx);
-            return;
-        }
         let Some(ask) = self.password_asks.pop_front() else {
             return;
         };
@@ -4109,12 +4203,6 @@ impl Sources {
 
     /// Drops the question without opening the archive.
     pub fn cancel_archive_password(&mut self, cx: &mut Context<Self>) {
-        if self.volume_ask.take().is_some() {
-            // A password still being tried is dropped when it comes back.
-            self.unlock_request = self.unlock_request.wrapping_add(1);
-            cx.notify();
-            return;
-        }
         self.archive_request = self.archive_request.wrapping_add(1);
         if self.password_asks.pop_front().is_some() {
             cx.notify();
@@ -4158,6 +4246,12 @@ impl Sources {
         let cache = Arc::clone(&self.archive_cache);
         let dir = crate::state::search::cache_sibling("archives");
         let tried = password.is_some();
+        // Asked for from here; a question that comes back after the window moved is not put.
+        let window = asking_window(cx);
+        let from = match &then {
+            ArchiveThen::Show { navigation, .. } => place_of(navigation, cx),
+            ArchiveThen::Extract(_) => None,
+        };
         let secret = Arc::new(Mutex::new(password));
         let background = (path.clone(), Arc::clone(&secret));
         cx.spawn(async move |this, cx| {
@@ -4173,7 +4267,7 @@ impl Sources {
                 if for_window && this.archive_request != request {
                     return;
                 }
-                this.finish_archive(path, then, tried, opened, cx);
+                this.finish_archive(path, then, tried, (window, from), opened, cx);
             })
             .ok();
         })
@@ -4185,6 +4279,7 @@ impl Sources {
         path: PathBuf,
         then: ArchiveThen,
         tried: bool,
+        (window, from): (Option<WindowId>, Option<(SourceId, NodeId)>),
         opened: EngineResult<Arc<ArchiveFs>>,
         cx: &mut Context<Self>,
     ) {
@@ -4215,10 +4310,18 @@ impl Sources {
                 }
             },
             Err(Error::PasswordRequired | Error::WrongPassword) => {
+                // The window left while the archive was being opened: nothing to ask there.
+                if let ArchiveThen::Show { navigation, .. } = &then
+                    && from.is_some_and(|from| place_of(navigation, cx) != Some(from))
+                {
+                    return;
+                }
                 self.password_asks.push_back(PasswordAsk {
                     path,
                     then,
                     wrong: tried,
+                    window,
+                    from,
                 });
                 cx.notify();
             }
@@ -5104,57 +5207,89 @@ mod tests {
         assert!(!same_volume_root(Path::new("Y:/"), &through));
     }
 
-    /// Y5 D1: an unlock question goes when the window leaves the volume it asks about, and stays
-    /// while the window is on it (a click goes there and asks at once). An archive's question is
-    /// not touched.
+    /// Y5 D1: a password question goes when the window that asked leaves what it asked about:
+    /// the volume for the sheet, the folder the archive was opened from for the strip. Another
+    /// window's moves leave both alone, and closing the window drops them.
     #[gpui::test]
-    fn an_unlock_question_goes_with_the_window(cx: &mut gpui::TestAppContext) {
+    fn a_password_question_goes_with_the_window_that_asked(cx: &mut gpui::TestAppContext) {
         use gpui::AppContext as _;
 
         let dir = std::env::temp_dir().join(format!("disk-atlas-d1-ask-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
         let sources = cx.new(Sources::new);
+        let navigation = cx.new(|_| Navigation::new());
         sources.update(cx, |sources, cx| {
             let host = sources.add_host_drive_for_test(dir.clone(), cx).unwrap();
             let outer = Location::root(sources.source(host).unwrap());
-            sources.password_asks.push_back(PasswordAsk {
-                path: dir.join("secret.zip"),
-                then: ArchiveThen::Show {
-                    outer,
-                    navigation: WeakEntity::new_invalid(),
-                },
-                wrong: false,
-            });
+            let fs = Arc::clone(outer.fs());
+            let sub = fs.lookup(fs.root(), "sub").unwrap().unwrap();
+            let elsewhere = outer.child(sub, "sub");
             let locked = sources.next_source_id();
-            sources.volume_ask = Some(VolumeAsk {
-                id: locked,
-                name: "Partition 1".into(),
-                format: "BitLocker".into(),
-                hint: None,
-                failure: None,
-                wrong: false,
-                trying: true,
-                write: false,
-            });
+            let mut volume = sources.source(host).unwrap().clone();
+            volume.id = locked;
+            let there = Location::root(&volume);
+            let (mine, other) = (WindowId::from(1), WindowId::from(2));
+            let unknown = EntityId::from(u64::MAX);
+            let ask = |sources: &mut Sources| {
+                sources.password_asks.clear();
+                sources.password_asks.push_back(PasswordAsk {
+                    path: dir.join("secret.zip"),
+                    then: ArchiveThen::Show {
+                        outer: outer.clone(),
+                        navigation: navigation.downgrade(),
+                    },
+                    wrong: false,
+                    window: Some(mine),
+                    from: Some((outer.source(), outer.node())),
+                });
+                sources.volume_ask = Some(VolumeAsk {
+                    id: locked,
+                    window: Some(mine),
+                    name: "Partition 1".into(),
+                    format: "BitLocker".into(),
+                    hint: None,
+                    failure: None,
+                    wrong: false,
+                    trying: true,
+                    write: false,
+                });
+            };
+            ask(sources);
             let request = sources.unlock_request;
 
-            sources.leave_unlock(locked, cx);
+            // Another window moves: neither question is its business.
+            sources.window_moved(Some(other), unknown, &elsewhere, cx);
+            assert!(sources.volume_question().is_some());
+            assert!(sources.archive_question().is_some());
+
+            // The asking window is on the volume (a click goes there and asks at once).
+            sources.window_moved(Some(mine), unknown, &there, cx);
             assert_eq!(
-                sources.password_ask().and_then(|ask| ask.source),
+                sources.volume_question().and_then(|ask| ask.source),
                 Some(locked)
             );
             assert_eq!(sources.unlock_request, request);
 
-            sources.leave_unlock(host, cx);
+            // It leaves: the sheet's question for the volume, the strip's for the folder.
+            sources.window_moved(Some(mine), navigation.entity_id(), &outer, cx);
+            assert!(sources.volume_question().is_none());
             assert_ne!(
                 sources.unlock_request, request,
                 "a try in flight is ignored"
             );
-            let left = sources.password_ask().unwrap();
-            assert!(
-                !left.volume && left.source.is_none(),
-                "the archive still asks"
-            );
+            assert!(sources.archive_question().is_some(), "still in its folder");
+            sources.window_moved(Some(mine), navigation.entity_id(), &elsewhere, cx);
+            assert!(sources.archive_question().is_none());
+
+            // Asked from elsewhere, and the history only notifies: nothing moved.
+            ask(sources);
+            sources.window_moved(Some(mine), navigation.entity_id(), &elsewhere, cx);
+            assert!(sources.volume_question().is_some());
+            assert!(sources.archive_question().is_some());
+
+            sources.window_closed(mine, cx);
+            assert!(sources.volume_question().is_none());
+            assert!(sources.archive_question().is_none());
         });
         let _ = std::fs::remove_dir_all(&dir);
     }

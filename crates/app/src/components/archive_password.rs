@@ -37,7 +37,16 @@ use crate::theme::{
 /// Longest password taken.
 const MAX_CHARS: usize = 200;
 
-/// The strip. It shows while [`Sources::password_ask`] holds an archive.
+/// The archive's question, unless `window` is showing the unlock sheet.
+fn shown_question(sources: &Sources, window: &Window) -> Option<PasswordQuestion> {
+    let here = window.window_handle().window_id();
+    let sheet = sources
+        .volume_question()
+        .is_some_and(|question| question.window.is_none_or(|asked| asked == here));
+    sources.archive_question().filter(|_| !sheet)
+}
+
+/// The strip. It shows while [`Sources::archive_question`] holds an archive.
 pub struct PasswordStrip {
     sources: Entity<Sources>,
     input: FocusHandle,
@@ -56,10 +65,7 @@ impl PasswordStrip {
     /// The strip of `sources`.
     pub fn new(sources: Entity<Sources>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscription = cx.observe_in(&sources, window, |this, sources, window, cx| {
-            let showing = sources
-                .read(cx)
-                .password_ask()
-                .is_some_and(|ask| !ask.volume);
+            let showing = shown_question(sources.read(cx), window).is_some();
             if showing && !this.shown {
                 this.previous = window.focused(cx);
                 this.entrance = Some(motion::Entrance::new(
@@ -148,11 +154,7 @@ impl PasswordStrip {
 
 impl Render for PasswordStrip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let question = self
-            .sources
-            .read(cx)
-            .password_ask()
-            .filter(|question| !question.volume);
+        let question = shown_question(self.sources.read(cx), window);
         let Some(PasswordQuestion { name, wrong, .. }) = question else {
             return div().into_any_element();
         };
