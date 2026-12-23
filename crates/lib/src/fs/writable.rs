@@ -193,7 +193,8 @@ pub const WRITERS: &[WriterRow] = &[
 ];
 
 fn open_hfs(target: Arc<dyn BlockTarget>, utc_offset_secs: i32) -> Result<Arc<dyn FileSystem>> {
-    let opts = hfs::write::WriteOptions::new(utc_offset_secs);
+    let mut opts = hfs::write::WriteOptions::new(utc_offset_secs);
+    opts.repair = crate::fs::repair::journal();
     Ok(Arc::new(hfs::write::mount_writable(target, opts)?))
 }
 
@@ -201,7 +202,8 @@ fn open_hfs_plus(
     target: Arc<dyn BlockTarget>,
     utc_offset_secs: i32,
 ) -> Result<Arc<dyn FileSystem>> {
-    let opts = hfsplus::write::WriteOptions::new(utc_offset_secs);
+    let mut opts = hfsplus::write::WriteOptions::new(utc_offset_secs);
+    opts.repair = crate::fs::repair::journal();
     Ok(Arc::new(hfsplus::write::mount_writable(target, opts)?))
 }
 

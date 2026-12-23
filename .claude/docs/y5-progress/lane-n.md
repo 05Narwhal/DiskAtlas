@@ -419,3 +419,28 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 NEXT: N5c
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## N5c: repair inside a write for HFS and HFS+ (2026-12-23; NTFS is N5e)
+
+**Done.**
+- **What is repaired** (measured with `fsck.hfsplus` and `fsck.hfs`, hfsprogs 540.1: `-p` skips a clean volume, `-fp` mends these without asking): blocks nothing holds are freed, blocks of files marked free are marked used, the free count is corrected. With the app's repair journal the writable mount checks the whole volume; the first write makes the change after the journal has kept the old sectors, and writes one log line.
+- **What is refused:** a B-tree or special file that cannot be read, or a block with two owners: not written. Blocks marked free that cannot all be repaired (other damage, more than 4,096 stretches, the journal cannot keep the old bytes): not written. Any other damage, or a check that could not finish: nothing repaired, written as before. Lost blocks that cannot be freed stay and the write goes on.
+- **APFS: not supported.** `apfsck` only reports, and the rule allows only what the native checker fixes unasked; matrix cell and README say so. The manager kept it so (e12232142079db, 2026-12-23).
+- **NTFS:** split to N5e (added to the plan and the units table).
+- App: `open_hfs` and `open_hfs_plus` hand the journal to the writers (`crates/lib/src/fs/writable.rs`).
+- Carried to this unit: F2FS and Btrfs one-name rename was done in N5b (after its hand-off).
+- Crates, committed and in their `main`: `atlas-hfsplus` 4b918a0, `atlas-hfs` 1fa5c66, `atlas-apfs` 5edb1ea.
+- **Checks:** `atlas-hfsplus` 380 tests, `atlas-hfs` 151, clippy `-D warnings` (all features and `--lib`). Oracle, on volumes `mkfs` made and the Linux driver filled: `fsck.hfsplus -fn` clean on the 9 repaired or left alone (plain, HFSX, journaled; healthy, lost, under-marked), `fsck.hfs -fn` on the 3 classic ones; the healthy ones got no repair. Crash cuts, every write of the repair and the first change: HFS+ plain, `fsck.hfsplus -fp` mends every cut; journaled, our replaying reader keeps every file; HFS, the repair's cuts are mended by `fsck.hfs -fp`, 2 cuts inside the folder create are not, the same 2 as with no repair (the accepted limit, e1214144610ea3). Writer fuzz with the repair path, final code: `hfsplus_write` 24,594 runs in 601 s, `hfs_write` 51,475 in 601 s, no finding. App: fmt, workspace clippy, 62 writable, HFS, repair and `capab` tests; `docs/capabilities.md` regenerated.
+- **Speed:** the mount's added check, 50,000 folders, release build, image in memory: 71 ms (a writable mount without a journal: 0.14 ms).
+- **Advisor:** one commit-time review; followed (a list of marked-free blocks cut short refuses the volume, a failed repair of lost blocks lets the write go on, a broken volume is refused, journaled crash cuts, the fuzz run seeds a file before upsetting the map).
+
+**Open.**
+- missing: RepairInWrite for NTFS -> N5e
+- unverified: the check the writable mount now runs was not timed on a large real volume (millions of files, or hundreds of millions of blocks); it reads the whole catalog, so opening such a disk for writing is slower -> N5d
+- unverified: no repaired volume was judged by a Mac's First Aid, and `fsck.hfsplus` does not replay a journal (journaled cuts are judged by our reader) -> Z
+- missing: N5b's open items (APFS held stream and 100,000-entry listing, the small items, the on-screen runs) are N5d's row as written -> N5d
+
+```
+NEXT: N5d
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
