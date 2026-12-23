@@ -415,8 +415,10 @@ impl Workspace {
             }
         }));
 
-        subscriptions.push(
-            cx.subscribe(&sources, |this, sources, event: &SourcesEvent, cx| {
+        let pictures = thumbnails.clone();
+        subscriptions.push(cx.subscribe(
+            &sources,
+            move |this, sources, event: &SourcesEvent, cx| {
                 // Every tab's history follows a disk that went or was mounted again.
                 if matches!(
                     event,
@@ -455,6 +457,9 @@ impl Workspace {
                     SourcesEvent::Removed(_) => {}
                     // The search index of the volume is the index store's business.
                     SourcesEvent::VolumeWritten(_) => {}
+                    SourcesEvent::Reread(id) => {
+                        pictures.update(cx, |pictures, cx| pictures.forget(*id, cx));
+                    }
                     // Each explorer follows this itself (its toolbar).
                     SourcesEvent::WritingChanged => {}
                     // A line about ejecting: the footer shows it (every window says the same).
@@ -480,8 +485,8 @@ impl Workspace {
                         sources.update(cx, |sources, cx| sources.ask_unlock(*id, cx));
                     }
                 }
-            }),
-        );
+            },
+        ));
 
         subscriptions.push(cx.subscribe_in(
             &tab_strip,

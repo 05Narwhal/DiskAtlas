@@ -187,6 +187,7 @@ impl Sources {
         source.fs = Arc::clone(&fs);
         let label = source.label.clone();
         self.swap_fs_in_windows(id, &fs, cx);
+        cx.emit(SourcesEvent::Reread(id));
         cx.emit(SourcesEvent::Changed);
         cx.emit(SourcesEvent::Notice {
             text: format!(

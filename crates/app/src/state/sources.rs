@@ -817,6 +817,9 @@ pub enum SourcesEvent {
     /// Writing was turned off for this volume: what its search index holds may no longer match
     /// the disk, so the index is built again.
     VolumeWritten(SourceId),
+    /// This volume's files read differently now (another realtime device): what was made from
+    /// their content is stale.
+    Reread(SourceId),
     /// Writing was turned on or off for a volume: what may be done in its folders changed.
     WritingChanged,
     /// A line for the footer about a device action (ejecting, a refusal).

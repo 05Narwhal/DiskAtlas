@@ -340,6 +340,15 @@ enum Slot {
     },
 }
 
+/// A decode that is running.
+struct Job {
+    key: Key,
+    /// [`Thumbnails::times_forgotten`] of its source when it started.
+    times: u32,
+    is_picture: bool,
+    slow: bool,
+}
+
 /// The thumbnail cache and the work that fills it.
 pub struct Thumbnails {
     slots: HashMap<Key, Slot>,
@@ -364,6 +373,8 @@ pub struct Thumbnails {
     batch: Batch,
     /// Repaints the status line once the batch is old enough to show.
     announce: Option<Task<()>>,
+    /// How often each source was forgotten: a job started before the latest time is dropped.
+    forgotten: HashMap<SourceId, u32>,
 }
 
 impl Thumbnails {
@@ -381,7 +392,35 @@ impl Thumbnails {
             asked: HashMap::new(),
             batch: Batch::default(),
             announce: None,
+            forgotten: HashMap::new(),
         }
+    }
+
+    /// Drops all that was made or waits to be made from the files of `source`, which read
+    /// differently now: the next pass asks for them again.
+    pub fn forget(&mut self, source: SourceId, cx: &mut Context<Self>) {
+        let times = self.forgotten.entry(source).or_default();
+        *times = times.wrapping_add(1);
+        self.queue.retain(|want| want.key.source != source);
+        self.asked.retain(|key, _| key.source != source);
+        self.armed_for.retain(|key| key.source != source);
+        let bytes_held = &mut self.bytes;
+        self.slots.retain(|key, slot| {
+            if key.source != source {
+                return true;
+            }
+            if let Slot::Ready { image, bytes, .. } = slot {
+                *bytes_held = bytes_held.saturating_sub(*bytes);
+                cx.drop_image(Arc::clone(image), None);
+            }
+            false
+        });
+        self.note_batch(cx);
+        cx.notify();
+    }
+
+    fn times_forgotten(&self, source: SourceId) -> u32 {
+        self.forgotten.get(&source).copied().unwrap_or_default()
     }
 
     /// What to draw for a picture's thumbnail besides the picture itself.
@@ -520,6 +559,12 @@ impl Thumbnails {
             let is_picture = want.origin == Origin::Picture;
             let retry_when_empty = want.origin == Origin::ShellIcon && want.path.is_some();
             self.pictures_running += usize::from(is_picture);
+            let job = Job {
+                key,
+                times: self.times_forgotten(key.source),
+                is_picture,
+                slow,
+            };
             cx.spawn(async move |this, cx| {
                 let made = cx
                     .background_executor()
@@ -539,10 +584,8 @@ impl Thumbnails {
                     })
                     .await;
                 let (made, retry) = made;
-                this.update(cx, |this, cx| {
-                    this.finish(key, is_picture, slow, made, retry, cx)
-                })
-                .ok();
+                this.update(cx, |this, cx| this.finish(job, made, retry, cx))
+                    .ok();
             })
             .detach();
         }
@@ -550,18 +593,28 @@ impl Thumbnails {
 
     fn finish(
         &mut self,
-        key: Key,
-        is_picture: bool,
-        slow: bool,
+        job: Job,
         made: Option<(Arc<RenderImage>, u64)>,
         retry: bool,
         cx: &mut Context<Self>,
     ) {
+        let Job {
+            key,
+            times,
+            is_picture,
+            slow,
+        } = job;
         self.running = self.running.saturating_sub(1);
         self.slow_running = self.slow_running.saturating_sub(usize::from(slow));
         if is_picture {
             self.pictures_running = self.pictures_running.saturating_sub(1);
             self.batch.done += 1;
+        }
+        // Made from what the source read before it was forgotten: not kept.
+        if times != self.times_forgotten(key.source) {
+            self.pump(cx);
+            self.note_batch(cx);
+            return;
         }
         let spun = self
             .asked
@@ -1580,6 +1633,39 @@ mod tests {
                 !matches!(t.slots.get(&want(7).key), Some(Slot::Pending) | None),
                 "the job never started"
             );
+        });
+    }
+
+    /// A source that reads differently now (another realtime device) loses what was made from it,
+    /// a refusal included, and what a job already running comes back with. Others keep theirs.
+    #[gpui::test]
+    fn a_forgotten_source_is_asked_for_again(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        let key = |source: u32| Key {
+            source: SourceId::for_test(source),
+            node: NodeId(7),
+            edge: 64,
+            modified: None,
+            fan: false,
+        };
+        let thumbnails = cx.new(|_| Thumbnails::new());
+        thumbnails.update(cx, |t, cx| {
+            t.slots.insert(key(1), Slot::Absent);
+            t.slots.insert(key(2), Slot::Absent);
+            let before = t.times_forgotten(key(1).source);
+            t.forget(key(1).source, cx);
+            assert!(!t.slots.contains_key(&key(1)));
+            assert!(t.slots.contains_key(&key(2)));
+            t.running = 1;
+            let job = Job {
+                key: key(1),
+                times: before,
+                is_picture: false,
+                slow: false,
+            };
+            t.finish(job, None, false, cx);
+            assert!(!t.slots.contains_key(&key(1)), "a stale job left a slot");
+            assert_eq!(t.running, 0);
         });
     }
 }
