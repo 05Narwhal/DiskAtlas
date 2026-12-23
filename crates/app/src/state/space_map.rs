@@ -97,6 +97,8 @@ pub struct SpaceMap {
     /// The name of the one selected row of the list, for the region outlined in `pin`.
     selected: Option<SharedString>,
     resolving: Option<Task<()>>,
+    /// The host folder whose sizes were last asked for, while the map is shown.
+    asked: Option<(SourceId, PathBuf)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -146,6 +148,7 @@ impl SpaceMap {
             retry: None,
             selected: None,
             resolving: None,
+            asked: None,
             _subscriptions: subscriptions,
         };
         map.refresh(false, cx);
@@ -185,6 +188,7 @@ impl SpaceMap {
     /// again even when nothing is known to have changed.
     fn refresh(&mut self, force: bool, cx: &mut Context<Self>) {
         if !self.view.read(cx).shows_map() {
+            self.asked = None;
             if self.state != MapState::Idle {
                 self.stop();
                 self.state = MapState::Idle;
@@ -260,6 +264,15 @@ impl SpaceMap {
                 let mut path = root.to_path_buf();
                 for crumb in location.crumbs().iter().skip(1) {
                     path.push(crumb.name.as_ref());
+                }
+                // Opening the map asks for the folder's sizes where they are not measured by
+                // themselves.
+                let showing = (source_id, path.clone());
+                if self.asked.as_ref() != Some(&showing) {
+                    self.asked = Some(showing);
+                    self.sizes.update(cx, |sizes, cx| {
+                        sizes.measure_for_map(source_id, path.clone(), cx);
+                    });
                 }
                 match self.sizes.read(cx).host(source_id) {
                     Some(sizes) => Input::Host(sizes, path),

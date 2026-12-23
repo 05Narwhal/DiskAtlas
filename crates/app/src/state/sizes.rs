@@ -1147,8 +1147,10 @@ impl HostTrees {
                     })
                 })
                 .await;
-            this.update(cx, |this, cx| this.host_created(source, root, made, cx))
-                .ok();
+            this.update(cx, |this, cx| {
+                this.host_created(source, root, made, network_ok, cx)
+            })
+            .ok();
         })
         .detach();
     }
@@ -1159,6 +1161,8 @@ impl HostTrees {
         source: SourceId,
         root: PathBuf,
         made: Option<MadeHost>,
+        // The probe knew the folders were asked for, or the setting let it measure anyway.
+        allowed: bool,
         cx: &mut Context<Self>,
     ) {
         let still_wanted = matches!(self.hosts.get(&source), Some(HostSlot::Creating));
@@ -1168,6 +1172,12 @@ impl HostTrees {
             seeded,
         }) = made
         else {
+            // Asked for while a probe that had not seen the request was running: the drive is
+            // probed again, this time allowed.
+            if still_wanted && !allowed && self.asked.contains_key(&source) {
+                self.create_host(source, cx);
+                return;
+            }
             self.asked.remove(&source);
             if still_wanted {
                 tracing::debug!(root = %root.display(), "folder sizes are not measured on this drive");
@@ -1710,6 +1720,15 @@ impl Sizes {
         if !dirs.is_empty() {
             self.trees
                 .update(cx, |trees, cx| trees.calculate(source, dirs, cx));
+        }
+    }
+
+    /// The space map of `dir` was opened: where sizes are off for the place, it is measured as
+    /// "Calculate size" would.
+    pub fn measure_for_map(&mut self, source: SourceId, dir: PathBuf, cx: &mut Context<Self>) {
+        if sizes_off(self.host(source).as_deref(), cx) {
+            self.trees
+                .update(cx, |trees, cx| trees.calculate(source, vec![dir], cx));
         }
     }
 
@@ -2631,6 +2650,57 @@ mod tests {
                 env.size(cx, "sub") == Some(SizeState::Exact(1000))
             });
             assert_eq!(env.size(cx, "other"), Some(SizeState::Unknown));
+            env.finish(cx);
+        }
+
+        #[gpui::test]
+        fn opening_the_space_map_measures_the_folder_with_sizes_off(cx: &mut TestAppContext) {
+            let folders = [("sub", 1000), ("other", 5)];
+            let env = open(cx, "sizes-map", &[], &folders, false, "off");
+            wait_for(cx, "the folder to load", |cx| env.ready(cx, 2));
+            wait_for(cx, "the tree", |cx| env.tree(cx).is_some());
+            assert_eq!(env.size(cx, "sub"), Some(SizeState::Unknown));
+            cx.update(|cx| {
+                env._sizes.update(cx, |sizes, cx| {
+                    sizes.measure_for_map(env.source, env.dir.clone(), cx);
+                })
+            });
+            wait_for(cx, "the folder's sizes", |cx| {
+                env.size(cx, "sub") == Some(SizeState::Exact(1000))
+                    && env.size(cx, "other") == Some(SizeState::Exact(5))
+            });
+            env.finish(cx);
+        }
+
+        #[gpui::test]
+        fn a_request_made_while_the_drive_is_probed_is_not_dropped(cx: &mut TestAppContext) {
+            let env = open(cx, "sizes-probe", &[], &[("sub", 9)], false, "off");
+            wait_for(cx, "the tree", |cx| env.tree(cx).is_some());
+            // The probe that did not know of the request says "not measured": it runs again.
+            cx.update(|cx| {
+                env.trees.update(cx, |trees, cx| {
+                    trees.hosts.insert(env.source, HostSlot::Creating);
+                    trees.asked.insert(env.source, vec![env.dir.join("sub")]);
+                    trees.host_created(env.source, env.dir.clone(), None, false, cx);
+                    assert!(trees.asked.contains_key(&env.source));
+                })
+            });
+            wait_for(cx, "the asked folder's size", |cx| {
+                env.size(cx, "sub") == Some(SizeState::Exact(9))
+            });
+            // One that did know ends it: skipped, and nothing left waiting.
+            cx.update(|cx| {
+                env.trees.update(cx, |trees, cx| {
+                    trees.hosts.insert(env.source, HostSlot::Creating);
+                    trees.asked.insert(env.source, vec![env.dir.join("sub")]);
+                    trees.host_created(env.source, env.dir.clone(), None, true, cx);
+                    assert!(matches!(
+                        trees.hosts.get(&env.source),
+                        Some(HostSlot::Skipped)
+                    ));
+                    assert!(trees.asked.is_empty());
+                })
+            });
             env.finish(cx);
         }
 

@@ -1224,4 +1224,5 @@ Not changed, and looked at: the kinds table against R1's twelve tints (they matc
 2026-12-23, lane C (Y5 C1), §3.2 and §6:
 
 - "Calculate size" is on the row menu of folders on this computer when sizes are off for the place (`state::sizes::sizes_off`): the setting, or a network or removable drive while "Network and removable drives" is off (removable drives were measured anyway until now; Julian, ask e1223211700121). It measures the selected folders only; such a drive gets a tree when asked, which is not watched, not saved and measures nothing else. Not on the menu in search results. No keyboard-settings command and no default key; the Menu key and Shift+F10 reach it.
+- Opening the space map where sizes are off measures the folder shown, as "Calculate size" would (Julian, ask e1223223201205); before, the map was blank.
 - Properties of a folder or a selection reads sizes where they are off: what was calculated shows, and opening Properties measures nothing.
