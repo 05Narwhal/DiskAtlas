@@ -30,7 +30,7 @@ use atlas_fs_core::capability::Kind;
 /// and the gap list names the lane that owns each (`y5-lanes.md`).
 pub const PLANNED: &[Capabilities] = &[
     Capabilities::planned("zfs", "ZFS", Kind::Filesystem).limits(&[
-        "Planned: pool and vdev discovery only, lane V (Y5); the filesystem is a P3 study (A5).",
+        "Datasets are not read: atlas-zfs finds pools and their devices only (Y5 V4); the filesystem is a P3 study (A5).",
     ]),
     Capabilities::planned("fusion", "Fusion Drive", Kind::Layer).limits(&[
         "Read in atlas-apfs (two-device containers) and atlas-corestorage (volume groups), \
@@ -55,7 +55,7 @@ pub const PLANNED: &[Capabilities] = &[
 /// then [`PLANNED`].
 #[must_use]
 pub fn all() -> Vec<&'static Capabilities> {
-    let crates: [&'static [Capabilities]; 37] = [
+    let crates: [&'static [Capabilities]; 38] = [
         atlas_hfs::CAPABILITIES,
         atlas_hfsplus::CAPABILITIES,
         atlas_apfs::CAPABILITIES,
@@ -92,6 +92,7 @@ pub fn all() -> Vec<&'static Capabilities> {
         atlas_lvm::CAPABILITIES,
         atlas_ldm::CAPABILITIES,
         atlas_spaces::CAPABILITIES,
+        atlas_zfs::CAPABILITIES,
         atlas_optical::CAPABILITIES,
     ];
     crates

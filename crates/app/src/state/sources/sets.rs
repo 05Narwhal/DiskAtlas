@@ -98,6 +98,7 @@ pub(super) fn write_in(
     if !set.key.kind.is_writable() {
         return Err(match set.key.kind {
             LayerKind::Spaces => "Disk Atlas cannot write to Storage Spaces yet",
+            LayerKind::Zfs => "Disk Atlas cannot write to ZFS",
             LayerKind::CoreStorage | LayerKind::ApfsFusion => {
                 "Disk Atlas cannot write to a Fusion Drive yet"
             }
@@ -179,6 +180,7 @@ fn group_word(kind: LayerKind) -> &'static str {
     match kind {
         LayerKind::Ldm => "dynamic disk group",
         LayerKind::MdRaid => "RAID set",
+        LayerKind::Zfs => "pool",
         _ => "volume group",
     }
 }
@@ -416,12 +418,16 @@ pub(super) fn wanted_sets(members: &HashMap<DiskId, Vec<MemberAt>>, disks: &[Dis
 
 /// What the sidebar calls a set: `data (RAID 1)`, with `degraded` when members are missing.
 pub(super) fn set_label(name: &str, level: &str, state: &SetState) -> String {
-    let degraded = matches!(state, SetState::Degraded);
-    match (name.is_empty(), degraded) {
-        (false, false) => format!("{name} ({level})"),
-        (false, true) => format!("{name} ({level}, degraded)"),
-        (true, false) => level.to_owned(),
-        (true, true) => format!("{level} (degraded)"),
+    let short = match state {
+        SetState::Degraded => Some("degraded"),
+        SetState::Unreadable(_) if level == "ZFS pool" => Some("unavailable"),
+        _ => None,
+    };
+    match (name.is_empty(), short) {
+        (false, None) => format!("{name} ({level})"),
+        (false, Some(short)) => format!("{name} ({level}, {short})"),
+        (true, None) => level.to_owned(),
+        (true, Some(short)) => format!("{level} ({short})"),
     }
 }
 
@@ -439,6 +445,15 @@ pub(super) fn member_text(member: &Member) -> String {
             "An LVM physical volume that keeps no copy of its group\u{2019}s metadata.".to_owned()
         } else {
             "An LVM physical volume that is in no volume group.".to_owned()
+        };
+    }
+    if let Member::Zfs(_) = member {
+        return if member.key().is_some() {
+            format!(
+                "Part of the ZFS pool \u{201c}{name}\u{201d}. ZFS datasets are not read yet; the pool shows its layout."
+            )
+        } else {
+            "A ZFS spare or cache device. ZFS datasets are not read yet.".to_owned()
         };
     }
     match member {
@@ -558,6 +573,10 @@ pub(super) fn scan_set(wanted: &Wanted, cache: &Arc<ChunkCache>) -> (PreparedDis
     }
     let prepared = match (source, &state) {
         (Some(source), _) => prepare(found, Ok(source)),
+        // A pool that cannot be imported still shows what it is made of.
+        (None, _) if wanted.key.kind == LayerKind::Zfs && !volumes.is_empty() => {
+            prepare_volumes(found, wanted.key.kind, volumes, &mut spans)
+        }
         (None, SetState::Unreadable(why)) => prepare(
             found,
             Err(Availability::Failed(
@@ -664,11 +683,13 @@ fn prepare_volumes(
                 let why = why
                     .strip_prefix(&format!("{}: ", volume.name))
                     .unwrap_or(why);
-                vec![unmounted(
-                    kind,
-                    &volume,
-                    Availability::Failed(format!("This volume cannot be read: {why}.").into()),
-                )]
+                // A pool's vdevs have their whole story written out already.
+                let text = if kind == LayerKind::Zfs {
+                    why.to_owned()
+                } else {
+                    format!("This volume cannot be read: {why}.")
+                };
+                vec![unmounted(kind, &volume, Availability::Failed(text.into()))]
             }
         };
         for row in &mut own {

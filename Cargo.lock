@@ -960,6 +960,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-zfs"
+version = "26.2.0-a"
+dependencies = [
+ "atlas-fs-core",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "atomic"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2511,6 +2519,7 @@ dependencies = [
  "atlas-raid",
  "atlas-squashfs",
  "atlas-xfs",
+ "atlas-zfs",
  "chrono",
  "cpal",
  "csv",
@@ -2626,6 +2635,7 @@ dependencies = [
  "atlas-vmdk",
  "atlas-wim",
  "atlas-xfs",
+ "atlas-zfs",
  "base64 0.22.1",
  "bzip2",
  "disk-atlas-libarchive-sys",

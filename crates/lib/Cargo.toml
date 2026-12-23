@@ -49,6 +49,7 @@ atlas-hfs.workspace = true
 atlas-apfs.workspace = true
 atlas-partition.workspace = true
 atlas-raid.workspace = true
+atlas-zfs.workspace = true
 atlas-lvm.workspace = true
 atlas-ldm.workspace = true
 atlas-spaces.workspace = true
@@ -109,6 +110,7 @@ atlas-hfs = { workspace = true, features = ["test-util"] }
 atlas-apfs = { workspace = true, features = ["test-util"] }
 atlas-partition = { workspace = true, features = ["test-util"] }
 atlas-raid = { workspace = true, features = ["test-util"] }
+atlas-zfs = { workspace = true, features = ["test-util"] }
 atlas-lvm = { workspace = true, features = ["test-util"] }
 atlas-ldm = { workspace = true, features = ["test-util"] }
 atlas-spaces = { workspace = true, features = ["test-util"] }

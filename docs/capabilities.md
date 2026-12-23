@@ -42,6 +42,7 @@ Each cell says how it is known, weakest first: **n/a** (the format has no such t
 | LVM2 | layer | atlas-lvm | generated images | generated images |
 | Windows Dynamic Disks | layer | atlas-ldm | real images | real images |
 | Windows Storage Spaces | layer | atlas-spaces | real images | no writer |
+| ZFS pools | layer | atlas-zfs | generated images | no writer |
 | Optical drives and burning | layer | atlas-optical | implemented | generated images |
 | ZFS | filesystem | none yet | not supported | no writer |
 | Fusion Drive | layer | none yet | not supported | no writer |
@@ -745,6 +746,15 @@ Limits and unsupported features:
 | Multi-device | real images (`test:every_windows_made_space_reads`): pools of two to ten disks; every layout read with each disk missing in turn, a three-way mirror and dual parity with each pair | - |
 | Check | partial (`test:hostile_pools_are_refused`): header checksums, record bounds, extents inside their disks | - |
 
+### ZFS pools
+
+**ZFS pools** (layer)
+
+| Feature | Read | Write |
+|---|---|---|
+| Multi-device | generated images (`test:pools_say_what_zdb_and_zpool_import_say`): pool discovery only: name, GUID, state, the vdev tree (disk, mirror, raidz, dRAID, log) and the devices that are missing, from pools made by OpenZFS 2.4; datasets and files are not read | - |
+| Check | generated images (`test:labels_that_do_not_hold_up_are_not_believed`): the SHA-256 checksum of each label and uberblock | - |
+
 ### Optical drives and burning
 
 **Optical drives and burning** (layer)
@@ -763,7 +773,7 @@ Not supported yet.
 
 Limits and unsupported features:
 
-- Planned: pool and vdev discovery only, lane V (Y5); the filesystem is a P3 study (A5).
+- Datasets are not read: atlas-zfs finds pools and their devices only (Y5 V4); the filesystem is a P3 study (A5).
 
 ### Fusion Drive
 

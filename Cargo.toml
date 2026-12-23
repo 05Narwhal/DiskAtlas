@@ -32,6 +32,9 @@ atlas-raid = { version = "26.2.0-a", path = "X:/Documents/Coding/Projects/Librar
 
 # LVM2 physical volumes and volume groups (Y5 V2: rule 10, MIT OR Apache-2.0; crate lives outside this repo).
 atlas-lvm = { version = "26.2.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-lvm" }
+
+# ZFS pool discovery (Y5 V4: rule 10, MIT OR Apache-2.0; crate lives outside this repo).
+atlas-zfs = { version = "26.2.0-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-zfs" }
 # Core traits and types of the filesystem readers (K1: extracted from the engine; crate lives outside this repo).
 atlas-fs-core = { version = "26.1.1-a", path = "X:/Documents/Coding/Projects/Libraries/Rust/atlas-fs-core" }
 # HFS+ and HFSX reader (K1: extracted from the engine; crate lives outside this repo).

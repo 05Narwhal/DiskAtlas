@@ -304,3 +304,46 @@ fn a_mirror_is_written_through_both_legs_and_an_unclean_one_says_why_not() {
     let set = assemble(&pair).unwrap();
     assert!(set.read_only.unwrap().contains("not shut down cleanly"));
 }
+
+#[test]
+fn a_zfs_pool_is_described_and_leftover_labels_yield_to_a_filesystem() {
+    use atlas_zfs::testing::{Device, group};
+    let tree = group("raidz", 1, 0, 100, &[1, 2, 3]);
+    let leg = |guid| Device::new(guid, 1, tree.clone()).image(2 << 20);
+    let set = assemble(&members(vec![leg(1), leg(2)])).unwrap();
+    assert_eq!((set.level, set.name.as_str()), ("ZFS pool", "tank"));
+    assert_eq!((set.present, set.slots), (2, 3));
+    assert_eq!(set.state, SetState::Degraded);
+    let [vdev] = set.volumes.as_slice() else {
+        panic!("one vdev");
+    };
+    assert!(vdev.source.is_none() && vdev.target.is_none());
+    let text = vdev.unavailable.as_deref().unwrap();
+    assert!(text.starts_with("ZFS datasets are not read yet."), "{text}");
+    assert!(
+        text.contains("raidz1-0: /dev/disk1, /dev/disk2, /dev/disk3 (missing)"),
+        "{text}"
+    );
+
+    // One device of three: too many are gone, and the layout still shows.
+    let set = assemble(&members(vec![leg(1)])).unwrap();
+    assert!(matches!(set.state, SetState::Unreadable(_)));
+    assert_eq!(set.volumes.len(), 1);
+
+    // Another filesystem's boot sector over the device: with the labels at the end there too
+    // the pool wins (ZFS keeps what lay in the first 8 KiB); with only the front ones left, the
+    // filesystem does.
+    let mut reused = leg(1);
+    reused[3..11].copy_from_slice(b"NTFS    ");
+    reused[11..13].copy_from_slice(&512u16.to_le_bytes());
+    reused[13] = 8;
+    reused[510..512].copy_from_slice(&[0x55, 0xAA]);
+    assert!(probe(&source(reused.clone())).unwrap().is_some());
+    let back = reused.len() - (512 << 10);
+    reused[back..].fill(0);
+    assert!(probe(&source(reused)).unwrap().is_none());
+    // Front labels alone, and nothing else there: still a member.
+    let mut front = leg(1);
+    front[back..].fill(0);
+    assert!(probe(&source(front)).unwrap().is_some());
+}

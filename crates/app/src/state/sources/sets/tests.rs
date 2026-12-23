@@ -527,3 +527,34 @@ fn a_mirror_on_images_is_written_into_both_and_an_unclean_one_says_why_not() {
     let why = write_in(&dirty, 0, Some("ext"), false).unwrap_err();
     assert!(why.contains("not shut down cleanly"), "{why}");
 }
+
+#[test]
+fn a_zfs_pool_lists_its_vdevs_with_what_is_missing() {
+    use atlas_zfs::testing::{Device, group};
+    let tree = group("mirror", 0, 0, 100, &[1, 2]);
+    let source: Arc<dyn BlockSource> =
+        Arc::new(MemSource::new(Device::new(1, 1, tree).image(2 << 20)));
+    let member = layer::probe(&source).unwrap().unwrap();
+    assert!(member_text(&member).contains("ZFS pool \u{201c}tank\u{201d}"));
+    let mut members = HashMap::new();
+    members.insert(DiskId(1), vec![(member, source, 0)]);
+    let disks = [disk(1, SourceGroup::DiskImages, None)];
+    let wanted = wanted_sets(&members, &disks);
+    let (prepared, set) = scan_set(&wanted[0], &no_cache());
+    assert_eq!(prepared.found.label, "tank (ZFS pool, degraded)");
+    assert_eq!(set.state, SetState::Degraded);
+    let [row] = prepared.volumes.as_slice() else {
+        panic!("one vdev, got {}", prepared.volumes.len());
+    };
+    assert_eq!(
+        (row.plan.label.as_str(), row.plan.format),
+        ("mirror-0", "ZFS")
+    );
+    assert!(row.fs.is_none());
+    let Availability::Failed(why) = &row.availability else {
+        panic!("a pool is not read");
+    };
+    assert!(why.starts_with("ZFS datasets are not read yet."), "{why}");
+    assert!(why.contains("/dev/disk2 (missing)"), "{why}");
+    assert!(write_in(&set, 0, None, false).unwrap_err().contains("ZFS"));
+}

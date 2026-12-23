@@ -14,8 +14,10 @@
 // See the LICENSE file for the full license text.
 
 //! Storage layers under filesystems (Y5 V1 and W4): the members of multi-device sets (Linux MD
-//! RAID, LVM2, Windows Dynamic Disks, Storage Spaces and the two kinds of Fusion Drive) and
-//! putting them together. A layer makes one assembled disk (MD), several named volumes each a disk
+//! RAID, LVM2, ZFS, Windows Dynamic Disks, Storage Spaces and the two kinds of Fusion Drive) and
+//! putting them together. A ZFS pool is only described: its datasets are not read.
+//!
+//! A layer makes one assembled disk (MD), several named volumes each a disk
 //! of its own (LVM, Dynamic Disks, the spaces of a pool), or the mounted filesystems of a
 //! container that spans devices (Fusion Drive).
 //!
@@ -54,6 +56,8 @@ pub enum LayerKind {
     CoreStorage,
     /// An APFS container over two devices (a Fusion Drive).
     ApfsFusion,
+    /// A ZFS pool, described but not read.
+    Zfs,
 }
 
 impl LayerKind {
@@ -67,6 +71,7 @@ impl LayerKind {
             Self::Spaces => "spaces",
             Self::CoreStorage => "corestorage",
             Self::ApfsFusion => "fusion",
+            Self::Zfs => "zfs",
         }
     }
 
@@ -80,13 +85,14 @@ impl LayerKind {
             Self::Spaces => "Storage Spaces",
             // Not "APFS" or "Core Storage": those names offer writing.
             Self::CoreStorage | Self::ApfsFusion => "Fusion Drive",
+            Self::Zfs => "ZFS",
         }
     }
 
     /// True for the layers whose sets hold several named volumes, each a block device of its own.
     #[must_use]
     pub fn has_volumes(self) -> bool {
-        matches!(self, Self::Lvm | Self::Ldm | Self::Spaces)
+        matches!(self, Self::Lvm | Self::Ldm | Self::Spaces | Self::Zfs)
     }
 
     /// True for the layers [`assemble_writable`] takes.
@@ -121,6 +127,8 @@ pub enum Member {
     CoreStorage(CoreStorageMember),
     /// One half of an APFS Fusion container.
     ApfsFusion(FusionHalf),
+    /// A device of a ZFS pool.
+    Zfs(Box<atlas_zfs::Member>),
 }
 
 /// A physical volume of a Core Storage group over several disks.
@@ -158,6 +166,9 @@ impl Member {
             Self::Spaces(member) => hex(&member.pool),
             Self::CoreStorage(member) => hex(&member.group),
             Self::ApfsFusion(member) => hex(&member.set),
+            // A spare or cache device may name no pool.
+            Self::Zfs(member) if member.pool_guid == 0 => return None,
+            Self::Zfs(member) => member.pool_guid.to_string(),
         };
         Some(SetKey {
             kind: self.kind(),
@@ -175,6 +186,7 @@ impl Member {
             Self::Spaces(_) => LayerKind::Spaces,
             Self::CoreStorage(_) => LayerKind::CoreStorage,
             Self::ApfsFusion(_) => LayerKind::ApfsFusion,
+            Self::Zfs(_) => LayerKind::Zfs,
         }
     }
 
@@ -189,6 +201,7 @@ impl Member {
                 .map_or(member.name.as_str(), |(_, name)| name),
             Self::Lvm(member) => &member.vg_name,
             Self::Ldm(member) => &member.group_name,
+            Self::Zfs(member) => &member.pool_name,
             Self::Spaces(_) | Self::CoreStorage(_) | Self::ApfsFusion(_) => "",
         }
     }
@@ -202,6 +215,7 @@ impl Member {
             Self::Ldm(_) => "Dynamic Disks",
             Self::Spaces(_) => "Storage Spaces",
             Self::CoreStorage(_) | Self::ApfsFusion(_) => "Fusion Drive",
+            Self::Zfs(_) => "ZFS pool",
         }
     }
 
@@ -212,7 +226,11 @@ impl Member {
             Self::Lvm(member) => member.super_offset,
             // Never asked of the others: they say what they are by their first bytes or by the
             // partition map, which is not something a partition can cover.
-            Self::Ldm(_) | Self::Spaces(_) | Self::CoreStorage(_) | Self::ApfsFusion(_) => 0,
+            Self::Ldm(_)
+            | Self::Spaces(_)
+            | Self::CoreStorage(_)
+            | Self::ApfsFusion(_)
+            | Self::Zfs(_) => 0,
         }
     }
 
@@ -243,6 +261,10 @@ impl Member {
             }
             // The two halves cannot be told apart here; the path tells them apart.
             Self::ApfsFusion(member) => hex(&member.set),
+            Self::Zfs(member) => format!(
+                "{}/{}/{}/{:?}",
+                member.pool_guid, member.guid, member.txg, member.state
+            ),
         }
     }
 }
@@ -280,10 +302,28 @@ pub fn probe(source: &Arc<dyn BlockSource>) -> Result<Option<Member>> {
     if let Some(member) = atlas_spaces::probe(bytes)? {
         return Ok(Some(Member::Spaces(member)));
     }
+    if let Some(member) = atlas_zfs::probe(bytes)?
+        && zfs_is_current(&member, bytes)
+    {
+        return Ok(Some(Member::Zfs(Box::new(member))));
+    }
     if let Some(member) = probe_core_storage(source)? {
         return Ok(Some(Member::CoreStorage(member)));
     }
     Ok(atlas_apfs::fusion_set(bytes)?.map(|set| Member::ApfsFusion(FusionHalf { set })))
+}
+
+/// Whether ZFS labels still say what a device is. ZFS leaves the first 8 KiB of a device alone,
+/// so a pool made over a filesystem keeps that filesystem's superblock and the labels must win;
+/// a filesystem made over a pool can leave the two front labels (Linux's `mkfs` wipes them,
+/// other formatters need not), and then the filesystem must win. A label at the end only a
+/// device of a pool has; without one, the labels count only where no filesystem is recognised.
+fn zfs_is_current(member: &atlas_zfs::Member, bytes: &dyn BlockSource) -> bool {
+    member.end_labels
+        || matches!(
+            crate::fs::probe::probe(bytes),
+            Ok(crate::fs::probe::Content::Unknown) | Err(_)
+        )
 }
 
 /// A Core Storage physical volume is a member only when its metadata lists others: a group on one
@@ -327,7 +367,9 @@ pub fn probe_whole(
         LayerKind::MdRaid => map.partitions.iter().any(|partition| {
             at >= partition.start && at.checked_sub(partition.start) < Some(partition.len)
         }),
-        LayerKind::Lvm => !map.partitions.is_empty(),
+        // ZFS puts a pool on a whole disk inside a partition it makes, so a label outside one
+        // is left over.
+        LayerKind::Lvm | LayerKind::Zfs => !map.partitions.is_empty(),
         // A dynamic disk and a pool member have a partition map by nature, and a disk with a
         // map does not start with a Core Storage or APFS superblock.
         LayerKind::Ldm | LayerKind::Spaces => false,
@@ -626,6 +668,96 @@ fn fusion_set_of(key: SetKey, slots: u32, given: u32, containers: Vec<ContainerV
     }
 }
 
+/// A ZFS pool as a set: one volume per top-level vdev, none of them readable, each saying what
+/// the pool is and which of its devices are missing.
+fn zfs_set(key: SetKey, pool: &atlas_zfs::Pool) -> Set {
+    let state = match pool.health {
+        atlas_zfs::Health::Complete => SetState::Complete,
+        atlas_zfs::Health::Degraded => SetState::Degraded,
+        atlas_zfs::Health::Unavailable => {
+            SetState::Unreadable("too many of its devices are missing".into())
+        }
+    };
+    let text = zfs_description(pool);
+    let volumes = pool
+        .vdevs
+        .iter()
+        // A vdev nothing is known of has no size to show; the text counts it.
+        .filter(|vdev| vdev.size > 0)
+        .map(|vdev| SetVolume {
+            name: if vdev.log {
+                format!("{} (log)", vdev.name)
+            } else {
+                vdev.name.clone()
+            },
+            len: vdev.size,
+            source: None,
+            unavailable: Some(text.clone()),
+            target: None,
+            read_only: Some("ZFS is not written by Disk Atlas".into()),
+        })
+        .collect();
+    Set {
+        key,
+        name: pool.name.clone(),
+        level: "ZFS pool",
+        slots: pool.devices,
+        present: pool.present,
+        state,
+        source: None,
+        volumes,
+        containers: Vec::new(),
+        target: None,
+        read_only: None,
+    }
+}
+
+/// What the user reads about a pool.
+fn zfs_description(pool: &atlas_zfs::Pool) -> String {
+    use std::fmt::Write as _;
+
+    let health = match pool.health {
+        atlas_zfs::Health::Complete => "all devices present",
+        atlas_zfs::Health::Degraded => "degraded",
+        atlas_zfs::Health::Unavailable => "unavailable: too many devices are missing",
+    };
+    let exported = match pool.state {
+        atlas_zfs::PoolState::Exported => ", exported",
+        _ => "",
+    };
+    let mut text = format!(
+        "ZFS datasets are not read yet.\n\nPool \u{201c}{}\u{201d} (GUID {}{exported}): {health}.",
+        pool.name, pool.guid
+    );
+    if let Some(host) = &pool.hostname {
+        let _ = write!(text, "\nLast used on {host}.");
+    }
+    for vdev in &pool.vdevs {
+        if vdev.disks.is_empty() {
+            let _ = write!(text, "\nvdev {}: none of its devices is here", vdev.id);
+            continue;
+        }
+        let disks: Vec<String> = vdev
+            .disks
+            .iter()
+            .map(|disk| {
+                let name = disk
+                    .path
+                    .clone()
+                    .unwrap_or_else(|| format!("GUID {}", disk.guid));
+                if disk.present {
+                    name
+                } else {
+                    format!("{name} (missing)")
+                }
+            })
+            .collect();
+        let log = if vdev.log { " (log)" } else { "" };
+        let _ = write!(text, "\n{}{log}: {}", vdev.name, disks.join(", "));
+    }
+    text
+}
+
 /// Assembles the set that `members` belong to; they must all carry the same [`SetKey`].
 pub fn assemble(members: &[(Member, Arc<dyn BlockSource>)]) -> Result<Set> {
     let key = common_key(members.iter().map(|(member, _)| member))?;
@@ -684,6 +816,16 @@ pub fn assemble(members: &[(Member, Arc<dyn BlockSource>)]) -> Result<Set> {
                 crate::fs::probe::mount_inside_core_storage,
             )?;
             Ok(fusion_set_of(key, slots, count(members.len()), volumes))
+        }
+        LayerKind::Zfs => {
+            let devices: Vec<&atlas_zfs::Member> = members
+                .iter()
+                .filter_map(|(member, _)| match member {
+                    Member::Zfs(member) => Some(&**member),
+                    _ => None,
+                })
+                .collect();
+            Ok(zfs_set(key, &atlas_zfs::assemble(&devices)?))
         }
         LayerKind::ApfsFusion => match members {
             [(_, one), (_, other)] => {
