@@ -550,3 +550,35 @@ Scripts, logs and screenshots: `X:\disk-atlas-testing\y5-n\n5f\`.
 NEXT: N6
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## N6 (2026-12-24): the P5 methods for HFS, HFS+, APFS and NTFS
+
+**Done.** All four crates answer `capabilities()` and `health()` on read and write mounts; `volume_uuid()` for NTFS (64-bit serial), APFS (the volume's UUID) and HFS+ (the UUID macOS derives, matched to WSL `blkid` on one `mkfs.hfsplus` image); `link_count()` for NTFS, HFS+ and APFS. Each format's write mount and `health()` share one gate, and a test per verdict compares them. In the crates' `main`: `atlas-ntfs` fbe3a5f, `atlas-hfs` 6d50d1a, `atlas-hfsplus` a54a320, `atlas-apfs` 27b4c1b, `atlas-fs-core` 5707812.
+
+**What `health()` does not run**: the deep checks (space bitmap, B-trees, NTFS `$MFT:$BITMAP` against the records, unusual system files). A volume can read "Writing: Yes" and still be refused by the write mount for one of these; the refusal says why.
+
+**Differs from the plan row.** An HFS+ journal that needs replaying is `Refused(UnreplayedJournal)`, not `AllowedAfterReplay`: the HFS+ writer refuses such a journal and does not replay it. The two `atlas-fs-core` doc comments that said otherwise are corrected (a change to the core, for lane A's list).
+
+**A volume read through a replay** (Windows has it mounted and busy): `health()` says `UnreplayedJournal` and "not writable", and the Properties Journal row says what was replayed. `atlas-fs-core` gained `JournalState::ReplayedChanges { redone, undone }`, and NTFS now fills `VolumeInfo::journal`. Seen on a Windows-made dirty image and an APFS image, dark and light (`X:\disk-atlas-testing\y5-n\n6\shots`). The Identity row is hidden where it is the UUID.
+
+**New dependency** (to report to Julian): `md-5 = "0.10"` in `atlas-hfsplus` for the derived UUID (RustCrypto, MIT OR Apache-2.0, already in the app's `Cargo.lock`).
+
+**Cost at mount** (release, image on the NVMe SSD, three samples): NTFS health adds 0.14 to 0.19 ms (mount 3.5 to 4.2 ms cold, 0.2 to 0.3 ms warm); APFS 17 to 87 us on an empty 4 GiB container. The HFS and HFS+ writers' reader refresh skips it.
+
+**Gates.** Crates: tests ntfs 366, apfs 204, hfs 151, hfsplus 382; fmt; clippy `-D warnings` with all features and with `--lib`; the NTFS dirty-image test on `snaps4`. App: `cargo test --workspace` passes, clippy `-D warnings`, fmt. `a_marquee_step_over_a_huge_list_is_cheap` (timing) failed once under load and passed alone and on the next full run.
+
+**Open.**
+- missing: a cut during an index split of a folder with thousands of entries leaves that index damaged, data at risk on a crash -> N6b
+- missing: past its zone `$MFT` grows 16 clusters at a time and the writer stops with "MFT full" between 340,000 and 500,000 files -> N6b
+- missing: known gap, not to be tested (Julian, 2026-12-24): no EFS image with a recovery agent, and DESX and 3DES not tried; both need machine-wide changes -> Z
+- missing: 26.1.0-beta very likely has the unwritten `$MFT` list bug; release the fixes right after Y5 finishes, with N6b's (Julian, 2026-12-24, e1224072254eed) -> Z
+- unverified: the repair scan's time on a raw disk, cold; only an image file was timed -> Z
+- unverified: HFS+ resource forks have no judge outside our own code; it needs a Mac -> Z
+- missing: the sidebar row's tooltip stays over the first item of its context menu -> U
+- missing: a long refusal in the footer is cut off (the Recycle Bin one) -> Z
+- missing: the Transfers row shows a phone-like glyph for a disk-to-disk copy -> Q
+
+```
+NEXT: N6b
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
