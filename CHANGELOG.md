@@ -158,6 +158,8 @@ Other fixes:
 - NTFS: a folder listing held open while later writes make that folder's index grow can end in an "out of
   bounds" error. Reload the folder.
 - APFS writing is experimental, and no writer has been tried on a Mac.
+- Windows: on a drive whose names come from the index service, search results show a size of 0 B and no
+  dates.
 - Classic HFS has no journal: a power cut while Disk Atlas writes one can leave a volume that Apple's
   `fsck.hfs` cannot always repair (it repaired 153 of 168 test cuts). The app says so before writing.
 - Linux RAID, LVM, ZFS, Storage Spaces and Fusion Drive support has been tried on test images only, not on
