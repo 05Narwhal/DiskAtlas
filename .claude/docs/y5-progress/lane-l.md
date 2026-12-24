@@ -771,20 +771,16 @@ writer gaps, all three now done. Crate `main`s (nothing pushed or published): `a
   `~/y5l-f2fs/kernel`, and **for L14** `ext\xj\crashed-4k.v.zst` and `crashed-4k.j.zst` (a crashed 4 KiB volume and its
   journal device). Older images of other units under `ext\` and `btrfs\` were left.
 
-**Open**
+**Open.**
 
-- missing: the app does not offer an ext journal device (ask `external_journal`, then `write_check_with_journal` and
-  `mount_writable_with_journal`; the confirmation names both devices and the in-use guard covers the journal device;
-  drop "the app does not offer the device yet" from the capability note) -> L14
-- missing: `write_check` of a crashed volume given without its journal device says its journal holds unapplied changes,
-  not that the journal is on another device; go by `external_journal`, not the message -> L14
+- missing: the app does not offer an ext journal device (ask `external_journal`, then `write_check_with_journal` and `mount_writable_with_journal`; the confirmation names both devices and the in-use guard covers the journal device; drop "the app does not offer the device yet" from the capability note) -> L14
+- missing: `write_check` of a crashed volume given without its journal device says its journal holds unapplied changes, not that the journal is on another device; go by `external_journal`, not the message -> L14
 - missing: a realtime device that is itself inside LUKS cannot be picked -> L14
 - missing: an XFS realtime volume inside BitLocker, VeraCrypt or Core Storage is not offered its device -> L14
 - missing: clicking the row of the volume already shown does nothing while its disk page is up -> L14
 - missing: a journal device of more than 4 Mi blocks is refused -> Z
 - unverified: external journals on real disks were not tried, only images -> Z
-- missing: ext fast commits of inline files, on `bigalloc`, or with no room in the journal are refused for writing
-  (mount with Linux once) -> Z
+- missing: ext fast commits of inline files, on `bigalloc`, or with no room in the journal are refused for writing (mount with Linux once) -> Z
 
 NEXT: L14
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
