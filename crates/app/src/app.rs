@@ -1896,6 +1896,47 @@ mod two_windows {
         cx.run_until_parked();
     }
 
+    /// Opens `folder` in the shown tab and waits until it is there. The places are probed and the
+    /// path looked up on real threads, which a busy test run can hold back past
+    /// `run_until_parked`; a place that was not ready yet drops the request, so it is asked again.
+    fn open_and_wait(
+        cx: &mut TestAppContext,
+        main: WindowHandle<Workspace>,
+        folder: &std::path::Path,
+    ) {
+        for attempt in 0..3000 {
+            if attempt % 100 == 0 {
+                main.update(cx, |workspace, _, cx| {
+                    workspace.open_host_folder(folder.to_path_buf(), cx);
+                })
+                .expect("the window is open");
+            }
+            cx.run_until_parked();
+            let here = main
+                .update(cx, |workspace, _, cx| {
+                    let here = workspace.navigation.read(cx).current().cloned()?;
+                    workspace.sources.read(cx).host_path_of(&here)
+                })
+                .expect("the window is open");
+            if here.as_deref() == Some(folder) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let shows = main
+            .update(cx, |workspace, _, cx| {
+                let here = workspace.navigation.read(cx).current().cloned();
+                here.map(|here| {
+                    (
+                        here.source(),
+                        workspace.sources.read(cx).host_path_of(&here),
+                    )
+                })
+            })
+            .expect("the window is open");
+        panic!("{} never opened; the tab shows {shows:?}", folder.display());
+    }
+
     /// Y6 EJ3: a disk open in several tabs. They leave it while it is ejected, come back when
     /// it stays, and close when it goes; the window in use is never closed.
     #[gpui::test]
@@ -1921,12 +1962,9 @@ mod two_windows {
             .expect("the window is open")
             .expect("a source for the disk");
         for folder in [&disk, &inner] {
-            main.update(cx, |workspace, _, cx| {
-                workspace.new_tab(cx);
-                workspace.open_host_folder(folder.clone(), cx);
-            })
-            .expect("the window is open");
-            cx.run_until_parked();
+            main.update(cx, |workspace, _, cx| workspace.new_tab(cx))
+                .expect("the window is open");
+            open_and_wait(cx, main, folder);
         }
         let before = [Some(other.clone()), Some(disk.clone()), Some(inner.clone())];
         assert_eq!(folders(cx, main), before);
@@ -1967,11 +2005,7 @@ mod two_windows {
             })
             .expect("the window is open")
             .expect("a source for the second disk");
-        main.update(cx, |workspace, _, cx| {
-            workspace.open_host_folder(second.clone(), cx);
-        })
-        .expect("the window is open");
-        cx.run_until_parked();
+        open_and_wait(cx, main, &second);
         step(cx, main, started.clone());
         step(
             cx,
