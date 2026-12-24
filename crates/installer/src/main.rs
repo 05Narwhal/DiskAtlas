@@ -113,6 +113,16 @@ mod cli {
                     let Some(dir) = exe.parent() else {
                         return ExitCode::FAILURE;
                     };
+                    // Before anything is taken apart: the rest of a silent run cannot ask.
+                    if flag(&args, "--silent")
+                        && job::installed_scope(dir) == Some(Scope::All)
+                        && !win::is_elevated()
+                    {
+                        eprintln!(
+                            "Uninstalling an install for everyone needs an administrator shell."
+                        );
+                        return ExitCode::from(3);
+                    }
                     // Run from a copy in the temp folder, so this file can be deleted too.
                     let copy = std::env::temp_dir()
                         .join(format!("disk-atlas-uninstall-{}.exe", std::process::id()));

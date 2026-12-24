@@ -22,6 +22,11 @@
 //!
 //! Any failure (no service, a different protocol version, a server that is not the service,
 //! a bad frame) is a [`Failure`], and the caller falls back to scanning the drive itself.
+//!
+//! The service is not always there when first asked: after a Windows start it needs minutes to
+//! read the drives, and it can be stopped or restarted while the app runs. The caller looks
+//! again ([`retry_after`], [`first_build`]) and takes the drive back when the service stays
+//! away ([`gone`]).
 
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -41,6 +46,32 @@ use disk_atlas_lib::usn::{self, UsnTree};
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long each read of a `Snapshot` or `Changes` stream may take.
 const CHUNK_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long the service may be unreachable before the app watches its drive itself again.
+const GIVE_UP_AFTER: Duration = Duration::from_secs(60);
+/// The gap between looks for a service that does not serve a drive yet: short while it is
+/// likely still reading the drives, long after [`QUICK_TRIES`] looks.
+const RETRY_QUICK: Duration = Duration::from_secs(20);
+const RETRY_SLOW: Duration = Duration::from_secs(300);
+const QUICK_TRIES: u32 = 30;
+
+/// The wait before the look that follows `tries` earlier ones.
+pub fn retry_after(tries: u32) -> Duration {
+    if tries < QUICK_TRIES {
+        RETRY_QUICK
+    } else {
+        RETRY_SLOW
+    }
+}
+
+/// Notes whether one ask reached the service. True once it has been unreachable since `since`
+/// for so long that the mirror should be given up.
+pub fn gone(since: &mut Option<Instant>, unreachable: bool, now: Instant) -> bool {
+    if !unreachable {
+        *since = None;
+        return false;
+    }
+    now.duration_since(*since.get_or_insert(now)) >= GIVE_UP_AFTER
+}
 
 /// A stream whose reads have a bound that the session can change.
 pub trait Bounded {
@@ -184,6 +215,10 @@ impl<S> Bounded for Timed<S> {
     }
 }
 
+/// The service's error code for "I do not read that drive" (`ERR_NO_VOLUME` in the service),
+/// which it also answers while it is still reading the drive.
+const ERR_NO_VOLUME: u16 = 2;
+
 /// The service's error code for "take a snapshot first" (`ERR_NEED_SNAPSHOT` in the service).
 const ERR_NEED_SNAPSHOT: u16 = 3;
 
@@ -308,10 +343,25 @@ impl<S: Read + Write + Send + Bounded> Link for Session<S> {
             StreamOutcome::Remote { code, .. } if code == ERR_NEED_SNAPSHOT => {
                 Err(Failure::NeedSnapshot)
             }
+            StreamOutcome::Remote { code, .. } if code == ERR_NO_VOLUME => {
+                Err(Failure::Unavailable("the service is not reading the drive"))
+            }
             StreamOutcome::Remote { code, message } => {
                 Err(Failure::Other(format!("service error {code}: {message}")))
             }
         }
+    }
+}
+
+/// Whether the service is registered on this computer, running or not. Blocking.
+pub fn installed() -> bool {
+    #[cfg(windows)]
+    {
+        win::installed()
+    }
+    #[cfg(not(windows))]
+    {
+        false
     }
 }
 
@@ -443,7 +493,9 @@ pub fn job(
     }
 }
 
-fn first_build(
+/// The index of `drive` and its mirror, from the service. `Ok(None)` when `cancel` was set;
+/// [`Failure::Unavailable`] while the service is not there or does not serve the drive.
+pub fn first_build(
     connect: &dyn Fn() -> Option<Box<dyn Link>>,
     drive: char,
     name: &str,
@@ -469,7 +521,8 @@ pub struct Refreshed {
     /// after records were applied): the caller scans the drive itself instead.
     pub mirror: Option<Mirror>,
     /// A new index and its dictionaries; `Ok(None)` when nothing changed. An error with a
-    /// mirror present means "try again at the next interval" (the service was not reachable).
+    /// mirror present means "try again at the next interval" (the service was not reachable,
+    /// or it is reading the drive again after a restart).
     pub result: Result<Option<(Index, Dictionaries)>, Failure>,
 }
 
@@ -525,7 +578,20 @@ pub fn refresh(
         Ok(_) | Err(Failure::NeedSnapshot) => {
             mirror = match snapshot(link.as_mut(), drive, cancel, progress) {
                 Ok(fresh) => fresh,
+                Err(error @ Failure::Unavailable(_)) => {
+                    return Refreshed {
+                        mirror: Some(mirror),
+                        result: Err(error),
+                    };
+                }
                 Err(error) => return lost(error),
+            };
+        }
+        // Nothing was applied: the mirror is as good as before.
+        Err(error @ Failure::Unavailable(_)) if changed == 0 => {
+            return Refreshed {
+                mirror: Some(mirror),
+                result: Err(error),
             };
         }
         Err(error) => return lost(error),
@@ -593,6 +659,13 @@ mod win {
             .flatten()
     }
 
+    /// Whether the service manager knows the service.
+    pub(super) fn installed() -> bool {
+        ServiceManager::local_computer(None::<&OsStr>, ServiceManagerAccess::CONNECT)
+            .and_then(|manager| manager.open_service(SERVICE_NAME, ServiceAccess::QUERY_STATUS))
+            .is_ok()
+    }
+
     /// Opens the pipe for blocking reads and writes, waiting up to [`PIPE_WAIT`] while every
     /// instance is busy. Any other error, such as "no such pipe", is final.
     fn open_pipe() -> Option<File> {
@@ -657,6 +730,7 @@ mod tests {
     use std::path::Path;
 
     use disk_atlas_lib::search::Query;
+    use disk_atlas_lib::usn::wire::write_reply;
 
     use super::*;
 
@@ -802,6 +876,83 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let progress = AtomicU64::new(0);
         assert!(snapshot(&mut link, 'C', &cancel, &progress).is_err());
+    }
+
+    /// A pipe whose far end has already written its replies.
+    struct Scripted(std::io::Cursor<Vec<u8>>);
+
+    impl Read for Scripted {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.0.read(buf)
+        }
+    }
+
+    impl Write for Scripted {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Bounded for Scripted {
+        fn set_read_timeout(&mut self, _timeout: Duration) {}
+    }
+
+    /// A service after a restart: it answers, and says it does not read the drive (yet).
+    fn still_reading() -> Option<Box<dyn Link>> {
+        let mut replies = Vec::new();
+        let hello = Reply::Hello {
+            version: WIRE_VERSION,
+        };
+        write_reply(&mut replies, 1, &hello).ok()?;
+        let refusal = Reply::Error {
+            code: ERR_NO_VOLUME,
+            message: "volume is not indexed".into(),
+        };
+        write_reply(&mut replies, 2, &refusal).ok()?;
+        let session = Session::start(Scripted(std::io::Cursor::new(replies)))?;
+        Some(Box::new(session))
+    }
+
+    #[test]
+    fn a_service_still_reading_the_drive_keeps_the_mirror_and_is_asked_again() {
+        let cancel = AtomicBool::new(false);
+        let progress = AtomicU64::new(0);
+        let mirror = snapshot(&mut canned(), 'C', &cancel, &progress).unwrap();
+        let done = refresh(mirror, 'C', "C:", &still_reading, &cancel, &progress);
+        assert!(matches!(done.result, Err(Failure::Unavailable(_))));
+        let mirror = done.mirror.expect("the mirror stays");
+        // It has read the drive: the changes come.
+        let connect = || Some(Box::new(canned()) as Box<dyn Link>);
+        let done = refresh(mirror, 'C', "C:", &connect, &cancel, &progress);
+        assert!(done.result.unwrap().is_some());
+    }
+
+    #[test]
+    fn a_drive_listed_late_is_built_on_a_later_look() {
+        let cancel = AtomicBool::new(false);
+        let progress = AtomicU64::new(0);
+        let later = || Some(Box::new(canned()) as Box<dyn Link>);
+        let early = first_build(&|| None, 'C', "C:", &cancel, &progress);
+        assert!(matches!(early, Err(Failure::Unavailable(_))));
+        let built = first_build(&later, 'C', "C:", &cancel, &progress);
+        assert_eq!(hits(&built.unwrap().unwrap().index, "report"), 1);
+        assert!(retry_after(0) < retry_after(1000));
+    }
+
+    #[test]
+    fn only_a_service_that_stays_unreachable_is_given_up() {
+        let start = Instant::now();
+        let mut since = None;
+        assert!(!gone(&mut since, true, start));
+        assert!(!gone(&mut since, true, start + GIVE_UP_AFTER / 2));
+        // One answer in between starts the count again.
+        assert!(!gone(&mut since, false, start + GIVE_UP_AFTER));
+        assert!(!gone(&mut since, true, start + GIVE_UP_AFTER * 2));
+        assert!(gone(&mut since, true, start + GIVE_UP_AFTER * 3));
     }
 
     #[test]

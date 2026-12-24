@@ -159,6 +159,8 @@ pub struct IndexStore {
     /// The drives whose ready index came from the index service (X3 S4): kept current from its
     /// journal changes instead of the watcher, and without file sizes.
     service: HashMap<SourceId, ServiceLive>,
+    /// The drives the app watches itself while it looks for the service to take them over.
+    awaiting: HashMap<SourceId, RefreshJob>,
     /// Sources the service failed for: they use the scan, the cache and the watcher.
     no_service: HashSet<SourceId>,
     /// The saved entry count of each build that has counted nothing yet: its saved index is
@@ -189,6 +191,8 @@ struct ServiceLive {
     last_start: Option<Instant>,
     /// The gap between asks, from the index's size.
     every: Duration,
+    /// Since when no ask has reached the service.
+    unreachable_since: Option<Instant>,
     job: Option<RefreshJob>,
     _poll: Task<()>,
 }
@@ -250,6 +254,7 @@ impl IndexStore {
             covers: HashMap::new(),
             views: HashMap::new(),
             service: HashMap::new(),
+            awaiting: HashMap::new(),
             no_service: HashSet::new(),
             loading: HashMap::new(),
             view_tasks: HashMap::new(),
@@ -755,6 +760,7 @@ impl IndexStore {
                 cx.emit(IndexEvent::Dropped(dropped));
             }
             self.stop_live(id, cx);
+            self.awaiting.remove(&id);
             self.dicts.remove(&id);
             self.pictures.remove(&id);
             self.picture_tasks.remove(&id);
@@ -1497,6 +1503,7 @@ impl IndexStore {
                 mirror: Some(mirror),
                 last_start: Some(Instant::now()),
                 every,
+                unreachable_since: None,
                 job: None,
                 _poll: poll,
             },
@@ -1584,6 +1591,17 @@ impl IndexStore {
             return;
         };
         live.mirror = Some(mirror);
+        let unreachable = matches!(done.result, Err(Failure::Unavailable(_)));
+        if index_service::gone(&mut live.unreachable_since, unreachable, Instant::now()) {
+            index_trace::line(|| {
+                format!("source {source:?}: the index service is gone, back to the watcher")
+            });
+            // The watcher takes the drive back and compares all of it first; the index
+            // shown stays until that is done.
+            self.start_live(source, true, cx);
+            self.await_service(source, cx);
+            return;
+        }
         match done.result {
             Ok(Some((index, dicts))) => {
                 live.every = index_watch::refresh_every(index.len());
@@ -1593,6 +1611,105 @@ impl IndexStore {
             // Cancelled, or not reachable for the moment: the mirror stays; ask again later.
             Err(Failure::Cancelled) => {}
             Err(error) => tracing::debug!(%error, "the index service did not answer"),
+        }
+    }
+
+    /// The app watches `source` itself; while the service is installed and may serve its
+    /// drive, looks for it and hands the drive over once it does. After a Windows start the
+    /// service is still reading the drives when the app asks first.
+    fn await_service(&mut self, source: SourceId, cx: &mut Context<Self>) {
+        let (Some(drive), Some(name)) = (
+            self.service_drive(source, cx),
+            self.sources
+                .read(cx)
+                .source(source)
+                .map(|s| s.fs.info().name.to_string()),
+        ) else {
+            return;
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&cancel);
+        let task = cx.spawn(async move |this, cx| {
+            let installed = cx
+                .background_executor()
+                .spawn(async { index_service::installed() })
+                .await;
+            let (mut tries, mut failures) = (0_u32, 0_u32);
+            while installed && failures < 3 {
+                cx.background_executor()
+                    .timer(index_service::retry_after(tries))
+                    .await;
+                tries = tries.saturating_add(1);
+                // Still a ready index, and the setting still on.
+                let wanted = this.update(cx, |this, cx| {
+                    this.service_drive(source, cx).is_some()
+                        && matches!(this.indexes.get(&source), Some(IndexState::Ready(_)))
+                });
+                if !matches!(wanted, Ok(true)) {
+                    break;
+                }
+                let (name, flag) = (name.clone(), Arc::clone(&flag));
+                let built = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let _background = Background::enter();
+                        let _job =
+                            disk_atlas_lib::jobs::running(disk_atlas_lib::jobs::Job::IndexMirror);
+                        index_service::first_build(
+                            &index_service::connect,
+                            drive,
+                            &name,
+                            &flag,
+                            &AtomicU64::new(0),
+                        )
+                        .map(|built| built.map(|built| (Dictionaries::of(&built.index), built)))
+                    })
+                    .await;
+                match built {
+                    Ok(Some((dicts, built))) => {
+                        this.update(cx, |this, cx| this.take_over(source, built, dicts, cx))
+                            .ok();
+                        break;
+                    }
+                    Ok(None) | Err(Failure::Cancelled) => break,
+                    Err(Failure::Unavailable(_)) => {}
+                    Err(error) => {
+                        failures += 1;
+                        tracing::warn!(%error, "the index service failed; the drive stays watched");
+                    }
+                }
+            }
+        });
+        self.awaiting.insert(
+            source,
+            RefreshJob {
+                cancel,
+                _task: task,
+            },
+        );
+    }
+
+    /// The service's index of `source` takes the place of the watched one.
+    fn take_over(
+        &mut self,
+        source: SourceId,
+        built: index_service::Built,
+        dicts: Dictionaries,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(self.indexes.get(&source), Some(IndexState::Ready(_)))
+            || self.build_tasks.contains_key(&source)
+        {
+            return;
+        }
+        index_trace::line(|| format!("source {source:?}: switched to the index service"));
+        // The storage bar keeps the parts it has: the service's index has no file sizes.
+        let kinds = self.kinds.get(&source).copied();
+        // Ends the watcher; from here the service's journal keeps the index current.
+        self.start_service_live(source, built.mirror, cx);
+        self.install_refreshed(source, built.index, dicts, cx);
+        if let Some(kinds) = kinds {
+            self.kinds.insert(source, kinds);
         }
     }
 
@@ -1639,8 +1756,17 @@ impl IndexStore {
                 if matches!(self.indexes.get(&id), Some(IndexState::Ready(_))) {
                     match mirror {
                         // Built from the service: its journal changes keep it current.
-                        Some(mirror) => self.start_service_live(id, mirror, cx),
-                        None => self.start_live(id, stale, cx),
+                        Some(mirror) => {
+                            index_trace::line(|| {
+                                format!("source {id:?}: built from the index service")
+                            });
+                            self.awaiting.remove(&id);
+                            self.start_service_live(id, mirror, cx);
+                        }
+                        None => {
+                            self.start_live(id, stale, cx);
+                            self.await_service(id, cx);
+                        }
                     }
                     self.refresh_views(id, cx);
                     self.refresh_pictures(id, cx);

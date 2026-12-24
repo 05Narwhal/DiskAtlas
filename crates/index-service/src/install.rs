@@ -376,8 +376,41 @@ pub fn install(allow_any_path: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Stops (bounded wait) and deletes the service. Idempotent.
+/// Removes the two logs the service writes and then its folders, if nothing else is in them.
+/// A link is left alone: `%ProgramData%` lets any user make folders.
+fn remove_log_folder(log: &Path) {
+    let Some(logs) = log.parent() else {
+        return;
+    };
+    let Some(top) = logs.parent() else {
+        return;
+    };
+    let real = |dir: &Path| std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir());
+    if !real(top) || !real(logs) {
+        return;
+    }
+    for name in ["index-service.log", "index-service.log.old"] {
+        // The stopped service may hold its log for a moment longer.
+        for _ in 0..WAIT_STEPS {
+            match std::fs::remove_file(logs.join(name)) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => std::thread::sleep(WAIT_STEP),
+                _ => break,
+            }
+        }
+    }
+    // `remove_dir` removes only an empty folder.
+    let _ = std::fs::remove_dir(logs);
+    let _ = std::fs::remove_dir(top);
+}
+
+/// Stops (bounded wait) and deletes the service and its logs. Idempotent.
 pub fn uninstall() -> Result<(), String> {
+    remove_service()?;
+    remove_log_folder(&log_path());
+    Ok(())
+}
+
+fn remove_service() -> Result<(), String> {
     let manager = scm(
         "service manager",
         ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT),
@@ -407,6 +440,23 @@ pub fn uninstall() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removing_the_logs_leaves_what_the_service_did_not_write() {
+        let base = std::env::temp_dir().join(format!("da-logs-{}", std::process::id()));
+        let logs = base.join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let log = logs.join("index-service.log");
+        std::fs::write(&log, "a").unwrap();
+        std::fs::write(logs.join("index-service.log.old"), "b").unwrap();
+        std::fs::write(logs.join("keep.txt"), "c").unwrap();
+        remove_log_folder(&log);
+        assert!(!log.exists() && !logs.join("index-service.log.old").exists());
+        assert!(logs.join("keep.txt").exists(), "another file stays");
+        std::fs::remove_file(logs.join("keep.txt")).unwrap();
+        remove_log_folder(&log);
+        assert!(!base.exists(), "the empty folders go");
+    }
 
     #[test]
     fn the_service_sid_is_the_one_windows_derives_from_the_name() {

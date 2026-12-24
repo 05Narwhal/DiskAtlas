@@ -623,6 +623,12 @@ fn install_with(
     })();
 
     if let Err(error) = result {
+        // A service registered for a program that is about to be deleted would be left
+        // broken. After an upgrade the program stays, and so does its service.
+        let service_exe = o.dir.join(SERVICE_EXE);
+        if manifest.service && created.contains(&service_exe) {
+            service(&service_exe, "uninstall").ok();
+        }
         for path in created {
             remove_file(&path).ok();
         }
@@ -688,8 +694,9 @@ fn uninstall_with(
     let mut notes: Vec<String> = Vec::new();
 
     // The service goes first: it holds its exe open, and a failure must not stop the uninstall.
+    // A "just me" install carries the program too, but the registered service is not its own.
     let service_exe = dir.join(SERVICE_EXE);
-    if service_exe.is_file() {
+    if service_exe.is_file() && (manifest.service || scope == Scope::All) {
         emit(Event::Progress {
             done: 0,
             total: manifest.files.len() as u64,
@@ -1038,5 +1045,49 @@ mod tests {
         );
         assert!(!dir.join(SERVICE_EXE).exists(), "the uninstall carried on");
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_just_me_uninstall_leaves_the_service_alone() {
+        let dir = std::env::temp_dir().join(format!("da-svc-me-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(SERVICE_EXE), b"x").unwrap();
+        let manifest = Manifest {
+            scope: Some(Scope::User),
+            files: vec![PathBuf::from(SERVICE_EXE)],
+            shortcuts: vec![],
+            service: false,
+        };
+        fs::write(dir.join(MANIFEST), manifest.render()).unwrap();
+        uninstall_with(&dir, true, &mut |_| {}, &|_, verb| {
+            panic!("the service was asked to {verb}")
+        })
+        .unwrap();
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_failed_install_takes_the_service_it_registered_with_it() {
+        use crate::payload::tests::{setup_file, zip_of};
+
+        let base = std::env::temp_dir().join(format!("da-svc-fail-{}", std::process::id()));
+        let dir = base.join("program");
+        // The install list cannot be written over a folder: the install fails at its end.
+        fs::create_dir_all(dir.join(MANIFEST)).unwrap();
+        let exe = setup_file(&base, b"setup", &zip_of(&[(SERVICE_EXE, b"service")]));
+        let o = InstallOptions {
+            dir: dir.clone(),
+            start_menu: false,
+            ..options(Scope::All, true)
+        };
+        let asked = std::cell::RefCell::new(Vec::new());
+        let result = install_with(&o, &exe, &mut |_| {}, &|_, verb| {
+            asked.borrow_mut().push(verb.to_owned());
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(*asked.borrow(), ["install", "uninstall"]);
+        assert!(!dir.join(SERVICE_EXE).exists());
+        fs::remove_dir_all(&base).ok();
     }
 }

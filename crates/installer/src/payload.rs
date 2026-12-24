@@ -218,12 +218,12 @@ pub fn copy_program(exe: &Path, dest: &Path) -> Result<u64> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::Cursor;
     use zip::write::SimpleFileOptions;
 
-    fn zip_of(files: &[(&str, &[u8])]) -> Vec<u8> {
+    pub(crate) fn zip_of(files: &[(&str, &[u8])]) -> Vec<u8> {
         let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
         for (name, data) in files {
             writer
@@ -240,7 +240,7 @@ mod tests {
         dir
     }
 
-    fn setup_file(dir: &Path, program: &[u8], archive: &[u8]) -> PathBuf {
+    pub(crate) fn setup_file(dir: &Path, program: &[u8], archive: &[u8]) -> PathBuf {
         let stub = dir.join("stub.exe");
         let zip = dir.join("p.zip");
         let out = dir.join("setup.exe");

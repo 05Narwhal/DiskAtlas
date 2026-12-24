@@ -819,7 +819,7 @@ impl Setup {
                         .text_size(px(12.))
                         .text_color(colors.ink2)
                         .child(
-                            "Lets Disk Atlas list file names on NTFS drives fast. Runs in the background as a system service and serves names to people who sign in on this PC, including names they may not be able to open. Settings > Disks can stop the app using it.",
+                            "Lets Disk Atlas list file names on NTFS drives fast. Runs in the background as a system service and gives each person only names from folders they may open. Settings > Disks can stop the app using it.",
                         ),
                 )
                 .with_animation(
