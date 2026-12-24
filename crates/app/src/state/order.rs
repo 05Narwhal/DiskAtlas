@@ -756,10 +756,11 @@ mod tests {
         let at = positions.get(4).unwrap();
         assert_eq!(repeated[at], 4);
         assert_eq!(positions.get(2), Some(2));
-        // The largest id there is.
-        let big: Arc<[u32]> = Arc::from(vec![u32::MAX - 1, 0]);
+        // An id far beyond the order's length. Not near `u32::MAX`: the inverse holds a slot for
+        // every id up to the largest, so that would be a 16 GB allocation.
+        let big: Arc<[u32]> = Arc::from(vec![1_000_000u32, 0]);
         let positions = Positions::new(Arc::clone(&big)).unwrap();
-        assert_eq!(positions.get(u32::MAX - 1), Some(0));
+        assert_eq!(positions.get(1_000_000), Some(0));
     }
 
     #[test]
