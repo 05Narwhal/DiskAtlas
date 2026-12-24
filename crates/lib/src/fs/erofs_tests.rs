@@ -21,12 +21,12 @@ use std::sync::Arc;
 use crate::fs::probe::{self, Content};
 use crate::io::block::{BlockSource, MemSource};
 
-const IMAGE: &str =
-    "X:/Documents/Coding/Projects/Libraries/Rust/atlas-erofs/tests/fixtures/images/lz4.erofs";
+/// A copy of `tests/fixtures/images/lz4.erofs` of `atlas-erofs`, so the test needs no checkout of it.
+const IMAGE: &[u8] = include_bytes!("fixtures/lz4.erofs");
 
 #[test]
 fn an_erofs_image_is_probed_and_mounted_and_a_cut_one_is_an_error() {
-    let bytes = std::fs::read(IMAGE).unwrap();
+    let bytes = IMAGE.to_vec();
     let source: Arc<dyn BlockSource> = Arc::new(MemSource::new(bytes.clone()));
     assert_eq!(probe::probe(&*source).unwrap(), Content::Erofs);
     match probe::mount(source, Content::Erofs).unwrap() {

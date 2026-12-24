@@ -16,11 +16,16 @@ with [GPUI](https://www.gpui.rs/), and it reads the formats itself instead of re
 ## What it does
 
 - **Reads disks Windows can't:** HFS, HFS+ and HFSX, APFS, ext2/3/4, Btrfs, XFS, plus NTFS, FAT, exFAT,
-  ISO 9660 and UDF. Partition maps: GPT, MBR and Apple Partition Map.
+  ISO 9660, UDF and EROFS. Partition maps: GPT, MBR and Apple Partition Map.
+- **Puts volume sets together:** Linux RAID and LVM, Windows Dynamic Disks and Storage Spaces, Fusion
+  Drives and Btrfs over several disks.
 - **Opens disk images** without mounting them: DMG (UDIF), sparse images and sparse bundles, Disk Copy
-  4.2, VHD and VHDX, VMDK, VDI and raw images.
+  4.2, VHD and VHDX, VMDK, VDI, Android sparse images and raw images.
 - **Unlocks encrypted volumes** with your password or recovery key: BitLocker and LUKS1/LUKS2.
-- **Browses archives** like folders: ZIP, TAR, 7z and RAR.
+- **Browses archives** like folders: ZIP, TAR, 7z, RAR, WIM and more, and creates ZIP, 7z and TAR archives,
+  split into volumes if you like.
+- **Hop:** sends files to another computer on your local network, paired and encrypted (off until you
+  switch it on).
 - **Quick Look:** select a file and press Space for a preview of images, video and audio (with
   subtitles), PDFs, text and code, Markdown, CSV, Office documents and 3D models.
 - **Instant search** across whole drives from a name index built in the background.
@@ -34,20 +39,26 @@ with [GPUI](https://www.gpui.rs/), and it reads the formats itself instead of re
 |---|---|---|---|
 | Filesystems | HFS, HFS+, HFSX, APFS, NTFS, FAT12/16/32, exFAT, ext2/3/4, XFS, Btrfs, UDF, F2FS, littlefs, Amiga FFS/OFS, SquashFS, cramfs | yes | yes, by Disk Atlas's own writers (SquashFS and cramfs are rebuilt when you apply the changes) |
 | Filesystems, read only | ISO 9660 (Joliet, Rock Ridge) | yes | no (burn a UDF disc instead) |
+| Filesystems, read only | EROFS | yes | no |
+| Volume sets | Linux RAID (0, 1, 4, 5, 6, 10), LVM2, Windows Dynamic Disks | yes | in disk images only: RAID 0, 1 and 10, plain and striped LVM volumes, simple, spanned and striped dynamic volumes |
+| Volume sets, read only | Windows Storage Spaces, Fusion Drive, Btrfs over several disks | yes | no |
+| ZFS | pools and their disks are listed | files are not read yet | no |
 | Optical discs | CD-R/RW, DVD-R/RW/+R/+RW, BD-R/RE | yes | burn on Windows and Linux with a button press; refused on macOS |
 | Partition maps | GPT, MBR, Apple Partition Map | yes | not yet |
-| Disk images | DMG (UDIF, compressed too), sparse image, sparse bundle, qcow2 | yes | yes |
-| Disk images, read only | Disk Copy 4.2, VHD, VHDX, VMDK, VDI, raw | yes | not yet |
+| Disk images | DMG (UDIF, compressed too), sparse image, sparse bundle, qcow2, fixed VHD, raw | yes | yes |
+| Disk images, read only | Disk Copy 4.2, dynamic and differencing VHD, VHDX, VMDK, VDI, Android sparse | yes | not yet |
 | Encryption | BitLocker and BitLocker To Go, LUKS1/2, VeraCrypt and TrueCrypt (system volumes too), APFS Encrypted, Mac OS Extended (Journaled, Encrypted) | yes, with your key | yes, through the unlocked volume |
-| Archives | ZIP, TAR, 7z, RAR, cpio, ar, CAB, LHA, StuffIt | yes | no |
+| Archives | ZIP, TAR, 7z, RAR, cpio, ar, CAB, LHA, StuffIt, WIM | yes | no changes inside one; new ZIP, 7z and TAR archives can be made |
 | Your own computer's files | whatever your system uses | yes | yes: copy, move, rename, new folder, Recycle Bin, undo |
+
+**APFS writing is experimental:** it has never been checked on a Mac. Keep a backup.
 
 **The write-safety rule.** Disk Atlas reads everything it can and writes wherever a format has a
 writer. A format with no writer yet stays read-only, and nothing opens a disk or image for writing
 until that format's writer exists and has passed its checks. Even then a write needs an action from
 you and a confirmation; it is never silent or automatic. Operations on your own files never touch a
-disk or image the app has open. The app itself writes only its settings and saved search indexes
-in its own folders.
+disk or image the app has open. In its own folders the app writes its settings, saved search indexes,
+caches, logs and the old bytes of anything a repair changes.
 
 ## Download
 
@@ -74,7 +85,8 @@ Signing certificates cost more than a free project can carry; the source and the
 produced each file are both public. The Windows installer needs no internet connection and installs
 for your user account unless you choose all users.
 
-Disk Atlas does not check for updates and sends nothing anywhere. Watch the repository's releases
+Disk Atlas does not check for updates and sends nothing over the internet; only Hop talks to other
+computers, on your local network, when you switch it on. Watch the repository's releases
 to hear about new versions. Windows on Arm and Linux arm64 are not built yet; you can build them
 from source.
 
