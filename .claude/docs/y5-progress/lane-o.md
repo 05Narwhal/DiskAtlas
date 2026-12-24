@@ -40,5 +40,8 @@ line from the sibling repo, not from BG1.
 its `password` request now types into the archive and unlock fields, which are `RenameEdit` since this unit.
 Gates on the merged code: clippy (app) clean, 1652 app tests passed, 29 ignored.
 
-## Open
-missing: a real mouse drag in both previews -> Julian's check list; the flaky `sources.rs` test above -> manager
+**Open.**
+- missing: a real mouse drag in Quick Look and in the side preview (the pipe cannot send one) -> Julian's check list
+- missing: live clipboard check of the permissions account, sidebar rename, settings label / hex / hop / EFS, PDF Find and password, archive password and unlock sheet (keymap test only) -> tester lane T
+- missing: clipboard check of the file picker field (neither driven nor in the keymap test) -> tester lane T
+- missing: the flaky `state::sources` test above (shared temp folder, not from BG1) -> manager
