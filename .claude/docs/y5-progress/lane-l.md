@@ -658,18 +658,21 @@ The supervisor ended the session at the account limit. No HANDOFF or LANE-DONE: 
 - `write/fastapply.rs` plans one transaction from what `fast::replay` shows; `write/journal.rs` appends it after the
   last committed one with the fast commits' tid, journal superblock untouched until it is checkpointed. Recovery runs
   the whole plan before writing anything; `write_check` runs the same plan.
+- **A bug to fix first: the writer loses an in-inode attribute on a reused inode.** `reuse`: Linux's replay of the
+  crash image shows `user.color` on `/d/r3`; after our writing neither our reader nor Linux sees it (`e2fsck` rc 0).
+  Cause not looked at. Suspects: what `fast.rs` puts in `Patched.raw` past the record's length for a fresh inode, or
+  `destroy` of the old inode in `fastapply.rs`.
 - Against Linux (`X:\disk-atlas-testing\y5-l\ext\fc\rewrite13.sh`, log `run13b.log`, images in WSL `~/y5l-l13/fc`):
-  every image that had finished read `e2fsck -fn` rc 0, our tree and the kernel's equal to the kernel's replay
-  (basic, big, create, fixture, frag, frag2, holes, link, mkdir, newdir, ranges, rename); `inline` refused (the kernel
-  cannot replay it either). Read the rest of `run13b.log` (reuse, rmdir, trunc, unlink, write, xattr); it was still
-  running. Check that the refused `inline` image is unchanged.
+  `e2fsck -fn` rc 0 and our tree and the kernel's equal to the kernel's replay for basic, big, create, fixture, frag,
+  frag2, holes, link, mkdir, newdir, ranges, rename, rmdir; `reuse` differs (above); `inline` refused (the kernel
+  cannot replay it either; check the image is unchanged). trunc, unlink, write, xattr: read `run13b.log`.
 - Gates: clippy `--all-targets` clean at `abc3f0e`, fmt. The whole suite passed (140, 1 ignored; about 29 min) BEFORE
   the last two fixes (inode bitmap decides what is on disk; plan before writing); after them only `fast_commit` tests
   ran (8 passed). Crash cuts: `fc1` and `fcr` are in `recovery_survives_a_cut_anywhere`.
 
 ### Next, in order
 
-1. Finish ext fast commits: rest of `run13b.log`, full suite, cuts over more of the Linux images (`e2fsck` on a replayed
+1. Finish ext fast commits: the `reuse` attribute, the rest of `run13b.log`, full suite, cuts over more of the Linux images (`e2fsck` on a replayed
    copy), writer fuzz 10 min, advisor review, capability note (`capabilities.rs:38`), README, CHANGELOG, fast-forward
    crate `main`, regenerate `docs/capabilities.md` (also the F2FS row), app `CHANGELOG.md`.
 2. ext external journal. Measured with e2fsprogs 1.47.4 (`ext\xj\measure.sh`): the journal device's ext superblock has
