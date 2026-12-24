@@ -79,6 +79,7 @@ fn copy_into(volume: &HfsPlus, dest: &Path) {
         hidden: true,
         // Everything on the volume is copied, as before the switch existed.
         copy_system_items: true,
+        decrypt: false,
         rules: HostRules::Windows,
     };
     let cancel = AtomicBool::new(false);
