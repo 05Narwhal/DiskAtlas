@@ -106,3 +106,13 @@ again after, is read again only at its last close.
   without `SYNCHRONIZE`; `FindFirstFile` refuses that. Fixed in `1f65a4ca` (both rights required).
 - Steps 1 and 2 above are done on that commit (24 service tests, 10 usn tests, clippy, fmt, release
   build, staged). The rerun is queued as `e122410442324a`. Then steps 4 and 5.
+
+**Julian, 2026-12-24 (`e1224100505cd9`): the permission fix goes into RL1.** For RL1:
+- It reaches RL1 through `dev`: EJ1 rebases and fast-forwards `dev` after the clean live rerun, so RL1
+  branches after that. Do not take the branch before: the live run already found one leak.
+- Regression tests: `cargo test -p disk-atlas-index-service` (the real-pipe test and the access-check
+  test) and, installed for real, `tools/y5/ej1-service-live.ps1` through the admin runner.
+- An update applies it: the installer uninstalls the registered service and installs the new one
+  (`crates/installer/src/job.rs`, `install_with`); not tried from a real 26.1.0-beta install.
+- Release notes: a security line. Until a "For everyone" install is updated, any signed-in user of
+  that PC can get every file name on its fixed NTFS drives.
