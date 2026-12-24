@@ -584,6 +584,8 @@ dependencies = [
 [[package]]
 name = "atlas-affs"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c5b280ebe3334045c8ee817b2f5194d7266bae4d5099a1d91a950def1789c86f"
 dependencies = [
  "atlas-fs-core",
 ]
@@ -591,6 +593,8 @@ dependencies = [
 [[package]]
 name = "atlas-apfs"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "112e76b957f9c1b651526e78fad612e39c1825fbf4f88ba59c897daef510fdcb"
 dependencies = [
  "aes 0.9.4",
  "atlas-fs-core",
@@ -605,6 +609,8 @@ dependencies = [
 [[package]]
 name = "atlas-archive"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3e9bf190fde32fd846caf8bbc12cd63b664c20826e2073fa602585f285de184c"
 dependencies = [
  "atlas-fs-core",
  "compcol",
@@ -614,6 +620,8 @@ dependencies = [
 [[package]]
 name = "atlas-bitlocker"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2c59701f2d2df1e05c956f4c9e0b46aef3405d6d141b3103bc1f22b3227c83a2"
 dependencies = [
  "atlas-fs-core",
  "atlas-luks",
@@ -624,6 +632,8 @@ dependencies = [
 [[package]]
 name = "atlas-btrfs"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ace6204167f07c6064cb91e62c594bd6857fa3c73947ffb4af794dd8f50f54b"
 dependencies = [
  "atlas-fs-core",
  "blake2",
@@ -637,10 +647,14 @@ dependencies = [
 [[package]]
 name = "atlas-casefold"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7320e3b1edad54490e48b00b0eaaa1eac08c96c241ccc0b1f398f1bfe1f0e447"
 
 [[package]]
 name = "atlas-corestorage"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3fb77b25ed295cfa33da71bd7eab41d8dabfb3f8290519dcd3e41d9fa2a51343"
 dependencies = [
  "atlas-fs-core",
  "atlas-luks",
@@ -651,6 +665,8 @@ dependencies = [
 [[package]]
 name = "atlas-cramfs"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cf2cfb2cc4414222157472db9304c9dc39cc994ef40b68341eca5012c5241776"
 dependencies = [
  "atlas-fs-core",
  "miniz_oxide 0.8.9",
@@ -659,6 +675,8 @@ dependencies = [
 [[package]]
 name = "atlas-dc42"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75373177158512b5f1915296ff834b03c7fd92610411931ca1d6cfffeddc4184"
 dependencies = [
  "atlas-fs-core",
 ]
@@ -666,6 +684,8 @@ dependencies = [
 [[package]]
 name = "atlas-dmg"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "54cb05a571ee36161f8c07255a15f8aaeb953e3174bd8cbd851bd4ef8400b56b"
 dependencies = [
  "atlas-fs-core",
  "atlas-hfsplus",
@@ -681,6 +701,8 @@ dependencies = [
 [[package]]
 name = "atlas-dsstore"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ef5cd0623945eb9d95a935793864b664a14cd269297b5aec97b15b43bf49dce"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -688,6 +710,8 @@ dependencies = [
 [[package]]
 name = "atlas-erofs"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "146b68b4917937c3c2c4e9d27824fbd4578f68715d89c956725ecb9b21aae434"
 dependencies = [
  "atlas-fs-core",
  "lz4_flex",
@@ -699,6 +723,8 @@ dependencies = [
 [[package]]
 name = "atlas-exfat"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "68a0584f16693c8b8a642ef5aa9ef4c5f210a73aedeb11f69c87ff6957bfebc7"
 dependencies = [
  "atlas-fat",
  "atlas-fs-core",
@@ -707,6 +733,8 @@ dependencies = [
 [[package]]
 name = "atlas-ext"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "892b33e11be32deed781936f4ec56fd7f00c08c8fc7de14468da1035e5346b8d"
 dependencies = [
  "atlas-casefold",
  "atlas-fs-core",
@@ -716,6 +744,8 @@ dependencies = [
 [[package]]
 name = "atlas-f2fs"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dcedb3100f5a222c6081effdc057ae61229dbef6b725c688ec64e997feb19db8"
 dependencies = [
  "atlas-casefold",
  "atlas-fs-core",
@@ -727,6 +757,8 @@ dependencies = [
 [[package]]
 name = "atlas-fat"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3cf47cc4420be3d0ff384ae0d0acfda750d4091bfd435c8c4d0c6c7b8b7ea051"
 dependencies = [
  "atlas-fs-core",
 ]
@@ -734,6 +766,8 @@ dependencies = [
 [[package]]
 name = "atlas-fs-core"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "11c4df6e452894058f1585741f21b1818ab4d85c753b4cbb598740b0a85e729b"
 dependencies = [
  "sha2 0.11.1",
  "thiserror 2.0.21",
@@ -742,6 +776,8 @@ dependencies = [
 [[package]]
 name = "atlas-hfs"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "448bb8f94313fa8e4e7226b6b33f81421ff98a3a7711f24ab3e9d430c08e04a0"
 dependencies = [
  "atlas-fs-core",
  "atlas-hfsplus",
@@ -750,6 +786,8 @@ dependencies = [
 [[package]]
 name = "atlas-hfsplus"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a963299149c14934a874498f7b037d7cfadeab807e22502c4f06ab18d7c11ffa"
 dependencies = [
  "atlas-fs-core",
  "lzfse_rust",
@@ -760,6 +798,8 @@ dependencies = [
 [[package]]
 name = "atlas-hop"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a4aefb801a4f5a5ece1f9fda91bd59527b4a9754b6d024636062af764ce24a3"
 dependencies = [
  "atlas-casefold",
  "blake3",
@@ -774,6 +814,8 @@ dependencies = [
 [[package]]
 name = "atlas-iso9660"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69c827b06b82a91fd8d8ce3623193fcb6c07ef8aebef86e5ec938e70dcfe0852"
 dependencies = [
  "atlas-fat",
  "atlas-fs-core",
@@ -782,6 +824,8 @@ dependencies = [
 [[package]]
 name = "atlas-ldm"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2a581519627ccc1e9a1357108079769ae7033c2052736422a9b623eb2be739dd"
 dependencies = [
  "atlas-fs-core",
 ]
@@ -789,6 +833,8 @@ dependencies = [
 [[package]]
 name = "atlas-littlefs"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b33dcaf7bfeb16888c1377c7b50fad1143b1068abb2164f37e169d9452c1a605"
 dependencies = [
  "atlas-fs-core",
 ]
@@ -796,6 +842,8 @@ dependencies = [
 [[package]]
 name = "atlas-luks"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b2313defeeec15cd976f2b0eb64a149f58503304a3e6a8f419d4001b3785a45"
 dependencies = [
  "aes 0.9.4",
  "argon2",
@@ -814,6 +862,8 @@ dependencies = [
 [[package]]
 name = "atlas-lvm"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2474ed08e8f7bd8dcab9e382c0e25b82b90f7090759b384b39da209885fa4fe9"
 dependencies = [
  "atlas-fs-core",
 ]
@@ -821,6 +871,8 @@ dependencies = [
 [[package]]
 name = "atlas-ntfs"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "11eca9a57e9ebd2b9b7a9af55e7e4e7e0006d310a841ca9286fe27efa1d7d852"
 dependencies = [
  "aes 0.9.4",
  "atlas-fs-core",
@@ -832,6 +884,8 @@ dependencies = [
 [[package]]
 name = "atlas-optical"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7ef91e0334ca1ccc6dd6b7534b70fb53c716051fefb2d57ac647a768d46cfe23"
 dependencies = [
  "atlas-fs-core",
  "libc",
@@ -841,6 +895,8 @@ dependencies = [
 [[package]]
 name = "atlas-partition"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "171c6c7efd80b1c894fdf6ce31e95e8447ff971af3e140802b98693e8c26da02"
 dependencies = [
  "atlas-fs-core",
 ]
@@ -848,6 +904,8 @@ dependencies = [
 [[package]]
 name = "atlas-qcow2"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "578e2664e29b765bf20b4c1be0f77c30773220140b21d2fde5c02b24f4dff0da"
 dependencies = [
  "atlas-fs-core",
  "miniz_oxide 0.8.9",
@@ -857,6 +915,8 @@ dependencies = [
 [[package]]
 name = "atlas-raid"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "582dff2417ca1b04868ca547fa1e3f40c06cfdaacdb1396c43e3be6b1aaa2bd1"
 dependencies = [
  "atlas-fs-core",
 ]
@@ -864,6 +924,8 @@ dependencies = [
 [[package]]
 name = "atlas-simg"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a166d459e485e14369ae61f1c001f2358d083ee65ed6fe867dca94f0e4d49d4e"
 dependencies = [
  "atlas-fs-core",
 ]
@@ -871,6 +933,8 @@ dependencies = [
 [[package]]
 name = "atlas-spaces"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ddbe79503c959f17080d1860d131822175fde6366d532ea9331499c1755ba5ab"
 dependencies = [
  "atlas-fs-core",
 ]
@@ -878,6 +942,8 @@ dependencies = [
 [[package]]
 name = "atlas-sparsebundle"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0825a9d93271c008b0737111e3f2d5a9c7f3ea3a20d000e2e181ea47f64ea641"
 dependencies = [
  "atlas-dmg",
  "atlas-fs-core",
@@ -886,6 +952,8 @@ dependencies = [
 [[package]]
 name = "atlas-squashfs"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bacceb9f1b8a974294580d63d512c82901cf25e9ab99e214d137f1e647b931bd"
 dependencies = [
  "atlas-fs-core",
  "lz4_flex",
@@ -898,6 +966,8 @@ dependencies = [
 [[package]]
 name = "atlas-udf"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fed5ec9283572bce9cc4848b1f7e813487150f02487c2fbe40dcab9c8dea4209"
 dependencies = [
  "atlas-fs-core",
  "atlas-iso9660",
@@ -906,6 +976,8 @@ dependencies = [
 [[package]]
 name = "atlas-vdi"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a7c2502166e9bac41cb2a459a5d5311d6fd3411950bc9350ea75b3300f79b8f8"
 dependencies = [
  "atlas-fs-core",
 ]
@@ -913,6 +985,8 @@ dependencies = [
 [[package]]
 name = "atlas-veracrypt"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9b797452e797d75b0f55344398965d3ee428965369e9a38872efbc6046a29ce9"
 dependencies = [
  "aes 0.9.4",
  "argon2",
@@ -934,6 +1008,8 @@ dependencies = [
 [[package]]
 name = "atlas-vhd"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "35a6c40643e79f0213d545d4ed07e206ae8e9fd0dbcecb02d08b1782a4f86eee"
 dependencies = [
  "atlas-fs-core",
 ]
@@ -941,6 +1017,8 @@ dependencies = [
 [[package]]
 name = "atlas-vmdk"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "15c8f86dfe280e7ca804f8c288250115182a0191f5f6839d191de620041b1d0a"
 dependencies = [
  "atlas-fs-core",
  "flate2",
@@ -949,6 +1027,8 @@ dependencies = [
 [[package]]
 name = "atlas-wim"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc801ce51273bd135bb0f92569aa778aa3d90eccb6d2b2dce13ac795f87428e6"
 dependencies = [
  "atlas-fs-core",
 ]
@@ -956,6 +1036,8 @@ dependencies = [
 [[package]]
 name = "atlas-xfs"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d64607b793b9ab12f9ddc20015eedd3a111c529bcf9b68561283fb1e224d13db"
 dependencies = [
  "atlas-fs-core",
  "zstd",
@@ -964,6 +1046,8 @@ dependencies = [
 [[package]]
 name = "atlas-zfs"
 version = "26.2.0-a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7667c5584f97da3be3f5b04b5d94c3054a496c833c0128568ce3597693cecf84"
 dependencies = [
  "atlas-fs-core",
  "sha2 0.10.9",
