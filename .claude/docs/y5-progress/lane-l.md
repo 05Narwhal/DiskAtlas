@@ -704,8 +704,8 @@ The supervisor ended the session at the account limit. No HANDOFF or LANE-DONE: 
   refusal. Remaining before the merge (advisor): Linux's own replay (`e2fsck -E journal_only`, kernel) of the cut
   images; pending fast commits together with orphans; jbd2 revoke and re-journal in one transaction.
 - (session 2) Advisor review found two gaps, both closed: (1) pending fast commits with orphans (orphan file and legacy
-  chain, `changes-orphan1..4.sh`): same as the kernel. (2) Linux replays every `Fail` cut the same, but **`e2fsck` 1.47
-  replays old fast commits over a committed transaction** and lost `/d/sub/u` (`blank13.sh`, `head13.sh`); it also
-  errors on stale older ones (L10's merged path). Fixed: the writer blanks the fc head
+  chain, `changes-orphan1..4.sh`): same as the kernel. (2) Linux replays every `Fail` cut the same, but **with old fast
+  commits in the area `e2fsck` 1.47 stops ("Invalid argument") and discards the journal**, losing `/d/sub/u` on a
+  cut (`blank13.sh`, `head13.sh`). Fixed (L10's merged path too): the writer and plain recovery blank the fc head
   (`write/journal.rs blank_fast_commits`; one-write window after our commit remains, in README). `e2fsck`'s own fc
   replay fails on some untouched kernel images too, so the kernel is the oracle for cuts. `cuts13.sh` (`KERNEL=1`).
