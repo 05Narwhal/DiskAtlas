@@ -24,6 +24,7 @@ Units are the rows of `y6/lane-k.md`; the run adds this lane to Y5's (`y6-lanes.
 **Gates.** fmt; clippy `-D warnings` (all targets, all features; and `--lib`, for fs-core also `--lib --features model`); `cargo test` of `atlas-fs-core` (79) and `atlas-fat` (67); `disk-atlas-lib`'s FAT tests against the landed crates (11 passed, 2 ignored).
 
 **Open.**
+- missing: 26.1.0-beta has the FAT folder-search bug (fixed in `atlas-fat` 998c9c2, in `main`); name it in the notes of the release that follows Y5 -> Z
 - missing: FAT (read and write mounts) has no `FileSystem::file_attributes`, so a copy from FAT cannot carry read-only, system or archive -> Z
 - missing: the model cannot write a sequence's final image to a file, which the outside checker of K2 to K5 ("accepts a sample") needs -> K2
 - missing: the model has no `batch`, link, xattr, mode or owner steps; formats that have them need them -> K2
