@@ -23,7 +23,7 @@ Report for another lane: `X:\disk-atlas-testing\bugs\2026-12-24-sidebar-degraded
 - Writing to such a set (LVM or RAID inside LUKS): Enable writing asks for the password, and the set is put together again on the decrypted bytes of each image. Written through the app (ext4 and FAT volumes of an LVM group, ext4 on a RAID 1 of two LUKS images; a wrong password opens nothing), then checked in WSL (`tools\check-in-luks.sh`): `e2fsck` and `fsck.vfat` clean, the four files' SHA-256 as written, `mdadm --examine` checksums correct and both legs equal. The outside check found the first version cutting each member by the LUKS header's length; fixed.
 
 **Open.**
-- by design: a set inside LUKS is written on raw images only (nothing else was checked, and the view kept for reading afterwards cannot be opened again without the password); a Windows dynamic disk group inside LUKS stays read only, as none could be made to check it
+- missing: writing a set inside LUKS on other images than raw, and a Windows dynamic disk group inside LUKS; both stay read only as neither could be checked against an outside tool here (the manager's rule for this fix) -> Julian
 - unverified: the unlock of such a volume in the running window (the test pipe cannot type a password) -> hand-check
 - unverified: DMG, sparse image and sparse bundle writing had no outside tool here -> hand-check
 
