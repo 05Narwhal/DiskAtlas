@@ -11,6 +11,9 @@ the release notes.
 - F2FS: files deleted while still open are given back when a volume that lost power is written.
 - ext4: a volume that uses fast commits and lost power can be written, unless a pending change is to a file
   kept inside its inode.
+- Hop: two copies of this version agree on a post-quantum hybrid key exchange (X25519 with ML-KEM-768), so a
+  transfer recorded today stays unreadable to a future quantum computer. With an older copy (26.2.0-beta) the
+  transfer is encrypted and paired as before, but is not post-quantum. Nothing has to be paired again.
 
 ## [26.2.0-beta] - unreleased
 

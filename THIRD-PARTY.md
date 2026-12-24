@@ -36,3 +36,6 @@ The Rust crates compiled into the binaries are listed, with exact versions, in `
 each one's licence is in its `Cargo.toml` on crates.io. All are compatible with GPL-3.0-or-later
 (MIT, Apache-2.0, BSD, ISC, Zlib, MPL-2.0, Unicode and similar). The format readers Disk Atlas
 publishes itself, the `atlas-*` crates, are `MIT OR Apache-2.0` or `MPL-2.0`, per crate (`docs/atlas-crates-licences.md`).
+
+One of them builds a C library into the app: `aws-lc-sys` compiles AWS-LC, Hop's encryption (ISC, Apache-2.0,
+MIT and BSD-3-Clause; <https://github.com/aws/aws-lc>).
