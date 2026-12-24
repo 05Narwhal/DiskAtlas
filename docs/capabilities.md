@@ -173,7 +173,7 @@ Limits and unsupported features:
 | Remove | - | real devices (`release:NTFS`): on Windows, proven on a real device (Julian) |
 | Overwrite | - | real devices (`release:NTFS`): on Windows, proven on a real device (Julian) |
 | Check | - | real images (`release:NTFS`): Windows chkdsk after its own replay; ntfsfix -n |
-| Crash safety | - | partial (`release:NTFS`): 25 cuts on a Windows-made base: chkdsk clean on 9, the other 16 clean after chkdsk /f /x (the $MFTMirr lags the $MFT) |
+| Crash safety | - | partial (`release:NTFS`): cuts on Windows-made bases, judged by chkdsk: 25 through file operations (clean on 9, the other 16 clean after chkdsk /f /x: the $MFTMirr lags the $MFT), 44 through splits and merges of a folder index and 16 through a growth of the $MFT (all clean, after chkdsk /f at most, which reconnects new files the cut left out of their folder and frees what the cut leaked; no name that was there before is lost); on a volume too full for a second copy of the index blocks a removal updates them in place and is not crash safe |
 | Verify after write | - | implemented (`test:a_copy_that_reads_back_wrong_stops_and_names_the_file`): every file copied in is read back after the commit and compared with the source (Y5 A2, in the app's writer); a difference stops the job and names the file; on by default except NTFS on Windows |
 | Repair inside a write | - | generated images (`test:the_first_write_mends_the_space_maps_and_keeps_the_old_bytes`): clusters and MFT records marked used that nothing holds are freed, and ones in use that are marked free are marked used (`$Bitmap`, `$MFT:$BITMAP`), as chkdsk /f does, with a repair journal that keeps the old bytes first; nothing is repaired when anything else is wrong, and a volume whose space in use is marked free and cannot be repaired is then refused; `$MFTMirr` is not repaired (the mount refuses a mirror that disagrees), nor are system files' clusters marked free; judged by chkdsk on copies of two Windows-made volumes with the faults put in: repaired ones are clean; a cut during the repair leaves the faults it had, which chkdsk /f mends, and a later cut leaves what the same new file leaves without a repair (leaked clusters, unused security descriptors, an orphaned file), which chkdsk /f also mends; clusters BitLocker owns are never freed, and no repair under BitLocker has been judged by chkdsk |
 
@@ -355,7 +355,7 @@ Limits and unsupported features:
 
 Limits and unsupported features:
 
-- Volumes whose fsync chain cannot be taken whole, that hold orphan inodes or that fail the check after a crash, casefold folders of another Unicode table, encrypted and released-compressed files, and zoned volumes stay read-only.
+- Volumes whose fsync chain cannot be taken whole, that fail the check after a crash, casefold folders of another Unicode table, encrypted and released-compressed files, and zoned volumes stay read-only.
 
 ### UDF
 
@@ -874,7 +874,7 @@ Cells where the format has the feature and the crate lacks it or does it in part
 - HFS+ and HFSX read ACLs: partial: the ACL is an extended attribute, readable raw and not interpreted
 - APFS write Repair inside a write: not supported: only what the native checker fixes without asking may be repaired, and apfsck only reports (Apple's fsck_apfs needs a Mac)
 - NTFS read Journal: partial (`test:finished_changes_are_redone_and_unfinished_ones_taken_back`): an unclean $LogFile is replayed in memory: six crash images Windows 11 made (writers paused during the copy, 2 MiB logs only) match its own recovery file for file; a version 1.1 log (Windows 11 cannot make one, so none was measured) or an operation not measured is not replayed and Ntfs::log_status says so
-- NTFS write Crash safety: partial (`release:NTFS`): 25 cuts on a Windows-made base: chkdsk clean on 9, the other 16 clean after chkdsk /f /x (the $MFTMirr lags the $MFT)
+- NTFS write Crash safety: partial (`release:NTFS`): cuts on Windows-made bases, judged by chkdsk: 25 through file operations (clean on 9, the other 16 clean after chkdsk /f /x: the $MFTMirr lags the $MFT), 44 through splits and merges of a folder index and 16 through a growth of the $MFT (all clean, after chkdsk /f at most, which reconnects new files the cut left out of their folder and frees what the cut leaked; no name that was there before is lost); on a volume too full for a second copy of the index blocks a removal updates them in place and is not crash safe
 - NTFS write Encryption: not supported (`test:nothing_is_written_into_an_encrypted_folder_and_an_encrypted_file_is_not_overwritten`): EFS is never written: an encrypted file's content and streams are not changed, nothing is made in an encrypted folder; renaming and removing them is allowed
 - NTFS write Journal: not supported: the writer adds no $LogFile records: it refuses an unclean log or hibernation and marks the volume dirty while it writes
 - ext2, ext3 and ext4 read Encryption: not supported: fscrypt folders are not opened

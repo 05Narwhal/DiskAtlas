@@ -615,7 +615,7 @@ Next, in order:
 6. Delete the images (`n6b\growth`, `n6b\big`, `n6b\filled`, WSL `~/y5n-fuzz`); keep scripts and logs.
 7. Open block below, hand-off block, status.
 
-**Open (so far).**
+**Open at the first session's end (superseded by the block at the end of N6b).**
 - missing: the 500,000-file acceptance with `chkdsk` and read-back, the growth cuts' `chkdsk` result, the fuzz result, README row, fast-forward into crate `main` -> N6b
 - unverified: cuts model writes that land in order; reordering between flushes is covered by the flush tests only -> Z
 - missing: on a volume with no room for a second copy of the blocks, a removal updates the index in place and is not crash-safe -> Z
@@ -631,3 +631,28 @@ Next, in order:
 - The two admin jobs of the first session had been filed with `-Command` (waits for Julian's Run); re-filed as `-Script`: e122410410436d (2 GiB base), e12241041107bf (growth-cut chkdsk). Not yet run at 11:08 (e122411072875a asks the manager to queue them).
 - Fuzz, rerun (the first died with its session): `ntfs_write` 113,059 runs in 601 s, `rc=0`, cov 7146, no crash.
 - 500,000-file test hardened (16 MiB of the base read, untouched base checked, own folder, `$MFT` runs < 100, every file read back). Preview on a `mkntfs` 2 GiB image: old growth code (a04ce20) stops at 407,000 files, "MFT full"; new code 500,000 in 3 runs, created in 15.8 s (old: 196 s for 400,000), all read back, `check` clean. The Windows-made base and `chkdsk` still to do.
+
+**Done (2026-12-24, second session).** Both writer bugs are fixed and in `atlas-ntfs` `main` (76dbb2d, not pushed); no writer code changed after the first session, only tests and the capability note.
+
+- **500,000 files on a Windows-made 2 GiB volume:** `$MFT` 513,024 records in 1 run, created in 11.6 s, every file read back after a remount by 19.6 s, our check finds nothing before or after. `chkdsk`, `chkdsk /f`, `chkdsk`: exit 0, 0, 0, "no problems", 500,050 entries before and after, not dirty.
+- **The old growth code** (a04ce20), same test on a `mkntfs` 2 GiB image: "no space (MFT full)" after 407,000 files.
+- **Crash cuts, judged by `chkdsk` on Windows bases:** 44 through index splits and merges and 16 through an `$MFT` growth, all end at exit 0; `/f`, where needed, reconnects new files the cut left out of their folder or frees leaked space. No name that was there before is lost.
+- **Gates:** `atlas-ntfs` 379 passed and the ignored fragmented-`$MFT` cut test, fmt, clippy `-D warnings` (all features and `--lib`); fuzz `ntfs_write` 601 s, `rc=0`. App: `disk-atlas-lib` 870 passed, `disk-atlas` 1634 passed, clippy `-D warnings`, fmt.
+- `docs/capabilities.md` regenerated; it also picked up one F2FS limits line from `atlas-f2fs` `main`.
+- **Test data deleted:** the N6b images (11 GB), `~/y5n-fuzz` in WSL, the crate worktree's and this worktree's `target`. Scripts, logs and `chkdsk` summaries are in `X:\disk-atlas-testing\y5-n\n6b` and beside it.
+- An elevated script goes to `ask.ps1 -Kind admin -Script`, not `-Command`: a free command waits for Julian's Run.
+
+**Open.**
+- unverified: the crash cuts model writes that land in order; reordering between flushes is covered by the flush tests only -> Z
+- missing: on a volume with no room for a second copy of the blocks, a removal updates the index in place and is not crash-safe -> Z
+- missing: a listing held open across commits that grow a folder's index ends in `OutOfBounds` (the unchanged writer does too) -> Z
+- missing: known gap, not to be tested (Julian, 2026-12-24): no EFS image with a recovery agent, and DESX and 3DES not tried; both need machine-wide changes -> Z
+- missing: 26.1.0-beta very likely has the unwritten `$MFT` list bug; release it with N6b's two fixes (`atlas-ntfs` 76dbb2d) right after Y5 (Julian, 2026-12-24, e1224072254eed) -> RL1
+- missing: the sidebar row's tooltip stays over the first item of its context menu (lane U is done) -> Z
+- missing: a long refusal in the footer is cut off (the Recycle Bin one) -> Z
+- missing: the Transfers row shows a phone-like glyph for a disk-to-disk copy (lane Q is done) -> Z
+
+```
+NEXT: RL1
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
