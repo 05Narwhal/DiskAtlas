@@ -2124,6 +2124,8 @@ pub struct Sources {
     apfs_containers: writing::Containers,
     /// The volumes writing is being turned on or off for.
     write_busy: writing::Busy,
+    /// Those of `write_busy` writing is being turned on for.
+    write_starting: writing::Busy,
     /// The discs under write (their change lists are in `writing`, as for a SquashFS image).
     discs: disc::Discs,
     /// Closes the writers when the app quits.
@@ -2461,6 +2463,7 @@ impl Sources {
             writing: writing::Writers::new(),
             apfs_containers: writing::Containers::new(),
             write_busy: writing::Busy::new(),
+            write_starting: writing::Busy::new(),
             discs: disc::Discs::new(),
             _quit: cx.on_app_quit(|this, cx| this.close_on_quit(cx)),
             _tasks: {

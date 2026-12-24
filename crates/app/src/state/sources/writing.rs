@@ -1878,6 +1878,12 @@ impl Sources {
         self.writing.contains_key(&id)
     }
 
+    /// True while writing is being turned on for the volume `id`: the writer may
+    /// check the whole volume first, which takes a while on a full one.
+    pub fn writing_starts(&self, id: SourceId) -> bool {
+        self.write_starting.contains(&id)
+    }
+
     /// Switches writing off on every volume that has it: the Experimental setting went off.
     /// Goes through the same close path as "Turn writing off".
     pub fn disable_all_writing(&mut self, cx: &mut Context<Self>) {
@@ -2206,6 +2212,7 @@ impl Sources {
             return;
         }
         self.write_busy.insert(id);
+        self.write_starting.insert(id);
         cx.notify();
         cx.spawn(async move |this, cx| {
             let label = target.label.clone();
@@ -2215,6 +2222,7 @@ impl Sources {
                 .await;
             this.update(cx, |this, cx| {
                 this.write_busy.remove(&id);
+                this.write_starting.remove(&id);
                 match opened {
                     Ok((fs, content, unmounted)) => {
                         this.finish_enable(id, fs, content, unmounted, cx)
@@ -2300,6 +2308,7 @@ impl Sources {
             return;
         }
         self.write_busy.insert(id);
+        self.write_starting.insert(id);
         cx.notify();
         cx.spawn(async move |this, cx| {
             let label = target.label.clone();
@@ -2309,6 +2318,7 @@ impl Sources {
                 .await;
             this.update(cx, |this, cx| {
                 this.write_busy.remove(&id);
+                this.write_starting.remove(&id);
                 // Cancelled, or Experimental went off, while the key was derived.
                 let wanted = this.unlock_request == request && experimental_on(cx);
                 match opened {
@@ -2706,6 +2716,7 @@ impl Sources {
             return;
         }
         self.write_busy.extend(family.iter().copied());
+        self.write_starting.extend(family.iter().copied());
         let request = unlock.as_ref().map(|unlock| unlock.request);
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -2730,6 +2741,7 @@ impl Sources {
             this.update(cx, |this, cx| {
                 for one in &family {
                     this.write_busy.remove(one);
+                    this.write_starting.remove(one);
                 }
                 // Cancelled while the key was derived: the volume is given back as it was.
                 let wanted = request

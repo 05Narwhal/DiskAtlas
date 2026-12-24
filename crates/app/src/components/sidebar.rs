@@ -1797,6 +1797,11 @@ impl Sidebar {
                     .is_writing(id)
                     .then(|| writing_mark(index, id, colors, cx)),
             )
+            .children(
+                self.sources.read(cx).writing_starts(id).then(|| {
+                    note_text(SharedString::new_static("Enabling writing\u{2026}"), colors)
+                }),
+            )
             .children(detail.into_iter().flat_map(|detail| match detail {
                 Detail::Fact(text) => {
                     vec![detail_text(("sidebar-detail", index), text, colors).into_any_element()]
