@@ -135,13 +135,17 @@ impl ViewState {
         }
     }
 
-    /// Leaves the Recycle Bin for the folder behind it. For a click that goes to the folder
-    /// already shown: the navigation does not change then, so nothing else would close the bin.
-    pub fn leave_recycle(&mut self, cx: &mut Context<Self>) {
-        if self.recycle {
-            self.recycle = false;
-            self.changed(cx);
+    /// Closes the disk view or the Recycle Bin that covers the folder: a sidebar row asks for
+    /// its place to be seen, also when that place is the folder already shown.
+    pub fn uncover(&mut self, cx: &mut Context<Self>) {
+        if self.disk.is_none() && !self.recycle {
+            return;
         }
+        self.disk = None;
+        self.layout_mode = false;
+        self.expected = None;
+        self.recycle = false;
+        self.changed(cx);
     }
 
     /// The disk whose view is open.
