@@ -73,3 +73,4 @@ Gates: fmt, clippy (app, all targets and features), `cargo test -p disk-atlas --
 - missing: `.url` files (Steam and web shortcuts) show a blank page icon in the icon view -> manager (BG7 or new)
 - missing: one bin item Windows cannot describe fails the whole host listing with an error (`trash` 5.3 `list`) -> manager
 - missing: with the bin open, the sidebar also keeps the last folder highlighted and the status bar keeps its counts -> manager
+- missing: `state::hfs_writer::tests::big_jobs_on_an_apfs_volume_commit_once_not_per_item` failed once in a full run after the rebase (line 3496), passed 3 times alone and in the next full run; file untouched here -> manager
