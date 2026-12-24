@@ -210,3 +210,16 @@ installer in the desktop session, it would ask that app to quit.
 - unverified: the app switching to the service, falling back and switching again, live -> EJ2
 - unverified: a real Windows restart with the service installed -> Z
 - unverified: updating a real 26.1.0-beta install -> RL1
+
+### EJ2, session 2 (2026-12-24): notes while working
+
+**Firewall.** With the installer run as SYSTEM (`X:\disk-atlas-testing\y5-y\ej2\ej2-uninstall-diag.ps1`,
+log `ej2-diag.log`) both the add on install and the removal on uninstall "did not finish in time"
+(30 s). The cause is not isolated: a quiet-PC timing (`ej2-fw-timing.log`) shows PowerShell alone
+4.7 s, the COM `HNetCfg.FwPolicy2` add 4.4 s, netsh 3 s, one NetSecurity query 4.3 s. In the failing
+runs the index service was enumerating both drives, the full script ran, and stderr was piped unread.
+Silent mode now prints the job's note (`main.rs`), so a diag sees it.
+
+**Search on a service-built index** (to be confirmed by a test): `usn/tree.rs` gives every file size 0
+and no date, so size and date filters and columns would be wrong, and `take_over` replaces a walked
+index that has both.

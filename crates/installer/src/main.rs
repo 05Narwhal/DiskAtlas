@@ -72,7 +72,13 @@ mod cli {
     fn run_plain(job: &Job, exe: &Path) -> bool {
         let mut ok = false;
         job::run(job, exe, &mut |event| match event {
-            Event::Done { .. } => ok = true,
+            Event::Done { note } => {
+                ok = true;
+                // What could not be done, though the job finished.
+                if let Some(note) = note {
+                    eprintln!("{note}");
+                }
+            }
             Event::Failed(message) => eprintln!("{message}"),
             Event::Progress { .. } => {}
         });
