@@ -260,6 +260,11 @@ fn relocate(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Brings the newest binned item of the path `original` back.
+pub(super) fn put_back(original: &Path) -> Result<(), String> {
+    restore(&[original.to_path_buf()])
+}
+
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
 fn restore(originals: &[PathBuf]) -> Result<(), String> {
     restore_picked(pick(originals)?)

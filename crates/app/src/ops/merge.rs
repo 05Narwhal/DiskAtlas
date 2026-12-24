@@ -268,31 +268,28 @@ fn place(
         let _ = watch(Copying::Replaced(old));
     }
     let folder = source.symlink_metadata()?.is_dir();
-    if moving {
+    let placed = if moving {
         match std::fs::rename(source, dest) {
-            Ok(()) => {
-                crate::state::labels::moved(source, dest);
-            }
             Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
-                ask(watch, Copying::Across)?;
-                super::copy_tree_links(source, dest, watch, true)?;
-                super::finish_move(source, dest, watch)?;
-                crate::state::labels::moved(source, dest);
+                ask(watch, Copying::Across).and_then(|()| super::move_across(source, dest, watch))
             }
-            Err(error) => return Err(error),
+            other => other,
         }
-        ask(watch, Copying::Relocated(source, dest))
     } else {
         if folder {
             // Before the copy: a copy that stops half way leaves a folder undo must find.
             ask(watch, Copying::Made(dest))?;
         }
-        super::copy_tree_links(source, dest, watch, false)?;
-        if folder {
-            Ok(())
-        } else {
-            ask(watch, Copying::Made(dest))
-        }
+        super::copy_tree_links(source, dest, watch, false)
+    };
+    super::or_put_back(placed, dest, bin.is_some())?;
+    if moving {
+        crate::state::labels::moved(source, dest);
+        ask(watch, Copying::Relocated(source, dest))
+    } else if folder {
+        Ok(())
+    } else {
+        ask(watch, Copying::Made(dest))
     }
 }
 

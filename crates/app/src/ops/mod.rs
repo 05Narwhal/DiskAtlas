@@ -519,11 +519,12 @@ pub fn copy_into(
     }
     // Before `settle_target`, which may put the namesake in the bin.
     ask(watch, Copying::Between)?;
-    let Some(target) = settle_target(from, dir, &name, &resolve, watch)? else {
+    let Some((target, binned)) = settle_target(from, dir, &name, &resolve, watch)? else {
         return Ok(None);
     };
     watch(Copying::Target(&target));
-    copy_tree_watched(from, &target, watch)?;
+    let copied = copy_tree_watched(from, &target, watch);
+    or_put_back(copied, &target, binned)?;
     Ok(Some(target))
 }
 
@@ -559,35 +560,59 @@ pub fn move_into(
         return Ok(None);
     }
     ask(watch, Copying::Between)?;
-    let Some(target) = settle_target(source, folder, &name, &resolve, watch)? else {
+    let Some((target, binned)) = settle_target(source, folder, &name, &resolve, watch)? else {
         return Ok(None);
     };
     watch(Copying::Target(&target));
-    match std::fs::rename(source, &target) {
-        Ok(()) => {
-            crate::state::labels::moved(source, &target);
-            Ok(Some(target))
-        }
+    let moved = match std::fs::rename(source, &target) {
         Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
-            ask(watch, Copying::Across)?;
-            move_across(source, &target, watch)?;
-            crate::state::labels::moved(source, &target);
-            Ok(Some(target))
+            ask(watch, Copying::Across).and_then(|()| move_across(source, &target, watch))
         }
-        Err(error) => Err(error),
+        other => other,
+    };
+    or_put_back(moved, &target, binned)?;
+    crate::state::labels::moved(source, &target);
+    Ok(Some(target))
+}
+
+/// When the work that was to fill `target` failed and left nothing there, the file a Replace
+/// binned for it (`binned`) comes straight back.
+fn or_put_back(result: io::Result<()>, target: &Path, binned: bool) -> io::Result<()> {
+    if result.is_err()
+        && binned
+        && !exists(target)
+        && let Err(error) = undo::put_back(target)
+    {
+        tracing::warn!(%error, "a replaced file stayed in the Recycle Bin");
     }
+    result
 }
 
 /// The move between volumes: copy, check the size, then delete the source. A stop or a failure
 /// at any point before the delete leaves the source whole.
-fn move_across(source: &Path, target: &Path, watch: &mut Watch<'_>) -> io::Result<()> {
-    copy_tree_links(source, target, watch, true)?;
-    finish_move(source, target, watch)
+/// What did reach the target is told as `Made`, so that undo can take it away: never once the
+/// original has started to go, when the copy may hold the only one of some files.
+pub(crate) fn move_across(source: &Path, target: &Path, watch: &mut Watch<'_>) -> io::Result<()> {
+    let copied = copy_tree_links(source, target, watch, true)
+        .and_then(|()| check_copy(source, target, watch));
+    if let Err(error) = copied {
+        if error.kind() != io::ErrorKind::AlreadyExists && exists(target) {
+            let _ = watch(Copying::Made(target));
+        }
+        return Err(error);
+    }
+    remove_original(source)
 }
 
 /// The end of a move between volumes: check the copy, then remove the original (links in it
 /// are removed as links, never followed).
 pub(crate) fn finish_move(source: &Path, target: &Path, watch: &mut Watch<'_>) -> io::Result<()> {
+    check_copy(source, target, watch)?;
+    remove_original(source)
+}
+
+/// The first half of [`finish_move`]: nothing is changed.
+fn check_copy(source: &Path, target: &Path, watch: &mut Watch<'_>) -> io::Result<()> {
     // The last chance to stop: after this the original goes.
     ask(watch, Copying::Between)?;
     // Bytes and links both: a link that did not come across must not go with the original.
@@ -596,6 +621,10 @@ pub(crate) fn finish_move(source: &Path, target: &Path, watch: &mut Watch<'_>) -
             "The copy is not the same as the original, which was left in place.",
         ));
     }
+    Ok(())
+}
+
+fn remove_original(source: &Path) -> io::Result<()> {
     let metadata = source.symlink_metadata()?;
     if metadata.is_dir() {
         std::fs::remove_dir_all(source)
@@ -618,7 +647,8 @@ fn remove_leaf(path: &Path, metadata: &std::fs::Metadata) -> io::Result<()> {
     std::fs::remove_file(path)
 }
 
-/// The path to write `from` to inside `dir` under `name`, or `None` to skip it. A file Replace
+/// The path to write `from` to inside `dir` under `name`, or `None` to skip it, and whether a
+/// file was binned to free it. A file Replace
 /// sends to the bin is told to `watch`, so undo can bring it back.
 fn settle_target(
     from: &Path,
@@ -626,26 +656,26 @@ fn settle_target(
     name: &str,
     resolve: &Resolve,
     watch: &mut Watch<'_>,
-) -> io::Result<Option<PathBuf>> {
+) -> io::Result<Option<(PathBuf, bool)>> {
     let target = dir.join(name);
     if !exists(&target) {
-        return Ok(Some(target));
+        return Ok(Some((target, false)));
     }
     match resolve.rule_for(&target) {
         Conflict::Skip => Ok(None),
-        Conflict::KeepBoth => Ok(Some(dir.join(unique_name(dir, name)))),
+        Conflict::KeepBoth => Ok(Some((dir.join(unique_name(dir, name)), false))),
         Conflict::Replace => {
             // As in a merge, a whole folder is never binned for a file of its name (nor a file
             // for a folder), nor anything that holds the incoming item: it arrives beside it.
             let folder = |p: &Path| p.symlink_metadata().is_ok_and(|meta| meta.is_dir());
             if folder(&target) != folder(from) || inside(from, &target) {
-                return Ok(Some(dir.join(unique_name(dir, name))));
+                return Ok(Some((dir.join(unique_name(dir, name)), false)));
             }
             resolve.guard_replace(&target)?;
             trash_one(&target)?;
             // The old file is gone already: a stop is heard at the next step.
             let _ = watch(Copying::Replaced(&target));
-            Ok(Some(target))
+            Ok(Some((target, true)))
         }
     }
 }
@@ -1188,5 +1218,45 @@ pub(crate) mod tests {
             assert_eq!(copy.is_ok(), at_the_end || !cfg!(windows));
             assert!(copy.map_or(true, |copy| copy.len() == LEN));
         }
+    }
+
+    #[test]
+    fn a_stopped_move_across_tells_of_the_partial_copy_and_keeps_the_original() {
+        let temp = Temp::new("across-stop");
+        let (from, to) = (temp.0.join("from"), temp.0.join("to"));
+        std::fs::create_dir(&from).unwrap();
+        std::fs::write(from.join("a"), b"a").unwrap();
+        std::fs::write(from.join("b"), b"b").unwrap();
+        let (mut files, mut made) = (0, Vec::new());
+        let stopped = move_across(&from, &to, &mut |what| {
+            if let Copying::Made(path) = what {
+                made.push(path.to_path_buf());
+            }
+            files += u32::from(matches!(what, Copying::File));
+            files < 2
+        });
+        assert!(stopped.is_err());
+        assert_eq!(made, std::slice::from_ref(&to));
+        assert!(from.join("a").exists() && from.join("b").exists());
+    }
+
+    /// Against the real Recycle Bin, which is left as it was.
+    #[cfg(windows)]
+    #[test]
+    fn a_stopped_replace_puts_the_old_file_back() {
+        let temp = Temp::new("replace-stop");
+        let tag = format!("atlas-replace-stop-{}.txt", std::process::id());
+        let (from, dir) = (temp.0.join("from"), temp.0.join("dir"));
+        std::fs::create_dir(&from).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(from.join(&tag), b"new").unwrap();
+        std::fs::write(dir.join(&tag), b"old").unwrap();
+        let item = HostPath::for_test(from.join(&tag));
+        let into = HostPath::for_test(dir.clone());
+        let stopped = copy_into(&item, &into, Conflict::Replace, &mut |what| {
+            !matches!(what, Copying::File)
+        });
+        assert!(stopped.is_err());
+        assert_eq!(std::fs::read(dir.join(&tag)).unwrap(), b"old");
     }
 }
