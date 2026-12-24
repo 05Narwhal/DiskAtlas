@@ -75,41 +75,44 @@ Gates: fmt, clippy (app, all targets and features), `cargo test -p disk-atlas --
 - missing: with the bin open, the sidebar also keeps the last folder highlighted and the status bar keeps its counts -> manager
 - missing: `state::hfs_writer::tests::big_jobs_on_an_apfs_volume_commit_once_not_per_item` failed once in a full run after the rebase (line 3496), passed 3 times alone and in the next full run; file untouched here -> manager
 
-## BG4 (row B4 of `.claude/docs/y6/lane-b.md`): IN PROGRESS 2026-12-24 (account limit; no code changed yet)
+## BG4 (row B4 of `.claude/docs/y6/lane-b.md`): DONE 2026-12-24
 
-**Decided.** Julian (`e122415180412b`): fall back to X25519 with old versions. Manager: new-to-new must
-negotiate the hybrid (preferred on both sides; a test asserts the negotiated group); test old/new in both
-directions with each side as client; pairing and identity checks the same on both paths; UI and docs never
-call a fallback transfer post-quantum; the policy in one place so refusing classical later is a one-line change.
+**Built.** Hop agrees on the hybrid `X25519MLKEM768`; a copy from before falls back to `X25519` (Julian,
+`e122415180412b`), which is not post-quantum. rustls provider `aws-lc-rs` instead of `ring` (ISC, Apache-2.0,
+MIT, BSD: GPL-compatible; a C build, prebuilt NASM objects on Windows). The policy is `KX_GROUPS` in
+`atlas-hop` `tls.rs`: refusing classical later is deleting one line (and a clearer message, `DESIGN.md`).
+ALPN and protocol version unchanged; pairing and pinning are the same on both paths. `ring` stays for `rcgen`
+(gpui and `idevice` keep it in the app anyway). `atlas-hop` `main` `e69419d`; app lock gains `aws-lc-rs`,
+`aws-lc-sys`.
 
-**Found.** Hop = `atlas-hop` (main `b36e342`), rustls 0.23.46 + `ring` (no PQ group), all in `tls.rs::provider()`
-and three `Cargo.toml` feature lists. 26.1.0-beta has no Hop; RL1's 26.2.0-beta ships it classical only, and RL1
-is not held for BG4. DESIGN.md's dependency table says Julian kept `ring` "for now" (2026-12-15; the aws-lc-rs
-switch then passed the suite); the Y6 plan is newer. With no common group rustls answers alert 40, which
-`session.rs` shows as `NotPaired`.
+**Shown.** The group is asserted by an in-memory rustls QUIC handshake through the real client and server
+configs (new-new hybrid; `X25519`-only peer in both directions; both pins and the exporter checked). quinn
+reports the group only behind a test feature of its own. The real `ring` build's `hop_peer` against the new
+one: pairing (same codes) and a send, both directions, bytes identical. An identity made with `ring` keeps
+its fingerprint (test). Raw QUIC 8 streams on loopback: `ring` 155-190 MB/s, new 166-181, no difference
+beyond noise. Linux (WSL): builds, tests pass but the race below. `idevice` installs its default provider
+before both places it needs one.
 
-**Approach (advisor).** rustls `aws_lc_rs` provider (AWS-LC: ISC/Apache-2.0/MIT/BSD, GPL-compatible; C build,
-prebuilt NASM on Windows, this PC has no NASM); `kx_groups = [X25519MLKEM768, X25519]` set explicitly in
-`provider()`; `ALPN` and `PROTOCOL_VERSION` unchanged. quinn and rustls features to aws-lc-rs; move rcgen only if
-that drops `ring` from the app (`cargo tree -i ring`, `-i rustls -e features`).
+**Carried items.** Bin open: no folder highlighted, footer blank (dark and light shots). Seen in the app: the
+row of the folder behind the bin did nothing (navigating to the folder shown is ignored); sidebar rows now
+leave the bin. `.url`: blank page when `IconFile` is gone (5 of 8 shortcuts on this desktop); the type's icon
+now, checked in the icon view, on the guarded shell pool. Shots in `X:\disk-atlas-testing\y5-o\bg4-shots\`.
 
-**State.** Worktree `Libraries\Rust\atlas-hop-y5o` (branch `y5-o`), unchanged. Baseline with `ring` in
-`X:\disk-atlas-testing\y5-o\bg4\` (target dir `target\`): build the release examples, copy `hop_peer.exe` to
-`hop_peer_ring.exe`, make `old-state\identity` with `hop_peer_ring pair --state old-state --to 127.0.0.1:1
---bind 127.0.0.1:0`, run `quic_raw 4 8` three times. It was started but not seen to finish: check, rerun if missing.
-
-**Next.** Ring-made identity bytes into a test (same fingerprint, handshake) before the switch; switch; tests
-(negotiated group asserted; X25519-only peer both directions; old `hop_peer_ring` against new both ways,
-pairing included); `quic_raw` after; WSL build of `atlas-hop`; DESIGN/README/`tls.rs`/`Cargo.toml` comments, app
-CHANGELOG, THIRD-PARTY, `Cargo.lock`; advisor before committing the crypto; fast-forward `atlas-hop` `main` and
-commit the app lock back to back. Then the carried items below.
+**Merged into `dev` 2026-12-24** (rebased, no conflicts, fast-forward).
 
 **Open.**
-- missing: BG4 itself (only reading and the decision are done) -> BG4
-- unverified: macOS build of `atlas-hop` with aws-lc-rs -> Z
-- unverified: "Copy as path" pasted from a running window (from BG2; K10's pipe paste may cover it) -> BG4
-- unverified: a disk event arriving while the bin is still being read, in the app (from BG2) -> BG4
-- missing: `.url` files show a blank page icon in the icon view (from BG2) -> BG4, else BG7
-- missing: one bin item Windows cannot describe fails the whole host listing (`trash` 5.3 `list`, from BG2) -> BG4, else manager
-- missing: with the bin open, the sidebar keeps the last folder highlighted and the status bar keeps its counts (from BG2) -> BG4, else manager
+- unverified: macOS build of `atlas-hop` with `aws-lc-rs` -> Z
+- missing: `atlas-hop` needs a new version before it is next published (26.2.0-a goes out classical; manager `e12241709466c8`); RL1's merge of its release branch touches `Cargo.toml` next to these lines -> Z
+- missing: rebasing `release-26.2.0-beta` onto `dev` must drop the Hop lines of CHANGELOG and THIRD-PARTY and regenerate the lock (manager `e12241738440b6`, passed to lane N) -> RL1
+- unverified: "Copy as path" pasted from a running window (the clipboard held a file copy I would not overwrite; `quoted_path` is unit-tested) -> T
+- unverified: a disk event arriving while the bin is still being read, in the app -> T
+- missing: one bin item Windows cannot describe fails the whole listing (`trash` 5.3 `list`): needs our own enumerator for `recycle.rs`, `undo.rs`, `host_job.rs`, `com_thread.rs`; skipped items must be counted and said, or Empty leaves them silently -> manager
+- missing: with the bin open the storage bar, breadcrumb and preview pane still describe the folder; breadcrumb, path field and the pipe's `open` of the folder shown do not leave the bin either -> manager
+- missing: Linux: `atlas-hop` `damaged_state_is_never_trusted` races (the whole file has arrived, correct, before the cut); fails on the old `main` too -> manager
 - missing: flaky `state::hfs_writer::tests::big_jobs_on_an_apfs_volume_commit_once_not_per_item` (from BG2) -> manager
+- unverified: Julian's real Recycle Bin holds 64 items, the visible ones `a.txt` from under AppData made 16:24-16:32 today, probably a lane's test; not touched (manager told) -> manager
+
+```
+NEXT: BG6
+MODEL: sonnet   ADVISOR: opus   EFFORT: medium
+```
