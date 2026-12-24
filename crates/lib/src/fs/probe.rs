@@ -386,6 +386,16 @@ pub(crate) fn mount_inside_core_storage(
 /// holds: one filesystem, not another container.
 fn mount_unlocked(payload: Arc<dyn BlockSource>, container: &str) -> Result<Arc<dyn FileSystem>> {
     let content = probe(&*payload)?;
+    // A RAID, LVM, ZFS or other set member reads as unknown data to the filesystem probe:
+    // say what it is (LVM inside LUKS is how many Linux distributions encrypt a disk).
+    if matches!(content, Content::Unknown | Content::Empty)
+        && let Ok(Some(member)) = crate::layer::probe(&payload)
+    {
+        return Err(Error::unsupported(format!(
+            "the unlocked volume is part of a {} set, which cannot be opened inside a {container} volume yet",
+            member.kind().member_format()
+        )));
+    }
     match mount(payload, content)? {
         Some(Mount::Volume(fs)) => Ok(fs),
         Some(_) => Err(Error::unsupported(format!(
@@ -600,6 +610,24 @@ mod tests {
             buf.resize(end, 0);
         }
         buf[offset..end].copy_from_slice(bytes);
+    }
+
+    #[test]
+    fn a_set_member_inside_an_unlocked_volume_is_named_not_called_unknown() {
+        let pvs = [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        ];
+        let text = atlas_lvm::testing::text(1, pvs, 2, 1);
+        let pv = atlas_lvm::testing::pv(pvs[0], &text, 2 << 20, 0);
+        let error = mount_inside_luks(Arc::new(MemSource::new(pv)))
+            .err()
+            .expect("a physical volume does not mount");
+        let message = error.to_string();
+        assert!(
+            message.contains("LVM set") && message.contains("LUKS volume"),
+            "{message}"
+        );
     }
 
     fn fat_fixture() -> Vec<u8> {
