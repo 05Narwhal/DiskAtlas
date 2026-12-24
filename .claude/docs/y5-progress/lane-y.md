@@ -212,6 +212,7 @@ Row E3 of `y6/lane-e.md`.
   - A tab set on D: parked at Home and D: left the sidebar; a refused eject brought all three tabs back (dark and light screenshots).
   - Open handles on D: (`handle64`, elevated run): the test app held one before the eject and none while ejecting. The two left were Julian's running Disk Atlas and another lane's test build, so the eject was rightly refused.
   - Windows refuses to eject a virtual disk's device node at all (veto 8, illegal device request), so the last Plug and Play step cannot be shown on a VHD.
+- Rebased on `dev` after lane L: the eject also refuses while another volume keeps its journal on the disk, and takes the disk's snapshot sources with it; clippy and 206 focused app tests again (the live run was before the rebase).
 
 **Open.**
 - unverified: a real USB stick and USB disk ejecting to the end (the Plug and Play step), elevated and not -> Z
