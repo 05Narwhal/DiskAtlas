@@ -28,6 +28,10 @@ shot again through the pipe (dark and light). The whole workspace test run was n
 - note: a window test that starts a search must set `Sources::no_scans`, or it indexes the whole drive (13 min).
 - note: the first twin run moved a scratch `twin.txt` into the Recycle Bin of `X:`; nothing was emptied.
 
+- note: **my mistake in the clean-up:** a filter meant for this lane's `%TEMP%\disk-atlas-test-I*` screenshot
+  folders also matched, and deleted, `%TEMP%\disk-atlas-test-imgdebug-11232d12`, another instance's. It held
+  test screenshots (the pipe writes nothing else there); its owner has to take them again if still wanted.
+
 **Looked at, no fault found** (debug build, cloaked, scratch settings, dark and light): list, icons and columns
 on about 60 files (hostile and junk ones included), Quick Look and the details pane on each, filter and
 pattern bars, space map, search with odd words, ten tabs, Properties, Settings, log, command palette, New
