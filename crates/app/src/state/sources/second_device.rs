@@ -181,15 +181,24 @@ impl Sources {
             return false;
         }
         match need {
+            // A device with nothing written to it yet reads as empty.
             Need::Realtime { bytes } => {
-                matches!(&source.availability, Availability::Unsupported { format } if format.as_str() == "Unknown")
-                    && len >= bytes
+                matches!(&source.availability, Availability::Unsupported { format } if matches!(format.as_str(), "Unknown" | "Empty"))
+                    && self.raw_bytes(id).map_or(len, |data| data.len()) >= bytes
             }
             Need::Journal { uuid } => self
                 .journal_devices
                 .iter()
                 .any(|(have, has)| *have == id && *has == uuid),
         }
+    }
+
+    /// The decrypted bytes of the unlocked volume `id`, when it holds no files of its own.
+    fn raw_bytes(&self, id: SourceId) -> Option<&Arc<dyn BlockSource>> {
+        self.raw
+            .iter()
+            .find(|(have, _)| *have == id)
+            .map(|(_, data)| data)
     }
 
     /// What the menu of `id` offers for its second device; `None` for a volume without one.
@@ -236,8 +245,13 @@ impl Sources {
             Some(bytes) => Some(Side::Bytes(bytes)),
             None => self.read_target(id).map(Side::Disk),
         };
-        let (Some(data), Some(second_side)) = (data, self.read_target(device).map(Side::Disk))
-        else {
+        // An unlocked device is read decrypted: the disk under it holds ciphertext, which a
+        // realtime section (no superblock) would take without a word.
+        let other = match self.raw_bytes(device) {
+            Some(bytes) => Some(Side::Bytes(Arc::clone(bytes))),
+            None => self.read_target(device).map(Side::Disk),
+        };
+        let (Some(data), Some(second_side)) = (data, other) else {
             return;
         };
         let Some(second) = self.seconds.iter_mut().find(|second| second.volume == id) else {
@@ -355,6 +369,9 @@ impl Sources {
             return None;
         }
         let device = second.device?;
+        if self.raw_bytes(device).is_some() {
+            return None;
+        }
         let source = self.source(device)?;
         let SourceKind::Volume { disk, .. } = source.kind else {
             return None;
@@ -371,6 +388,9 @@ impl Sources {
         let Some(device) = second.device else {
             return Some("Pick its journal device first: right-click, Journal device".into());
         };
+        if self.raw_bytes(device).is_some() {
+            return Some("Its journal is inside an encrypted volume, which is not written".into());
+        }
         let source = self.source(device)?;
         let SourceKind::Volume { disk, start, .. } = source.kind else {
             return None;
@@ -992,5 +1012,71 @@ mod tests {
                     .is_some()
             );
         });
+    }
+
+    /// A realtime device inside an encrypted volume is read from its decrypted bytes once that
+    /// is unlocked, and locking it again takes the realtime files with it.
+    #[gpui::test]
+    fn a_realtime_device_inside_an_encrypted_volume_is_read_decrypted(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = std::env::temp_dir().join(format!("disk-atlas-rt-raw-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (data, device) = realtime_images();
+        let data = on_disk(&dir, "data.img", &data);
+        // What lies on the disk is ciphertext.
+        let sealed = dir.join("sealed.img");
+        std::fs::write(&sealed, vec![0x5a; 1 << 20]).unwrap();
+
+        let sources = cx.new(Sources::new);
+        for path in [&data, &sealed] {
+            sources.update(cx, |sources, cx| sources.open_image(path.clone(), cx));
+            cx.run_until_parked();
+        }
+        let (volume, locked) = sources.read_with(cx, |sources, _| {
+            let named = |name: &str| {
+                sources
+                    .items()
+                    .iter()
+                    .find(|source| source.label.as_ref() == name)
+                    .map(|source| source.id)
+            };
+            let volume = sources
+                .items()
+                .iter()
+                .find(|source| source.format.as_ref().is_some_and(|f| f.as_ref() == "XFS"))
+                .expect("the XFS volume")
+                .id;
+            (volume, named("sealed.img").expect("the sealed image"))
+        });
+        sources.update(cx, |sources, cx| {
+            let used: Arc<dyn disk_atlas_lib::fs::LockedVolume> = Arc::new(Opened);
+            sources.locked.push((locked, Arc::clone(&used)));
+            let opened = disk_atlas_lib::fs::probe::Unlocked::Raw {
+                data: device,
+                journal: None,
+            };
+            sources.finish_unlock(locked, Ok(opened), used, cx);
+            assert!(sources.can_lock(locked));
+            assert!(!sources.can_open_as_veracrypt(locked));
+            let offered = sources.device_offer(volume).expect("a realtime section");
+            assert!(offered.devices.iter().any(|(id, _)| *id == locked));
+            sources.use_second_device(volume, locked, cx);
+        });
+        cx.run_until_parked();
+        sources.update(cx, |sources, cx| {
+            let fs = &sources.source(volume).unwrap().fs;
+            assert_eq!(small(fs).unwrap(), b"hello realtime\n");
+            sources.relock(locked, cx);
+        });
+        cx.run_until_parked();
+        sources.read_with(cx, |sources, _| {
+            let offer = sources.device_offer(volume).unwrap();
+            assert_eq!(offer.current, None);
+            assert!(!offer.devices.iter().any(|(id, _)| *id == locked));
+            assert!(small(&sources.source(volume).unwrap().fs).is_err());
+        });
+        drop(sources);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

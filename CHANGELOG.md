@@ -14,6 +14,8 @@ the release notes.
 - Hop: two copies of this version agree on a post-quantum hybrid key exchange (X25519 with ML-KEM-768), so a
   transfer recorded today stays unreadable to a future quantum computer. With an older copy (26.2.0-beta) the
   transfer is encrypted and paired as before, but is not post-quantum. Nothing has to be paired again.
+- An XFS volume inside BitLocker, VeraCrypt or Core Storage is offered its realtime device too, and a realtime
+  device that is encrypted itself can be picked once it is unlocked.
 - An ext2, ext3 or ext4 volume that keeps its journal on another device can be given that device (right-click,
   Journal device). What waits in the journal then shows, and the volume can be written.
 - A sidebar row shows its folder even while its disk page covers it.

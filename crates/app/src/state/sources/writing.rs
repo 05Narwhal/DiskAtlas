@@ -2231,6 +2231,8 @@ impl Sources {
         };
         matches!(&source.availability, Availability::Unsupported { format } if format.as_str() == "Unknown")
             && source.snapshot.is_none()
+            // Unlocked already, with nothing inside that is recognised.
+            && !self.unlocked_keep.iter().any(|(have, _)| *have == id)
             && self.disk(disk).is_some_and(|disk| {
                 matches!(disk.group, SourceGroup::Disks | SourceGroup::DiskImages) && !disk.optical
             })

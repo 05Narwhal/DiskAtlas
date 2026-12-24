@@ -276,14 +276,9 @@ impl VeraCryptLocked {
         self.area = Some((start, len));
         self
     }
-}
 
-impl crate::fs::LockedVolume for VeraCryptLocked {
-    fn hint(&self) -> Option<String> {
-        None
-    }
-
-    fn unlock(&self, password: &str) -> Result<Arc<dyn FileSystem>> {
+    /// The decrypted data area `password` (a [`VeraSecret`] string) opens. Blocking.
+    fn plain(&self, password: &str) -> Result<Arc<Decrypted>> {
         let secret = VeraSecret::parse(password)?;
         secret.with_credentials(|credentials| {
             let plain = atlas_veracrypt::open(Arc::clone(&self.source))?
@@ -298,8 +293,25 @@ impl crate::fs::LockedVolume for VeraCryptLocked {
             if let Ok(mut cipher) = self.cipher.lock() {
                 *cipher = Some(plain.info().cipher.clone());
             }
-            mount_inside(plain)
+            Ok(plain)
         })
+    }
+}
+
+impl crate::fs::LockedVolume for VeraCryptLocked {
+    fn hint(&self) -> Option<String> {
+        None
+    }
+
+    fn unlock(&self, password: &str) -> Result<Arc<dyn FileSystem>> {
+        mount_inside(self.plain(password)?)
+    }
+
+    fn unlock_payload(&self, password: &str) -> Option<Result<Arc<dyn BlockSource>>> {
+        Some(
+            self.plain(password)
+                .map(|plain| plain as Arc<dyn BlockSource>),
+        )
     }
 
     fn cipher(&self) -> Option<String> {

@@ -2133,6 +2133,9 @@ pub struct Sources {
     seconds: Vec<second_device::SecondDevice>,
     /// The ext journal devices listed, each with the UUID its volume names it by.
     journal_devices: Vec<(SourceId, [u8; 16])>,
+    /// Unlocked volumes with no files of their own, with their decrypted bytes: they hold the
+    /// key, and go when the volume locks or leaves.
+    raw: Vec<(SourceId, Arc<dyn BlockSource>)>,
     /// What unlocked each volume this app unlocked, kept (it holds no secret) so that "Lock" and
     /// a volume that cannot keep reading after writing is turned off can ask for the password again.
     unlocked_keep: Vec<(SourceId, Arc<dyn LockedVolume>)>,
@@ -2495,6 +2498,7 @@ impl Sources {
             locked: Vec::new(),
             seconds: Vec::new(),
             journal_devices: Vec::new(),
+            raw: Vec::new(),
             unlocked_keep: Vec::new(),
             stale_unlockers: Default::default(),
             unlocked_encrypted: Default::default(),
@@ -3742,6 +3746,7 @@ impl Sources {
         self.locked.retain(|(id, _)| !ids.contains(id));
         self.seconds.retain(|second| !ids.contains(&second.volume));
         self.journal_devices.retain(|(id, _)| !ids.contains(id));
+        self.raw.retain(|(id, _)| !ids.contains(id));
         self.through.retain(|(id, _)| !ids.contains(id));
         self.snapshots.retain(|id, _| !ids.contains(id));
         writing::forget(&mut self.writing, &ids);
@@ -3895,9 +3900,10 @@ impl Sources {
     /// (not while writing is on, which must be turned off first).
     pub fn can_lock(&self, id: SourceId) -> bool {
         self.unlocked_keep.iter().any(|(have, _)| *have == id)
-            && self
-                .source(id)
-                .is_some_and(|source| source.availability == Availability::Browsable)
+            && (self.raw.iter().any(|(have, _)| *have == id)
+                || self
+                    .source(id)
+                    .is_some_and(|source| source.availability == Availability::Browsable))
     }
 
     /// The encryption (the container's format: "LUKS", "BitLocker", "Core Storage", "APFS") the
@@ -3956,6 +3962,8 @@ impl Sources {
         self.trash.retain(|(have, _)| *have != id);
         // It holds the decrypted bytes, and with them the key.
         self.seconds.retain(|second| second.volume != id);
+        self.raw.retain(|(have, _)| *have != id);
+        self.journal_devices.retain(|(have, _)| *have != id);
         self.detach_devices(&[id], cx);
         cx.emit(SourcesEvent::Changed);
         cx.emit(SourcesEvent::Replaced {
@@ -4150,6 +4158,17 @@ impl Sources {
         ask.trying = true;
         ask.wrong = false;
         ask.failure = None;
+        // What the row said it was before unlocking names the container in messages.
+        let container = match self
+            .source(id)
+            .and_then(|source| source.format.as_ref())
+            .map(SharedString::as_str)
+        {
+            Some("BitLocker") => "BitLocker",
+            Some("Core Storage") => "Core Storage",
+            Some("VeraCrypt" | writing::VERACRYPT_SYSTEM) => "VeraCrypt",
+            _ => "LUKS",
+        };
         self.unlock_request = self.unlock_request.wrapping_add(1);
         let request = self.unlock_request;
         let fresh = self.fresh_mount(id);
@@ -4177,7 +4196,7 @@ impl Sources {
                         None => locked,
                     };
                     (
-                        disk_atlas_lib::fs::probe::unlock(used.as_ref(), &password),
+                        disk_atlas_lib::fs::probe::unlock(used.as_ref(), &password, container),
                         used,
                     )
                 })
@@ -4236,6 +4255,52 @@ impl Sources {
         cx.notify();
     }
 
+    /// The unlocked volume `id` holds no files: its decrypted bytes are kept, so that it can be
+    /// picked as the second device of another volume.
+    fn add_unlocked_raw(
+        &mut self,
+        id: SourceId,
+        data: Arc<dyn BlockSource>,
+        journal: Option<[u8; 16]>,
+        used: Arc<dyn LockedVolume>,
+        cx: &mut Context<Self>,
+    ) {
+        self.volume_ask = None;
+        self.locked.retain(|(have, _)| *have != id);
+        self.stale_unlockers.remove(&id);
+        self.unlocked_keep.retain(|(have, _)| *have != id);
+        self.unlocked_keep.push((id, used));
+        let through = cached(Arc::clone(&data), &self.cache, "volume").unwrap_or(data);
+        self.raw.retain(|(have, _)| *have != id);
+        self.raw.push((id, through));
+        let Some(source) = self.items.iter_mut().find(|source| source.id == id) else {
+            return;
+        };
+        let label = source.label.clone();
+        let text = if let Some(uuid) = journal {
+            source.availability = Availability::Failed(second_device::JOURNAL_DEVICE_TEXT.into());
+            self.journal_devices.push((id, uuid));
+            format!("\u{201c}{label}\u{201d} is unlocked: it is the journal of an ext volume.")
+        } else {
+            source.availability = Availability::Unsupported {
+                format: "Unknown".into(),
+            };
+            format!(
+                "\u{201c}{label}\u{201d} is unlocked. Disk Atlas does not recognise what is inside."
+            )
+        };
+        cx.emit(SourcesEvent::Notice {
+            text,
+            failed: false,
+        });
+        cx.emit(SourcesEvent::Changed);
+        cx.emit(SourcesEvent::Replaced {
+            old: vec![id],
+            new: Some(id),
+        });
+        cx.notify();
+    }
+
     fn finish_unlock(
         &mut self,
         id: SourceId,
@@ -4254,6 +4319,9 @@ impl Sources {
         };
         match opened {
             Ok(Unlocked::Member(member, bytes)) => self.add_unlocked_member(id, *member, bytes, cx),
+            Ok(Unlocked::Raw { data, journal }) => {
+                self.add_unlocked_raw(id, data, journal, used, cx)
+            }
             Ok(Unlocked::Volume(fs) | Unlocked::Realtime { fs, .. }) => {
                 self.volume_ask = None;
                 if self.locked.iter().any(|(have, _)| *have == id) {

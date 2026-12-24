@@ -399,22 +399,46 @@ pub enum Unlocked {
         /// The size of its realtime section.
         bytes: u64,
     },
+    /// No files of its own: an ext journal device, or data no reader knows, which may be the
+    /// second device of another volume (an XFS realtime device carries no superblock).
+    Raw {
+        /// The decrypted bytes.
+        data: Arc<dyn BlockSource>,
+        /// For an ext journal device: the UUID its volume names it by.
+        journal: Option<[u8; 16]>,
+    },
 }
 
-/// Unlocks `locked` with `password` and says what is inside. Blocking; fails as
-/// [`LockedVolume::unlock`] does.
-pub fn unlock(locked: &dyn LockedVolume, password: &str) -> Result<Unlocked> {
+/// Unlocks `locked`, a `container` ("LUKS", "BitLocker") volume, with `password` and says what is
+/// inside. Blocking; fails as [`LockedVolume::unlock`] does.
+pub fn unlock(locked: &dyn LockedVolume, password: &str, container: &str) -> Result<Unlocked> {
     let Some(payload) = locked.unlock_payload(password) else {
         return locked.unlock(password).map(Unlocked::Volume);
     };
     let payload = payload?;
     let content = probe(&*payload)?;
-    // A device of a Btrfs filesystem over several reads as Btrfs.
+    // A device of a Btrfs filesystem over several reads as Btrfs. Sets are put together from
+    // members inside LUKS only.
     if matches!(content, Content::Unknown | Content::Empty | Content::Btrfs)
         && let Ok(Some(member)) = crate::layer::probe(&payload)
         && (content != Content::Btrfs || matches!(member, crate::layer::Member::Btrfs(_)))
     {
-        return Ok(Unlocked::Member(Box::new(member), payload));
+        if container == "LUKS" {
+            return Ok(Unlocked::Member(Box::new(member), payload));
+        }
+    } else if matches!(content, Content::Unknown | Content::Empty) {
+        return Ok(Unlocked::Raw {
+            data: payload,
+            journal: None,
+        });
+    }
+    if content == Content::Ext
+        && let Ok(Some(uuid)) = atlas_ext::journal_device(&*payload)
+    {
+        return Ok(Unlocked::Raw {
+            data: payload,
+            journal: Some(uuid),
+        });
     }
     if content == Content::Xfs {
         let fs = crate::fs::xfs::mount(Arc::clone(&payload))?;
@@ -427,8 +451,7 @@ pub fn unlock(locked: &dyn LockedVolume, password: &str) -> Result<Unlocked> {
             None => Unlocked::Volume(Arc::new(fs)),
         });
     }
-    // Only LUKS gives out its bytes so far.
-    mount_unlocked(payload, "LUKS").map(Unlocked::Volume)
+    mount_unlocked(payload, container).map(Unlocked::Volume)
 }
 
 /// Probes and mounts what an unlocked `container` ("LUKS", "BitLocker") volume
@@ -991,14 +1014,33 @@ mod tests {
     #[test]
     fn an_unlocked_volume_keeps_what_a_second_device_will_need() {
         // A device of a Btrfs volume of two is a member; one on its own is a volume.
-        let member = unlock(&Holds(atlas_btrfs::test_image::multi("raid1", 1)), "").unwrap();
+        let member = unlock(
+            &Holds(atlas_btrfs::test_image::multi("raid1", 1)),
+            "",
+            "LUKS",
+        )
+        .unwrap();
         assert!(matches!(member, Unlocked::Member(member, _)
             if member.kind() == crate::layer::LayerKind::Btrfs));
-        let alone = unlock(&Holds(atlas_btrfs::test_image::load("tiny")), "").unwrap();
+        let alone = unlock(&Holds(atlas_btrfs::test_image::load("tiny")), "", "LUKS").unwrap();
         assert!(matches!(alone, Unlocked::Volume(_)));
         // XFS with a realtime section keeps its decrypted bytes and the section's size.
         let (data, _) = atlas_xfs::test_image::realtime_images();
-        let opened = unlock(&Holds(data), "").unwrap();
+        let opened = unlock(&Holds(data), "", "BitLocker").unwrap();
         assert!(matches!(opened, Unlocked::Realtime { bytes, .. } if bytes > 0));
+        // Data no reader knows, and an ext journal device, keep their bytes to be picked.
+        for data in [vec![0u8; 1 << 16], vec![0x5A; 1 << 16]] {
+            let opened = unlock(&Holds(Arc::new(MemSource::new(data))), "", "VeraCrypt").unwrap();
+            assert!(matches!(opened, Unlocked::Raw { journal: None, .. }));
+        }
+        let journal = Arc::new(MemSource::new(atlas_ext::test_image::fixture("xjj")));
+        let opened = unlock(&Holds(journal), "", "LUKS").unwrap();
+        assert!(matches!(
+            opened,
+            Unlocked::Raw {
+                journal: Some(_),
+                ..
+            }
+        ));
     }
 }
