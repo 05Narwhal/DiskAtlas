@@ -478,3 +478,32 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 NEXT: N5e
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## N5e: NTFS repair inside a write (2026-12-24)
+
+**Measured first** (copies of Windows-made 128 MiB volumes with faults put in; admin runner, `vhd-only.ps1`; script `X:\disk-atlas-testing\y5-n\chkdsk-n5e.ps1`). Lost clusters, clusters of a file marked free, an in-use record's `$MFT:$BITMAP` bit cleared, bits set for free records, all four, a `$MFTMirr` record altered, an `$MFT` record altered: `chkdsk` 3, `chkdsk /f` 1, `chkdsk` 0 each time; untouched controls 0, 0, 0. `/f` asks only to force a dismount. For the mirror it keeps the `$MFT` copy and rewrites the mirror, whichever of the two was altered.
+
+**Done.**
+- `atlas-ntfs` `write/repair.rs`: with `WriteOptions::repair`, the mount reads every record of `$MFT` and compares what it holds with `$Bitmap` and `$MFT:$BITMAP`. The first write frees what nothing holds and marks what is in use, after the journal has the old bytes. `check::other_problems` decides whether anything else is wrong: then nothing is repaired, and a volume with space in use marked free is refused. A journal that fails skips the repair (and refuses the dangerous case). Clusters BitLocker owns are never freed.
+- **Not repaired, by decision:** `$MFTMirr` (the mount already refuses a mirror that disagrees, and nothing says which copy is right) and system files' clusters marked free (refused as before).
+- App: the journal is given to both NTFS write mounts (`fs/writable.rs`, plain and BitLocker).
+- Crate commits b61ba7b, 4980967, e33a92f, in `atlas-ntfs` `main`. Matrix cell (generated images), README and CHANGELOG with them.
+
+**Proof.**
+- Our check and `chkdsk` on the repaired copies (two bases, five fault cases): clean, 0, 0, 0.
+- Crash cuts, `chkdsk` on each: the first write with its repair is 19 writes, the same new file without one is 16. Cuts 0 to 3 leave the faults the volume had, which `/f` mends. Cuts 4 to 18 match the plain cuts 0 to 15 one for one, in exit codes and findings, on both bases: leaked clusters, unused security descriptors, an orphaned `new.bin`; `/f` mends all. A cut create is not clean on NTFS without `$LogFile` records, repair or not.
+- Fuzz `ntfs_write`, now with a repair journal (and a failing one) and two seeds with wrong maps: 147,521 runs in 601 s, coverage 6,834, no finding. It ran before the BitLocker change, which only acts with reserved ranges; the target sets none.
+- `atlas-ntfs` 364 tests and the capability test; fmt; clippy `-D warnings` (all features and `--lib`).
+
+**Speed** (release, `time_the_repair_scan`, 1 GiB image, 200,000 files, warm cache): a write mount is 13 to 16 ms without the repair's scan and 120 to 123 ms with it, at every mount with a journal. Reading the records and parsing them is one thread.
+
+**Advisor:** one commit-time review; followed (BitLocker's ranges, the cuts compared with plain cuts instead of assumed).
+
+**Open.**
+- unverified: the scan's time on a real disk, cold, with a large `$MFT`; parsing on several threads is the first thing to try if it is slow -> N5f
+- unverified: no repair under BitLocker has been judged by `chkdsk` (only the test that its ranges are kept) -> N5f
+
+```
+NEXT: N5f
+MODEL: sonnet   ADVISOR: opus   EFFORT: medium
+```

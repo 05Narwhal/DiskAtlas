@@ -207,8 +207,16 @@ fn open_hfs_plus(
     Ok(Arc::new(hfsplus::write::mount_writable(target, opts)?))
 }
 
+/// The NTFS writer's options, with the journal that lets it repair ([`crate::fs::repair`]).
+fn ntfs_options(opts: atlas_ntfs::write::WriteOptions) -> atlas_ntfs::write::WriteOptions {
+    match crate::fs::repair::journal() {
+        Some(journal) => opts.with_repair(journal),
+        None => opts,
+    }
+}
+
 fn open_ntfs(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>> {
-    let opts = atlas_ntfs::write::WriteOptions::default();
+    let opts = ntfs_options(atlas_ntfs::write::WriteOptions::default());
     let fs = atlas_ntfs::write::mount_writable(target, opts)?;
     crate::fs::efs::attach_write(&fs);
     Ok(Arc::new(fs))
@@ -632,7 +640,7 @@ pub fn mount_bitlocker_writable(unlocked: UnlockedWritable) -> Result<Arc<dyn Fi
         under_bitlocker: Some(unlocked.reserved),
         ..atlas_ntfs::write::WriteOptions::default()
     };
-    let fs = atlas_ntfs::write::mount_writable(unlocked.target, opts)?;
+    let fs = atlas_ntfs::write::mount_writable(unlocked.target, ntfs_options(opts))?;
     crate::fs::efs::attach_write(&fs);
     Ok(Arc::new(fs))
 }
