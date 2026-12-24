@@ -586,3 +586,9 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 NEXT: N6b
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## N6b (2026-12-24): the two NTFS writer bugs
+
+**Reproduced** (`atlas-ntfs` `write/split_tests.rs`, 4 tests, all failed on the unchanged writer): a cut during a split loses 5 to 12 names or leaves "sub-node outside the allocation"; a cut during an ordinary delete in a deep folder also loses a name (predecessor replacement writes the leaf first).
+
+**Design (with the advisor).** Bug 1: a batch that moves entries between index nodes writes the new tree aside (every dirty block already on disk gets a new VCN, non-resident `$BITMAP` gets new clusters) and the folder record switches to it; blocks then flush then records; leaf-only edits stay in place; a remove on a full volume falls back to in place. Bug 2: `$MFT` grows in proportion to its size (halving down to 64 records when no run is that long), records zeroed in large writes.
