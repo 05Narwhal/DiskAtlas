@@ -17,11 +17,13 @@
 //! bounded log of the changes it has applied, so a client holding a recent
 //! USN can catch up without a new snapshot.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, PoisonError, RwLock};
 
-use disk_atlas_lib::usn::UsnTree;
 use disk_atlas_lib::usn::wire::{VolumeInfo, WireRecord};
+use disk_atlas_lib::usn::{UsnError, UsnTree};
+
+use crate::access::DirAcls;
 
 /// `Error` reply code: the client's `Hello` version is not ours, or no `Hello` came first.
 pub const ERR_VERSION: u16 = 1;
@@ -35,11 +37,45 @@ pub const ERR_INTERNAL: u16 = 4;
 /// Most records the change log keeps per volume; older batches are dropped.
 pub const MAX_LOG_RECORDS: usize = 1 << 20;
 
-/// Changes applied by one poll: where in the journal they start, and their records.
+/// A journal record as the engine read it (the old-name half of a rename is
+/// left out).
+#[derive(Debug, Clone)]
+pub struct Change {
+    /// The entry after the change.
+    pub record: WireRecord,
+    /// The entry's security descriptor changed.
+    pub security: bool,
+}
+
+/// A record in the log.
 #[derive(Debug)]
-struct Batch {
+pub struct Logged {
+    /// What is sent, to a client that may see it.
+    pub record: WireRecord,
+    /// The entry left the folder it was in: a client that may not see where it
+    /// went must still drop it.
+    pub moved: bool,
+}
+
+/// A folder whose visibility may have changed: what it was before.
+#[derive(Debug)]
+pub struct Shifted {
+    /// The folder.
+    pub folder: u128,
+    /// The folder it was in.
+    pub parent: u128,
+    /// Its descriptor's id in [`DirAcls`].
+    pub acl: Option<u32>,
+}
+
+/// Changes applied by one poll: where in the journal they start, and what they were.
+#[derive(Debug)]
+pub struct Batch {
     from: i64,
-    records: Vec<WireRecord>,
+    /// The records.
+    pub records: Vec<Logged>,
+    /// Folders moved or given another descriptor.
+    pub shifted: Vec<Shifted>,
 }
 
 /// One volume's tree and journal position. Changed only under the write lock.
@@ -53,26 +89,89 @@ pub struct VolumeState {
     pub next_usn: i64,
     /// The volume's entries.
     pub tree: UsnTree,
+    /// The folders' security descriptors.
+    pub acls: DirAcls,
     log: VecDeque<Batch>,
     log_records: usize,
 }
 
 impl VolumeState {
     /// A state for a freshly enumerated tree that is current to `next_usn`.
-    pub fn new(root_frn: u128, journal_id: u64, next_usn: i64, tree: UsnTree) -> Self {
+    pub fn new(
+        root_frn: u128,
+        journal_id: u64,
+        next_usn: i64,
+        tree: UsnTree,
+        acls: DirAcls,
+    ) -> Self {
         Self {
             root_frn,
             journal_id,
             next_usn,
             tree,
+            acls,
             log: VecDeque::new(),
             log_records: 0,
         }
     }
 
-    /// Records that the tree now includes the journal up to `to`, with the
-    /// changes that took it there. An empty batch that does not advance is dropped.
-    pub fn push_batch(&mut self, to: i64, records: Vec<WireRecord>) {
+    /// The folders among `changes` whose descriptor must be read before
+    /// [`apply`](Self::apply): new ones, and ones whose security changed.
+    pub fn stale_folders(&self, changes: &[Change]) -> Vec<u128> {
+        let mut folders: Vec<u128> = changes
+            .iter()
+            .filter(|c| c.record.dir && !c.record.deleted)
+            .filter(|c| c.security || self.acls.id_of(c.record.frn).is_none())
+            .map(|c| c.record.frn)
+            .collect();
+        folders.sort_unstable();
+        folders.dedup();
+        folders
+    }
+
+    /// Applies what was read up to journal position `to`. `read` holds the
+    /// descriptors of [`stale_folders`](Self::stale_folders), `None` for one
+    /// that could not be read. On an error the tree is half updated and the
+    /// state must be thrown away.
+    pub fn apply(
+        &mut self,
+        to: i64,
+        changes: Vec<Change>,
+        read: &HashMap<u128, Option<Vec<u8>>>,
+    ) -> Result<(), UsnError> {
+        let mut records = Vec::with_capacity(changes.len());
+        let mut shifted = Vec::new();
+        for Change { record, .. } in changes {
+            let frn = record.frn;
+            let before = self.tree.get(frn).map(|(parent, _, _)| parent);
+            let acl = self.acls.id_of(frn);
+            self.tree.apply_wire(&record)?;
+            let moved = before.is_some_and(|parent| parent != record.parent);
+            if record.deleted {
+                self.acls.remove(frn);
+            } else if record.dir {
+                if let Some(descriptor) = read.get(&frn) {
+                    self.acls.set(frn, descriptor.as_deref());
+                }
+                if let Some(parent) = before
+                    && (moved || acl != self.acls.id_of(frn))
+                {
+                    shifted.push(Shifted {
+                        folder: frn,
+                        parent,
+                        acl,
+                    });
+                }
+            }
+            records.push(Logged { record, moved });
+        }
+        self.push_batch(to, records, shifted);
+        Ok(())
+    }
+
+    /// Logs a batch that took the tree to `to`. An empty one that does not
+    /// advance is dropped.
+    fn push_batch(&mut self, to: i64, records: Vec<Logged>, shifted: Vec<Shifted>) {
         if to <= self.next_usn && records.is_empty() {
             return;
         }
@@ -80,6 +179,7 @@ impl VolumeState {
         self.log.push_back(Batch {
             from: self.next_usn,
             records,
+            shifted,
         });
         self.next_usn = to.max(self.next_usn);
         while self.log_records > MAX_LOG_RECORDS && self.log.len() > 1 {
@@ -89,14 +189,14 @@ impl VolumeState {
         }
     }
 
-    /// The changes after `since_usn` of journal `journal_id`, or `None` when
+    /// The batches after `since_usn` of journal `journal_id`, or `None` when
     /// the log cannot answer: another journal, or a position that is not one
     /// the log starts a batch at (older than the log, or never a boundary).
-    pub fn changes_since(
+    pub fn batches_since(
         &self,
         journal_id: u64,
         since_usn: i64,
-    ) -> Option<impl Iterator<Item = &WireRecord>> {
+    ) -> Option<impl Iterator<Item = &Batch> + Clone> {
         if journal_id != self.journal_id {
             return None;
         }
@@ -105,7 +205,7 @@ impl VolumeState {
         } else {
             self.log.iter().position(|b| b.from == since_usn)?
         };
-        Some(self.log.iter().skip(skip).flat_map(|b| b.records.iter()))
+        Some(self.log.iter().skip(skip))
     }
 }
 

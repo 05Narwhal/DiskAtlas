@@ -72,6 +72,10 @@ fn status(state: ServiceState, exit: ServiceExitCode, hint: Duration) -> Service
 
 /// Pipe first (a squatter on the name is an error), then the workers.
 fn start(stop: &Arc<AtomicBool>) -> Result<Engine, String> {
+    // Without it, a folder that grants SYSTEM nothing stays hidden.
+    if let Err(e) = crate::winacl::enable_privilege("SeBackupPrivilege") {
+        log(&format!("SeBackupPrivilege could not be enabled: {e}"));
+    }
     let service = Arc::new(Service::new());
     pipe::start(&service, stop).map_err(|e| format!("could not create the pipe: {e}"))?;
     Ok(Engine::start(&service, stop))

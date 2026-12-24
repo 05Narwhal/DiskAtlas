@@ -14,23 +14,31 @@
 // See the LICENSE file for the full license text.
 
 //! The indexing loop: one worker thread per local fixed drive that
-//! enumerates the volume, then polls the change journal and applies it.
+//! enumerates the volume, reads every folder's security descriptor, then polls
+//! the change journal and applies it.
 #![allow(unsafe_code)]
 
+use std::collections::HashMap;
+use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use disk_atlas_lib::usn::record::REASON_SECURITY_CHANGE;
 use disk_atlas_lib::usn::wire::WireRecord;
-
-/// `FILE_ATTRIBUTE_HIDDEN`.
-const ATTR_HIDDEN: u32 = 0x2;
 use disk_atlas_lib::usn::{UsnError, UsnTree, Volume};
 use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
 
-use crate::state::{Service, VolumeState};
+use crate::access::{DirAcls, is_metafile};
+use crate::state::{Change, Service, VolumeState};
+use crate::winacl::Descriptors;
+
+/// `FILE_ATTRIBUTE_HIDDEN`.
+const ATTR_HIDDEN: u32 = 0x2;
+/// Most threads one volume reads descriptors on.
+const READERS: usize = 4;
 
 /// How often the journal is read.
 const POLL: Duration = Duration::from_secs(2);
@@ -168,6 +176,38 @@ fn classify(drive: char, what: &str, e: &UsnError) -> Next {
     }
 }
 
+/// The descriptor of each of `folders`, read on a few threads. A folder that
+/// cannot be read is left out, and so stays hidden.
+fn descriptors(drive: char, folders: &[u128], stop: &AtomicBool) -> io::Result<DirAcls> {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(READERS));
+    let share = folders.len().div_ceil(threads).max(1);
+    let read = |part: &[u128]| -> io::Result<DirAcls> {
+        let reader = Descriptors::open(drive)?;
+        let mut acls = DirAcls::default();
+        for &folder in part {
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            acls.set(folder, reader.read(folder).as_deref());
+        }
+        Ok(acls)
+    };
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = folders
+            .chunks(share)
+            .map(|part| scope.spawn(move || read(part)))
+            .collect();
+        let mut all = DirAcls::default();
+        for worker in workers {
+            let part = worker
+                .join()
+                .map_err(|_| io::Error::other("a descriptor reader panicked"))??;
+            all.merge(&part);
+        }
+        Ok(all)
+    })
+}
+
 fn run_volume(drive: char, service: &Service, stop: &AtomicBool) -> Next {
     let vol = match Volume::open(drive) {
         Ok(v) => v,
@@ -183,10 +223,32 @@ fn run_volume(drive: char, service: &Service, stop: &AtomicBool) -> Next {
     if let Err(e) = vol.enumerate(stop, &mut tree) {
         return classify(drive, "enumerate", &e);
     }
-    log(&format!("{drive}: indexed {} entries", tree.len()));
+    let started = Instant::now();
+    let root = vol.root_frn();
+    let mut folders: Vec<u128> = tree.folders().filter(|&f| !is_metafile(f)).collect();
+    folders.push(root);
+    let loaded = descriptors(drive, &folders, stop)
+        .and_then(|acls| Ok((acls, Descriptors::open(drive)?)));
+    let (acls, reader) = match loaded {
+        Ok(loaded) => loaded,
+        Err(e) => {
+            log(&format!("{drive}: reading folder permissions failed, retrying later: {e}"));
+            return Next::Retry;
+        }
+    };
+    if stop.load(Ordering::SeqCst) {
+        return Next::Done;
+    }
+    log(&format!(
+        "{drive}: indexed {} entries, {} of {} folder permissions in {:.1?}",
+        tree.len(),
+        acls.len(),
+        folders.len(),
+        started.elapsed()
+    ));
     service.set(
         drive,
-        VolumeState::new(vol.root_frn(), info.journal_id, info.next_usn, tree),
+        VolumeState::new(root, info.journal_id, info.next_usn, tree, acls),
     );
     loop {
         if !sleep_unless_stopped(POLL, stop) {
@@ -195,31 +257,49 @@ fn run_volume(drive: char, service: &Service, stop: &AtomicBool) -> Next {
         let Some(state) = service.get(drive) else {
             return Next::Resync;
         };
-        let mut st = state.write().unwrap_or_else(PoisonError::into_inner);
-        let (from, journal_id) = (st.next_usn, st.journal_id);
-        let mut batch: Vec<WireRecord> = Vec::new();
-        let VolumeState { tree, .. } = &mut *st;
+        let (from, journal_id) = {
+            let st = state.read().unwrap_or_else(PoisonError::into_inner);
+            (st.next_usn, st.journal_id)
+        };
+        let mut changes = Vec::new();
         let read = vol.read_changes(journal_id, from, stop, &mut |rec| {
-            tree.apply(rec)?;
             if !rec.is_rename_old() {
-                batch.push(WireRecord {
-                    frn: rec.frn,
-                    parent: rec.parent,
-                    name: rec.name(),
-                    dir: rec.is_dir(),
-                    deleted: rec.is_delete(),
-                    hidden: rec.attributes & ATTR_HIDDEN != 0,
+                changes.push(Change {
+                    record: WireRecord {
+                        frn: rec.frn,
+                        parent: rec.parent,
+                        name: rec.name(),
+                        dir: rec.is_dir(),
+                        deleted: rec.is_delete(),
+                        hidden: rec.attributes & ATTR_HIDDEN != 0,
+                    },
+                    security: rec.reason & REASON_SECURITY_CHANGE != 0,
                 });
             }
             Ok(())
         });
-        match read {
-            Ok(to) => st.push_batch(to, batch),
-            // The tree may be half updated: it is rebuilt from scratch.
-            Err(e) => {
-                drop(st);
-                return classify(drive, "read journal", &e);
-            }
+        let to = match read {
+            Ok(to) => to,
+            Err(e) => return classify(drive, "read journal", &e),
+        };
+        // Read before the batch is published, so no client is told about a
+        // folder's contents before its permissions are known. Only this thread
+        // changes the state, so nothing moves in between.
+        let stale = state
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .stale_folders(&changes);
+        let fresh: HashMap<u128, Option<Vec<u8>>> = stale
+            .into_iter()
+            .map(|folder| (folder, reader.read(folder)))
+            .collect();
+        let applied = state
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .apply(to, changes, &fresh);
+        // The tree may be half updated: it is rebuilt from scratch.
+        if let Err(e) = applied {
+            return classify(drive, "apply journal", &e);
         }
     }
 }

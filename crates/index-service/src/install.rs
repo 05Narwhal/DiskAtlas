@@ -15,17 +15,54 @@
 
 //! `install` and `uninstall`: register or remove the auto-start service.
 //! Run elevated.
+//!
+//! The service has to be LocalSystem, the only account that can open a volume
+//! without being made an administrator by hand, so `install` takes away what
+//! it does not need: a write-restricted token (service SID type
+//! `Restricted`: it can write only where the service's own SID, `Everyone` or
+//! the write-restricted SID is granted), two privileges ([`PRIVILEGES`]) and
+//! a log folder of its own that users cannot write to.
 
 use std::ffi::OsString;
+use std::io;
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Component, Path, PathBuf};
+use std::ptr::{null, null_mut};
 use std::time::Duration;
 
 use windows_service::service::{
-    ServiceAccess, ServiceErrorControl, ServiceInfo, ServiceStartType, ServiceState, ServiceType,
+    ServiceAccess, ServiceErrorControl, ServiceInfo, ServiceSidType, ServiceStartType,
+    ServiceState, ServiceType,
 };
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
+use windows_sys::Win32::Foundation::{HLOCAL, INVALID_HANDLE_VALUE, LocalFree};
+use windows_sys::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+use windows_sys::Win32::Security::{
+    DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+    PSECURITY_DESCRIPTOR, SetKernelObjectSecurity,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_DIRECTORY,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle, OPEN_EXISTING, READ_CONTROL,
+    WRITE_DAC, WRITE_OWNER,
+};
+use windows_sys::Win32::System::Services::{
+    ChangeServiceConfig2W, CloseServiceHandle, OpenSCManagerW, OpenServiceW, SC_HANDLE,
+    SC_MANAGER_CONNECT, SERVICE_CHANGE_CONFIG, SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO,
+    SERVICE_REQUIRED_PRIVILEGES_INFOW,
+};
 
+use crate::logfile::log_path;
+use crate::pipe::SERVICE_SID;
 use crate::service::SERVICE_NAME;
+
+/// All the service's token keeps: traverse checking is bypassed as for any
+/// user, and folder permissions can be read where SYSTEM is not granted.
+pub const PRIVILEGES: [&str; 2] = ["SeChangeNotifyPrivilege", "SeBackupPrivilege"];
 
 const ERROR_SERVICE_DOES_NOT_EXIST: i32 = 1060;
 const ERROR_SERVICE_ALREADY_RUNNING: i32 = 1056;
@@ -106,6 +143,163 @@ fn wait_for(
     Ok(scm("query service", service.query_status())?.current_state == want)
 }
 
+fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
+    s.encode_wide().chain(std::iter::once(0)).collect()
+}
+
+/// A service manager handle, closed on drop.
+struct Scm(SC_HANDLE);
+
+impl Scm {
+    #[allow(unsafe_code)]
+    fn new(h: SC_HANDLE) -> io::Result<Self> {
+        if h.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(h))
+    }
+}
+
+impl Drop for Scm {
+    #[allow(unsafe_code)]
+    fn drop(&mut self) {
+        // SAFETY: the handle came from a successful open and is closed once.
+        unsafe { CloseServiceHandle(self.0) };
+    }
+}
+
+/// Takes every other privilege out of the service's token.
+#[allow(unsafe_code)]
+fn require_privileges() -> io::Result<()> {
+    // SAFETY: null machine and database names mean this machine's active one.
+    let manager = Scm::new(unsafe { OpenSCManagerW(null(), null(), SC_MANAGER_CONNECT) })?;
+    let name = wide(SERVICE_NAME.as_ref());
+    // SAFETY: `manager` is open and `name` is NUL-terminated.
+    let service =
+        Scm::new(unsafe { OpenServiceW(manager.0, name.as_ptr(), SERVICE_CHANGE_CONFIG) })?;
+    // A list of NUL-terminated names ending in an empty one.
+    let mut list: Vec<u16> = PRIVILEGES
+        .iter()
+        .flat_map(|p| p.encode_utf16().chain(std::iter::once(0)))
+        .chain(std::iter::once(0))
+        .collect();
+    let info = SERVICE_REQUIRED_PRIVILEGES_INFOW {
+        pmszRequiredPrivileges: list.as_mut_ptr(),
+    };
+    // SAFETY: `info` and the list it points at outlive the call.
+    let ok = unsafe {
+        ChangeServiceConfig2W(
+            service.0,
+            SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO,
+            std::ptr::from_ref(&info).cast(),
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Owner Administrators; SYSTEM and Administrators everything, the service may
+/// write, users may read. Nothing is inherited from above.
+fn folder_sddl() -> String {
+    format!(
+        "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;{SERVICE_SID})(A;OICI;0x1200a9;;;BU)"
+    )
+}
+
+/// Creates `dir` if needed and gives it [`folder_sddl`]. `%ProgramData%` lets
+/// any user create a folder, so one that is there already may be a user's: a
+/// link is refused, and the check and the change are on the same handle.
+#[allow(unsafe_code)]
+fn secure_folder(dir: &Path) -> io::Result<()> {
+    match std::fs::create_dir(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    let path = wide(dir.as_os_str());
+    // SAFETY: `path` is NUL-terminated; null attributes and template are allowed.
+    let h = unsafe {
+        CreateFileW(
+            path.as_ptr(),
+            READ_CONTROL | WRITE_DAC | WRITE_OWNER,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            null_mut(),
+        )
+    };
+    if h == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `h` is a fresh valid handle that nothing else owns.
+    let folder = unsafe { OwnedHandle::from_raw_handle(h) };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: `folder` is open and `info` is a local of the size written.
+    if unsafe { GetFileInformationByHandle(folder.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0
+    {
+        return Err(io::Error::other("it is a link or not a folder"));
+    }
+    let sddl = wide(folder_sddl().as_ref());
+    let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+    // SAFETY: `sddl` is NUL-terminated; `sd` receives a LocalAlloc'd descriptor.
+    let ok = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut sd,
+            null_mut(),
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `folder` has WRITE_DAC and WRITE_OWNER; `sd` is a valid descriptor.
+    let ok = unsafe {
+        SetKernelObjectSecurity(
+            folder.as_raw_handle(),
+            OWNER_SECURITY_INFORMATION
+                | DACL_SECURITY_INFORMATION
+                | PROTECTED_DACL_SECURITY_INFORMATION,
+            sd,
+        )
+    };
+    let result = if ok == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    };
+    // SAFETY: allocated by the conversion above, freed once.
+    unsafe { LocalFree(sd as HLOCAL) };
+    result
+}
+
+/// The service's log folder and the one above it, and no log left from
+/// before: an old file keeps its old permissions, which the service's token
+/// may not write through.
+fn prepare_log_folder() -> Result<(), String> {
+    let log = log_path();
+    let logs = log.parent().ok_or("the log has no folder")?;
+    let top = logs.parent().ok_or("the log folder has no parent")?;
+    for dir in [top, logs] {
+        secure_folder(dir).map_err(|e| format!("could not secure {}: {e}", dir.display()))?;
+    }
+    for name in ["index-service.log", "index-service.log.old"] {
+        match std::fs::remove_file(logs.join(name)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("could not remove the old {name}: {e}")),
+        }
+    }
+    Ok(())
+}
+
 /// Creates the service, or updates an existing one to the same settings, then starts it and
 /// waits up to 10 seconds for Running (reported, not an error, if it does not get there).
 /// Idempotent. Refuses an exe outside Program Files unless `allow_any_path`.
@@ -137,9 +331,19 @@ pub fn install(allow_any_path: bool) -> Result<(), String> {
             ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE,
         ),
     )?;
-    let access = ServiceAccess::CHANGE_CONFIG | ServiceAccess::QUERY_STATUS | ServiceAccess::START;
+    let access = ServiceAccess::CHANGE_CONFIG
+        | ServiceAccess::QUERY_STATUS
+        | ServiceAccess::START
+        | ServiceAccess::STOP;
     let service = match manager.open_service(SERVICE_NAME, access) {
         Ok(service) => {
+            // A running one keeps its old program and token until it restarts.
+            if scm("query service", service.query_status())?.current_state != ServiceState::Stopped {
+                let _ = service.stop();
+                if !wait_for(&service, ServiceState::Stopped)? {
+                    return Err("the running service did not stop within 10 seconds".into());
+                }
+            }
             scm("update service", service.change_config(&info))?;
             service
         }
@@ -147,6 +351,12 @@ pub fn install(allow_any_path: bool) -> Result<(), String> {
         Err(e) => return Err(scm::<()>("open service", Err(e)).unwrap_err()),
     };
     scm("set description", service.set_description(DESCRIPTION))?;
+    scm(
+        "restrict the service's token",
+        service.set_config_service_sid_info(ServiceSidType::Restricted),
+    )?;
+    require_privileges().map_err(|e| format!("limit the service's privileges: {e}"))?;
+    prepare_log_folder()?;
     match service.start::<&str>(&[]) {
         Ok(()) => {}
         Err(e) if is_already_running(&e) => {}
@@ -196,6 +406,18 @@ pub fn uninstall() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_service_sid_is_the_one_windows_derives_from_the_name() {
+        let shown = std::process::Command::new("sc.exe")
+            .args(["showsid", SERVICE_NAME])
+            .output()
+            .unwrap();
+        let shown = String::from_utf8_lossy(&shown.stdout);
+        assert!(shown.contains(SERVICE_SID), "{shown}");
+        assert!(crate::pipe::PIPE_SDDL.contains(SERVICE_SID));
+        assert!(folder_sddl().contains(SERVICE_SID));
+    }
 
     #[test]
     fn program_files_is_accepted_and_a_user_folder_refused_ignoring_case() {

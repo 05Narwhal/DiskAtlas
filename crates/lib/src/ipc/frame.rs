@@ -82,6 +82,15 @@ fn read_up_to<R: Read + ?Sized>(r: &mut R, buf: &mut [u8]) -> io::Result<usize> 
 /// Memory is allocated only after the length passed its check, and grows as
 /// bytes actually arrive.
 pub fn read_frame<R: Read + ?Sized>(r: &mut R) -> Result<Option<Frame>, ProtocolError> {
+    read_frame_capped(r, MAX_FRAME)
+}
+
+/// [`read_frame`] for a reader that knows its messages are small: a length over
+/// `max_len` (or over [`MAX_FRAME`]) is refused before any payload is read.
+pub fn read_frame_capped<R: Read + ?Sized>(
+    r: &mut R,
+    max_len: u32,
+) -> Result<Option<Frame>, ProtocolError> {
     let mut len_bytes = [0u8; 4];
     match read_up_to(r, &mut len_bytes)? {
         0 => return Ok(None),
@@ -89,7 +98,7 @@ pub fn read_frame<R: Read + ?Sized>(r: &mut R) -> Result<Option<Frame>, Protocol
         _ => return Err(ProtocolError::UnexpectedEof),
     }
     let len = u32::from_le_bytes(len_bytes);
-    if !(FRAME_HEADER_REST..=MAX_FRAME).contains(&len) {
+    if !(FRAME_HEADER_REST..=max_len.min(MAX_FRAME)).contains(&len) {
         return Err(ProtocolError::BadLength(len));
     }
     let mut head = [0u8; 8];

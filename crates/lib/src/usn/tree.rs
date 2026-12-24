@@ -227,6 +227,11 @@ impl UsnTree {
         true
     }
 
+    /// The reference number of every folder held, in no order.
+    pub fn folders(&self) -> impl Iterator<Item = u128> + '_ {
+        self.slots.iter().filter(|s| s.live && s.dir).map(|s| s.frn)
+    }
+
     /// The entry for `frn`: parent, name, is a folder.
     pub fn get(&self, frn: u128) -> Option<(u128, &str, bool)> {
         let s = self.slots.get(*self.map.get(&frn)? as usize)?;

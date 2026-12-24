@@ -33,7 +33,7 @@ const ATTR_REPARSE_POINT: u32 = 0x400;
 static SINK: OnceLock<Mutex<File>> = OnceLock::new();
 
 /// `%ProgramData%\DiskAtlas\logs\index-service.log`.
-fn log_path() -> PathBuf {
+pub fn log_path() -> PathBuf {
     let base = std::env::var_os("ProgramData")
         .map_or_else(|| PathBuf::from(r"C:\ProgramData"), PathBuf::from);
     base.join("DiskAtlas")
@@ -73,6 +73,9 @@ fn open(path: &Path) -> io::Result<File> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
         refuse_reparse_point(dir)?;
+        if let Some(top) = dir.parent() {
+            refuse_reparse_point(top)?;
+        }
     }
     refuse_reparse_point(path)?;
     rotate_if_large(path, MAX_BYTES)?;

@@ -32,7 +32,7 @@ mod messages;
 pub(crate) use client::write_aligned;
 pub use client::{Closer, HelperSession, RemoteDevice, RemoteTarget};
 pub use codec::{Decoder, Encoder};
-pub use frame::{Frame, read_frame, write_frame};
+pub use frame::{Frame, read_frame, read_frame_capped, write_frame};
 pub use messages::{
     CloseDeviceRequest, Device, ErrorPayload, FlushDeviceRequest, Hello, OpenDeviceReply,
     OpenDeviceRequest, OpenDeviceWritableRequest, ReadDeviceRequest, WriteDeviceRequest,

@@ -15,11 +15,15 @@
 
 //! The Disk Atlas index service (`disk-atlas-index`): keeps an index of each
 //! local NTFS drive from its change journal and serves it to the app on the
-//! named pipe `\\.\pipe\DiskAtlasIndex`. Runs as LocalSystem; read-only.
+//! named pipe `\\.\pipe\DiskAtlasIndex`. Read-only, and each client is told
+//! only the names its own account may list. Runs as LocalSystem
+//! with a write-restricted token and two privileges.
 //!
 //! Forms: `install`, `uninstall`, `run` (the service dispatcher) and
 //! `console` (the same loop in the foreground, Ctrl+C to stop).
 
+#[cfg(windows)]
+mod access;
 #[cfg(windows)]
 mod engine;
 #[cfg(windows)]
@@ -34,6 +38,8 @@ mod service;
 mod session;
 #[cfg(windows)]
 mod state;
+#[cfg(windows)]
+mod winacl;
 
 use std::process::ExitCode;
 

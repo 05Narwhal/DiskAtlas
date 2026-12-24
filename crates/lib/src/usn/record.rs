@@ -32,6 +32,8 @@
 pub const ATTR_DIRECTORY: u32 = 0x10;
 /// `USN_REASON_FILE_DELETE`.
 pub const REASON_FILE_DELETE: u32 = 0x0000_0200;
+/// `USN_REASON_SECURITY_CHANGE`: the entry's security descriptor changed.
+pub const REASON_SECURITY_CHANGE: u32 = 0x0000_0800;
 /// `USN_REASON_RENAME_OLD_NAME`.
 pub const REASON_RENAME_OLD_NAME: u32 = 0x0000_1000;
 

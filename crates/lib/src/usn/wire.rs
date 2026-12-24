@@ -25,7 +25,8 @@
 use std::io::{Read, Write};
 
 use crate::ipc::{
-    Decoder, Encoder, FLAG_ERROR, FLAG_REPLY, ProtocolError, read_frame, write_frame,
+    Decoder, Encoder, FLAG_ERROR, FLAG_REPLY, FRAME_HEADER_REST, ProtocolError, read_frame,
+    read_frame_capped, write_frame,
 };
 
 use super::{MAX_ENTRIES, MAX_NAME_UNITS};
@@ -36,6 +37,8 @@ pub const WIRE_VERSION: u8 = 2;
 pub const MAX_CHUNK_PAYLOAD: usize = 1024 * 1024;
 /// Most records in one `Chunk`.
 pub const MAX_CHUNK_RECORDS: usize = 32 * 1024;
+/// Largest payload of a request: the longest (`Changes`) takes 17 bytes.
+pub const MAX_REQUEST_PAYLOAD: u32 = 32;
 /// Most volumes in a `Volumes` reply: one per drive letter.
 pub const MAX_VOLUMES: usize = 26;
 /// Longest `Error` message, in bytes.
@@ -398,7 +401,7 @@ pub fn write_reply<W: Write + ?Sized>(w: &mut W, id: u32, r: &Reply) -> Result<(
 
 /// Reads one request; `Ok(None)` at a clean end of stream.
 pub fn read_request<R: Read + ?Sized>(r: &mut R) -> Result<Option<(u32, Request)>, ProtocolError> {
-    match read_frame(r)? {
+    match read_frame_capped(r, FRAME_HEADER_REST + MAX_REQUEST_PAYLOAD)? {
         None => Ok(None),
         Some(f) => Ok(Some((f.id, Request::decode(f.kind, f.flags, &f.payload)?))),
     }
