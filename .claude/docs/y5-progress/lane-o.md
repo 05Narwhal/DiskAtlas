@@ -150,3 +150,41 @@ Merged into `dev` (fast-forward).
 NEXT: BG5
 MODEL: sonnet   ADVISOR: opus   EFFORT: medium
 ```
+
+## BG5 (row B5 of `.claude/docs/y6/lane-b.md`): DONE 2026-12-24, not deployed
+
+The website, `Websites\Vite\disk-atlas-website`: branch `y6-b-website` from its `main`, worktree
+`Websites\Vite\disk-atlas-website-y6b` (its `node_modules` junction is removed). Not merged, not pushed
+(manager: deploys wait for Julian). Screenshots, traces and the two scripts: `X:\disk-atlas-testing\y5-o\bg5\`.
+
+**(a) "Every format, one window" cut off (`599e770`).** Reproduced on `main`: the long lead left the pinned
+one-screen scene too little room, so window and ring ran off the bottom at phone, landscape, laptop and full-HD
+sizes. The section may now be taller than the screen and pins by its bottom edge; window and ring size from the
+screen height; the copy is wider from `md` up; the page snap rests on the section's top too. On screens too short
+for both, the copy scrolls up before the ring turns. Checked at nine sizes from 360x640 to 2560x1330.
+
+**(b) Phone scrolling (`7952ce9`).** Measured first. The formats ring (45 chips and 45 hidden hover pins in 3D)
+was re-layered on every frame of a scroll anywhere on the page. It is now composited only near its section, and
+touch screens drop the pins. Phone viewport, CPU x4, desktop GPU, medians of 3, before -> after, ms per frame:
+formats 24.6 -> 19.2, platter 39.3 -> 26.1, closing section 26.7 -> 18.6 (layers there 111 -> 55).
+`yarn build`, lint and 217 tests pass.
+
+**Open.**
+- missing: deploy the cut-off fix now or with 26.2.0? Skipped, not decided (`e12241851329bd`). Recommended: now; `main` (live) has the cut-off and the two commits do not depend on the release -> Julian
+- missing: `release-26.2.0` of the website and `y6-b-website` both start from `main`; whichever ships second needs a rebase (`graphify update .` too, not run on `y6-b-website`) -> manager
+- unverified: scrolling on a real phone; the numbers are emulated -> Julian
+- missing: Julian's choice of signing option (recommended: SignPath Foundation; Certum if refused); after it, steps 1 to 7 of `signing.md` -> manager (for Julian)
+- unverified: `gh` still lists no GitHub release for `05Narwhal/DiskAtlas`; SignPath needs a published one -> manager
+- unverified: macOS build of `atlas-hop` with `aws-lc-rs` -> Z
+- missing: `atlas-hop` needs a new version before it is next published (manager `e12241709466c8`); RL1's merge touches `Cargo.toml` next to these lines -> Z
+- missing: rebasing `release-26.2.0-beta` onto `dev` must drop the Hop lines of CHANGELOG and THIRD-PARTY and regenerate the lock (manager `e12241738440b6`) -> RL1
+- unverified: "Copy as path" pasted from a running window (only `quoted_path` is unit-tested) -> T
+- unverified: a disk event arriving while the bin is still being read, in the app -> T
+- missing: one bin item Windows cannot describe fails the whole listing (`trash` 5.3 `list`): needs our own enumerator for `recycle.rs`, `undo.rs`, `host_job.rs`, `com_thread.rs`; skipped items counted and said -> manager
+- missing: with the bin open the storage bar, breadcrumb and preview pane still describe the folder; breadcrumb, path field and the pipe's `open` of the folder shown do not leave the bin either -> manager
+- missing: Linux: `atlas-hop` `damaged_state_is_never_trusted` races; fails on the old `main` too -> manager
+- missing: flaky `state::hfs_writer::tests::big_jobs_on_an_apfs_volume_commit_once_not_per_item` (from BG2) -> manager
+- unverified: Julian's real Recycle Bin holds 64 items (probably a lane's test), not touched -> manager
+- missing: BG3 moved to Y6's new setup (manager); BG7 and BG8 were waiting on it -> manager
+
+Lane O is done.
