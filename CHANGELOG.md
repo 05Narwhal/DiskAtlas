@@ -20,6 +20,13 @@ the release notes.
   Journal device). What waits in the journal then shows, and the volume can be written.
 - A sidebar row shows its folder even while its disk page covers it.
 
+### Fixed
+
+- Writing is not turned on for a volume while a copy is reading from it, so a delete or a new write cannot
+  take blocks the copy has not read yet and hand it another file's bytes.
+- F2FS: removing or replacing a compressed file that Linux had preallocated (`fallocate`) no longer leaves
+  the volume's block count wrong, and such a volume is no longer called damaged.
+
 ## [26.2.0-beta] - unreleased
 
 This release fixes faults in 26.1.0-beta that can lose data or show file names to other users. Please update.

@@ -2326,7 +2326,9 @@ impl Sources {
     /// Turns writing on for `id`, after the user said yes. The open runs on the background
     /// executor; on a refusal the volume stays as it was and the footer says why.
     pub fn enable_writing(&mut self, id: SourceId, cx: &mut Context<Self>) {
-        if self.write_offer(id, cx) != Some(WriteOffer::Enable) {
+        if self.write_offer(id, cx) != Some(WriteOffer::Enable)
+            || self.refused_while_reading(id, cx)
+        {
             return;
         }
         if self.disc_of(id).is_some() {
@@ -2413,6 +2415,32 @@ impl Sources {
         .detach();
     }
 
+    /// True when a job reads from `id`, or from a volume that would share its writer; the
+    /// footer then says so. That job's mount is not the writer's, so the writer would not know
+    /// what it holds and could reuse the blocks it has yet to read.
+    fn refused_while_reading(&mut self, id: SourceId, cx: &mut Context<Self>) -> bool {
+        let reading = self
+            .apfs_siblings(id)
+            .iter()
+            .map(|(sibling, _)| *sibling)
+            .chain([id])
+            .filter_map(|one| self.source(one))
+            .any(|source| ReadHold::held(&source.fs));
+        if reading {
+            let label = self.source(id).map(|source| source.label.clone());
+            cx.emit(SourcesEvent::Notice {
+                text: format!(
+                    "Could not enable writing to \u{201c}{}\u{201d}: a copy is reading from it. \
+                     Turn writing on when it has finished, or cancel it.",
+                    label.unwrap_or_default()
+                ),
+                failed: true,
+            });
+            cx.notify();
+        }
+        reading
+    }
+
     /// Opens the BitLocker volume `id` for writing with the password the strip collected.
     pub(super) fn submit_write_password(
         &mut self,
@@ -2436,6 +2464,11 @@ impl Sources {
             cx.notify();
             return;
         };
+        // A job may have started since the question.
+        if self.refused_while_reading(id, cx) {
+            self.volume_ask = None;
+            return;
+        }
         if let Some(ask) = self.volume_ask.as_mut() {
             ask.trying = true;
         }
@@ -2550,6 +2583,7 @@ impl Sources {
             return;
         };
         let label = source.label.clone();
+        ReadHold::carry(&source.fs, &fs);
         source.fs = Arc::clone(&fs);
         // One timer serves every NTFS volume under write.
         let first_ntfs = closes_when_idle(content) && self.ntfs_writers().is_empty();
@@ -2763,6 +2797,7 @@ impl Sources {
         };
         let label = source.label.clone();
         if let Some(fs) = &fs {
+            ReadHold::carry(&source.fs, fs);
             source.fs = Arc::clone(fs);
             // Before the writing goes: a SquashFS or cramfs view's windows are found again by name.
             self.swap_fs_in_windows(id, fs, cx);
@@ -3002,6 +3037,7 @@ impl Sources {
             self.apfs_containers.insert(key, Arc::clone(&handle));
         }
         if let Some(source) = self.items.iter_mut().find(|source| source.id == id) {
+            ReadHold::carry(&source.fs, &fs);
             source.fs = Arc::clone(&fs);
         }
         let label = self
@@ -3023,6 +3059,7 @@ impl Sources {
         self.swap_fs_in_windows(id, &fs, cx);
         for (sibling, view) in siblings {
             if let Some(source) = self.items.iter_mut().find(|source| source.id == sibling) {
+                ReadHold::carry(&source.fs, &view);
                 source.fs = Arc::clone(&view);
                 ContainerHandle::unlocked(&handle.siblings).push(sibling);
                 self.swap_fs_in_windows(sibling, &view, cx);
@@ -3234,6 +3271,7 @@ impl Sources {
     /// Gives the source `id` the filesystem `fs` and points its windows at it.
     fn put_fs(&mut self, id: SourceId, fs: Arc<dyn FileSystem>, cx: &mut Context<Self>) {
         if let Some(source) = self.items.iter_mut().find(|source| source.id == id) {
+            ReadHold::carry(&source.fs, &fs);
             source.fs = Arc::clone(&fs);
             self.swap_fs_in_windows(id, &fs, cx);
         }

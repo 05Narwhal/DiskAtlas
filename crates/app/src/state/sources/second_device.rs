@@ -32,6 +32,7 @@ use super::sets;
 use super::writing::{WriteTarget, open_disk_read};
 use super::{Availability, Disk, DiskId, SourceId, SourceKind, Sources, SourcesEvent, cached};
 use crate::state::device_access::DeviceAccess;
+use crate::state::hfs_writer::ReadHold;
 use disk_atlas_lib::ipc::HelperSession;
 
 /// What the row of an ext journal device says in place of files.
@@ -353,6 +354,7 @@ impl Sources {
             fs
         };
         let source = self.items.iter_mut().find(|source| source.id == id)?;
+        ReadHold::carry(&source.fs, &fs);
         source.fs = Arc::clone(&fs);
         let label = source.label.clone();
         self.swap_fs_in_windows(id, &fs, cx);

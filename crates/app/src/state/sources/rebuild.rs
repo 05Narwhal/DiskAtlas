@@ -29,6 +29,7 @@ use super::writing::{WriteTarget, reopen_read_only, write_error_text};
 use super::{
     Arc, Content, Context, FileSystem, PortableWriter, SourceId, SourceKind, Sources, SourcesEvent,
 };
+use crate::state::hfs_writer::ReadHold;
 
 /// Why the image of `target` cannot be rebuilt, before the question: only a raw image file
 /// that is the volume and nothing else (a rebuild writes a bare image over the file, which
@@ -427,6 +428,7 @@ impl Sources {
         writing.rebuild = Some(view);
         let mut disk = None;
         if let Some(source) = self.items.iter_mut().find(|source| source.id == id) {
+            ReadHold::carry(&source.fs, &fs);
             source.fs = Arc::clone(&fs);
             // The volume is the whole image file (`refusal`), which has a new length.
             if let SourceKind::Volume {

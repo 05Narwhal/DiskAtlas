@@ -26,7 +26,7 @@ use std::fs::File;
 use std::io::BufReader;
 use std::ops::ControlFlow;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant};
 
@@ -84,8 +84,11 @@ pub struct RefusedName {
 /// volume mounted again (writing turned on) still has.
 type Reading = (usize, Option<[u8; 16]>);
 
-/// The volumes running copies read from. See [`ReadHold`].
-static READING: Mutex<Vec<Reading>> = Mutex::new(Vec::new());
+/// The volumes running copies read from, each under its hold's number. See [`ReadHold`].
+static READING: Mutex<Vec<(u64, Reading)>> = Mutex::new(Vec::new());
+
+/// The number the next hold gets.
+static NEXT_HOLD: AtomicU64 = AtomicU64::new(0);
 
 fn reading_key(fs: &Arc<dyn FileSystem>) -> Reading {
     (
@@ -96,17 +99,18 @@ fn reading_key(fs: &Arc<dyn FileSystem>) -> Reading {
 
 /// Held by a job for as long as it reads rows of `fs`. A delete on that volume meanwhile would
 /// free blocks the copy has not read yet and let the next write reuse them: the copy would take
-/// another file's bytes and its check would still pass. So [`HfsWriter`] refuses to delete.
-pub struct ReadHold(Reading);
+/// another file's bytes and its check would still pass. So [`HfsWriter`] refuses to delete, and
+/// writing is not turned on for a volume a job reads from.
+pub struct ReadHold(u64);
 
 impl ReadHold {
     pub fn new(fs: &Arc<dyn FileSystem>) -> Self {
-        let key = reading_key(fs);
+        let hold = NEXT_HOLD.fetch_add(1, Ordering::Relaxed);
         READING
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(key);
-        Self(key)
+            .push((hold, reading_key(fs)));
+        Self(hold)
     }
 
     /// True while a job reads from `fs`, or from its volume mounted before.
@@ -116,14 +120,30 @@ impl ReadHold {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
-            .any(|&(other, other_id)| other == mount || (id.is_some() && other_id == id))
+            .any(|&(_, (other, other_id))| other == mount || (id.is_some() && other_id == id))
+    }
+
+    /// Moves the holds on `old` to `new`, when a row's volume is mounted again. A job that
+    /// started on the old mount still counts, also on a format whose mounts have no id.
+    pub(crate) fn carry(old: &Arc<dyn FileSystem>, new: &Arc<dyn FileSystem>) {
+        let (from, _) = reading_key(old);
+        let to = reading_key(new);
+        for (_, key) in READING
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter_mut()
+        {
+            if key.0 == from {
+                *key = (to.0, to.1.or(key.1));
+            }
+        }
     }
 }
 
 impl Drop for ReadHold {
     fn drop(&mut self) {
         let mut reading = READING.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(at) = reading.iter().position(|key| *key == self.0) {
+        if let Some(at) = reading.iter().position(|(hold, _)| *hold == self.0) {
             reading.swap_remove(at);
         }
     }
@@ -3452,6 +3472,22 @@ mod tests {
         drop(reading);
         w.delete_in(root, &[(file, "held".to_owned())]).unwrap();
         assert_eq!(fs.lookup(root, "held").unwrap(), None);
+    }
+
+    /// Turning writing on mounts the volume again: a job that started before still counts.
+    #[test]
+    fn a_read_hold_follows_its_volume_to_a_new_mount() {
+        let mount = || -> Arc<dyn FileSystem> {
+            Arc::new(disk_atlas_lib::fs::native::NativeFs::new(std::env::temp_dir(), "t").unwrap())
+        };
+        let (before, after) = (mount(), mount());
+        assert!(before.identity().is_none());
+        let reading = ReadHold::new(&before);
+        assert!(!ReadHold::held(&after));
+        ReadHold::carry(&before, &after);
+        assert!(ReadHold::held(&after));
+        drop(reading);
+        assert!(!ReadHold::held(&after));
     }
 
     #[test]
