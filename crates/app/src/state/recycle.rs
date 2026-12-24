@@ -204,8 +204,8 @@ mod system {
     }
 
     /// The size of one item. On Windows the item's id is its `$R` file or folder, so the
-    /// filesystem answers in microseconds; asking the shell takes milliseconds an item, which
-    /// left a big bin blank for tens of seconds (Y6 BG2).
+    /// filesystem answers in microseconds; asking the shell takes milliseconds an item (3,039
+    /// items: 13.7 s of shell lookups on top of 2.9 s of listing; 2.7 s in all now, Y6 BG2).
     fn size_of(item: &trash::TrashItem) -> BinSize {
         #[cfg(windows)]
         if let Some(size) = super::size_on_disk(std::path::Path::new(&item.id)) {
