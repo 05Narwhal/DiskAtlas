@@ -753,6 +753,9 @@ fn journal_text(state: &JournalState) -> String {
         } => format!(
             "replayed {transactions} transactions in memory (stopped early: {stopped_early})"
         ),
+        JournalState::ReplayedChanges { redone, undone } => {
+            format!("replayed {redone} changes in memory ({undone} taken back)")
+        }
         JournalState::NotReplayed { reason } => format!("not replayed: {reason}"),
         _ => format!("{state:?}"),
     }

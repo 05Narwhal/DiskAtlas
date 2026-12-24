@@ -222,6 +222,14 @@ fn transactions(count: u32) -> String {
     }
 }
 
+fn changes(count: u32) -> String {
+    if count == 1 {
+        "1 change".to_string()
+    } else {
+        format!("{} changes", format::grouped(u64::from(count)))
+    }
+}
+
 /// The Journal row's text: what mounting did with the volume's journal. `None` for an outcome
 /// this version does not know how to word.
 pub fn journal_text(state: &JournalState) -> Option<String> {
@@ -247,6 +255,14 @@ pub fn journal_text(state: &JournalState) -> Option<String> {
         } => Some(format!(
             "Replayed in memory, {}; newer changes not read ({reason})",
             transactions(*count)
+        )),
+        JournalState::ReplayedChanges { redone, undone: 0 } => {
+            Some(format!("Replayed in memory, {}", changes(*redone)))
+        }
+        JournalState::ReplayedChanges { redone, undone } => Some(format!(
+            "Replayed in memory, {}; {} unfinished taken back",
+            changes(*redone),
+            format::grouped(u64::from(*undone))
         )),
         _ => None,
     }
@@ -1348,7 +1364,10 @@ pub fn volume_sections(
     }
 
     let mut volume = vec![Fact::new("Name", info.name.clone())];
-    if let Some(identity) = identity {
+    // Not when it is the UUID itself, which has its own row (APFS).
+    if let Some(identity) = identity
+        && state.uuid != Some(VolumeUuid::Uuid(identity.id))
+    {
         let hex: String = identity
             .id
             .iter()
@@ -1668,6 +1687,16 @@ mod tests {
             Some(
                 "Replayed in memory, 2 transactions; newer changes not read (they are in fast commits)"
             )
+        );
+    }
+
+    #[test]
+    fn a_log_that_counts_changes_has_its_own_words() {
+        let text = |redone, undone| journal_text(&JournalState::ReplayedChanges { redone, undone });
+        assert_eq!(text(1, 0).as_deref(), Some("Replayed in memory, 1 change"));
+        assert_eq!(
+            text(1_204, 3).as_deref(),
+            Some("Replayed in memory, 1,204 changes; 3 unfinished taken back")
         );
     }
 

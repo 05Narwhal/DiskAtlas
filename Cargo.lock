@@ -753,6 +753,7 @@ version = "26.1.1-a"
 dependencies = [
  "atlas-fs-core",
  "lzfse_rust",
+ "md-5",
  "miniz_oxide 0.8.9",
 ]
 
