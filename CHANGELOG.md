@@ -166,6 +166,9 @@ Other fixes:
   index in place and is not safe against a power cut.
 - NTFS: a folder listing held open while later writes make that folder's index grow can end in an "out of
   bounds" error. Reload the folder.
+- A preview does not hold a volume the way a copy does: on a writable volume other than APFS, deleting or
+  overwriting a file while its preview is still loading can make the preview show another file's bytes.
+  Open the preview again.
 - APFS writing is experimental, and no writer has been tried on a Mac.
 - Classic HFS has no journal: a power cut while Disk Atlas writes one can leave a volume that Apple's
   `fsck.hfs` cannot always repair (it repaired 153 of 168 test cuts). The app says so before writing.
