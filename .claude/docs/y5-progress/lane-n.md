@@ -676,9 +676,12 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
 **Before the push** (also in `rl1-publish.md`): four unpushed app commits carry a `Claude-Session:` line (c841f272, 97ffafe9, a580d3ab, 2d7fe9cf).
 
+**On merged `dev`:** clippy `-D warnings` for `disk-atlas-lib` passes; of the capability and EROFS tests 7 pass and the page test fails (below).
+
 **Test data.** Deleted the build folders. Kept until published: `rl1\crates`, the publish script and order, scripts, logs, both installers and the probe.
 
 **Open.**
+- unverified: `dev`'s `docs/capabilities.md` lags `atlas-ext` 843d757 by one line, so `the_capability_page_is_current` fails on `dev` (the release branch is not affected) -> L13
 - missing: the permission fix and the data-loss fixes in a published release -> Julian e122415164891b
 - missing: the release lacks EJ2's firewall-rule and 0 B fixes; both are under Known problems -> Julian e122415164891b
 - missing: the macOS arm64 package cannot be built (FFmpeg host gone); the workflow needs the answer before a tag -> Julian e122415164891b
