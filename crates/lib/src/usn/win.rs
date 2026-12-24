@@ -31,11 +31,12 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::{
-    FSCTL_ENUM_USN_DATA, FSCTL_QUERY_USN_JOURNAL, FSCTL_READ_USN_JOURNAL, MFT_ENUM_DATA_V1,
+    FSCTL_ENUM_USN_DATA, FSCTL_GET_NTFS_FILE_RECORD, FSCTL_QUERY_USN_JOURNAL,
+    FSCTL_READ_USN_JOURNAL, MFT_ENUM_DATA_V1, NTFS_FILE_RECORD_INPUT_BUFFER,
     READ_USN_JOURNAL_DATA_V1,
 };
 
-use super::record::{Record, Records, parse_enum_head, parse_journal_head};
+use super::record::{Record, Records, folder_security_id, parse_enum_head, parse_journal_head};
 use super::{UsnError, UsnTree};
 
 const ERROR_INVALID_FUNCTION: i32 = 1;
@@ -206,6 +207,39 @@ impl Volume {
     /// The root folder's reference number, the `root_frn` for [`UsnTree::scan`].
     pub fn root_frn(&self) -> u128 {
         self.root_frn
+    }
+
+    /// The NTFS security id of the folder `frn`: folders with the same id
+    /// have the same security descriptor, so one of them is enough to read it.
+    /// `None` when it has none or its record cannot be read. One call reads one
+    /// MFT record; no file is opened.
+    pub fn folder_security_id(&self, frn: u128) -> Option<u32> {
+        // The output: the reference number (8 bytes), the record's length (4),
+        // then a record of at most 4 KiB.
+        const HEAD: usize = 12;
+        let frn = u64::try_from(frn).ok()?;
+        let number = frn & 0x0000_FFFF_FFFF_FFFF;
+        let input = NTFS_FILE_RECORD_INPUT_BUFFER {
+            FileReferenceNumber: i64::try_from(number).ok()?,
+        };
+        let mut out = [0u8; HEAD + 4096 + 4];
+        let n = ioctl(
+            &self.handle,
+            FSCTL_GET_NTFS_FILE_RECORD,
+            std::ptr::from_ref(&input).cast(),
+            size_of::<NTFS_FILE_RECORD_INPUT_BUFFER>(),
+            &mut out,
+        )
+        .ok()?;
+        let got = out.get(..n)?;
+        // A record that is not in use answers with an earlier one.
+        if le_u64(got, 0)? & 0x0000_FFFF_FFFF_FFFF != number {
+            return None;
+        }
+        let length = u32::from_le_bytes(*got.get(8..)?.first_chunk::<4>()?);
+        let record = got.get(HEAD..)?;
+        let record = record.get(..usize::try_from(length).ok()?.min(record.len()))?;
+        folder_security_id(record, frn)
     }
 
     /// The journal's id and range.

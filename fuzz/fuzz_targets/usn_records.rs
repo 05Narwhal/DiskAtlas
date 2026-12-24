@@ -15,11 +15,12 @@
 
 //! Fuzzes the USN record iterator and the two buffer heads.
 //!
-//! Input: an arbitrary buffer, read as an enumeration output, a journal output and bare records.
+//! Input: an arbitrary buffer, read as an enumeration output, a journal output, bare records
+//! and one MFT record.
 
 #![no_main]
 
-use disk_atlas_lib::usn::record::{parse_enum_head, parse_journal_head};
+use disk_atlas_lib::usn::record::{folder_security_id, parse_enum_head, parse_journal_head};
 use disk_atlas_lib::usn::{Records, UsnTree};
 use libfuzzer_sys::fuzz_target;
 
@@ -41,4 +42,9 @@ fuzz_target!(|data: &[u8]| {
         feed(rest);
     }
     let _ = tree.scan(5, &mut |_| std::ops::ControlFlow::Continue(()));
+    // With the sequence number the input itself holds, so the walk is reached.
+    if let Some(seq) = data.get(0x10..0x12) {
+        let frn = (u64::from(u16::from_le_bytes([seq[0], seq[1]])) << 48) | 100;
+        let _ = folder_security_id(data, frn);
+    }
 });

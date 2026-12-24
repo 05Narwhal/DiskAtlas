@@ -250,8 +250,16 @@ mod windows {
         records.iter().any(|r| r.name == name)
     }
 
+    /// Threads the listing check runs on: a volume has millions of folders.
+    const LISTERS: usize = 8;
+
     /// Every folder something was named in must be listable by this account.
-    fn listing_check(checks: &mut Checks, drive: char, records: &[WireRecord]) {
+    fn listing_check(
+        checks: &mut Checks,
+        account: &Account,
+        drive: char,
+        records: &[WireRecord],
+    ) -> Result<()> {
         let folders: HashMap<u128, (u128, &str)> = records
             .iter()
             .filter(|r| r.dir)
@@ -266,17 +274,51 @@ mod windows {
             .collect();
         checks.check(tops.len() == 1, "every entry hangs from the root");
         let top = tops.first().copied().unwrap_or_default();
-        let (mut listed, mut refused, mut other) = (0u64, Vec::new(), 0u64);
-        for &parent in &parents {
-            let Some(path) = path_of(&folders, top, drive, parent) else {
-                other += 1;
-                continue;
-            };
-            match std::fs::read_dir(&path).map(|mut d| d.next()) {
-                Ok(_) => listed += 1,
-                Err(e) if e.kind() == ErrorKind::PermissionDenied => refused.push(path),
-                Err(_) => other += 1,
+        let parents: Vec<u128> = parents.into_iter().collect();
+        // A thread impersonates for itself, so the token goes to each.
+        let token = account.0.map(|t| t.addr());
+        let list = |part: &[u128]| -> std::result::Result<(u64, Vec<PathBuf>, u64), String> {
+            let me = Account(token.map(std::ptr::with_exposed_provenance_mut));
+            me.enter().map_err(|e| e.to_string())?;
+            let (mut listed, mut refused, mut other) = (0u64, Vec::new(), 0u64);
+            for &parent in part {
+                let Some(path) = path_of(&folders, top, drive, parent) else {
+                    other += 1;
+                    continue;
+                };
+                match std::fs::read_dir(&path).map(|mut d| d.next()) {
+                    Ok(_) => listed += 1,
+                    Err(e) if e.kind() == ErrorKind::PermissionDenied => refused.push(path),
+                    Err(_) => other += 1,
+                }
             }
+            me.leave().map_err(|e| e.to_string())?;
+            Ok((listed, refused, other))
+        };
+        // The handle's address is exposed for the threads to make it from.
+        if let Some(t) = account.0 {
+            t.expose_provenance();
+        }
+        let share = parents.len().div_ceil(LISTERS).max(1);
+        let parts = std::thread::scope(|scope| {
+            let list = &list;
+            let threads: Vec<_> = parents
+                .chunks(share)
+                .map(|part| scope.spawn(move || list(part)))
+                .collect();
+            threads
+                .into_iter()
+                .map(|t| {
+                    t.join()
+                        .map_err(|_| "a listing thread panicked".to_owned())?
+                })
+                .collect::<std::result::Result<Vec<_>, String>>()
+        })?;
+        let (mut listed, mut refused, mut other) = (0u64, Vec::new(), 0u64);
+        for (l, r, o) in parts {
+            listed += l;
+            refused.extend(r);
+            other += o;
         }
         println!(
             "folders: {listed} listed, {} refused, {other} gone or unopenable",
@@ -289,6 +331,7 @@ mod windows {
             refused.is_empty(),
             "no names from a folder this account cannot list",
         );
+        Ok(())
     }
 
     /// The test tree: `public\everyone.txt`, `private\` closed to the limited
@@ -410,7 +453,9 @@ mod windows {
         );
         // The listing takes longer than the service waits for a next request.
         drop(pipe);
-        listing_check(&mut checks, drive, &records);
+        let listing = Instant::now();
+        listing_check(&mut checks, &account, drive, &records)?;
+        println!("listed in {:.1?}", listing.elapsed());
 
         if let Some(root) = &root {
             let mut pipe = connect()?;

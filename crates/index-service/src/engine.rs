@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -39,6 +39,8 @@ use crate::winacl::Descriptors;
 const ATTR_HIDDEN: u32 = 0x2;
 /// Most threads one volume reads descriptors on.
 const READERS: usize = 4;
+/// The low 48 bits of a file reference: the MFT record number.
+const RECORD_MASK: u128 = (1 << 48) - 1;
 
 /// How often the journal is read.
 const POLL: Duration = Duration::from_secs(2);
@@ -176,36 +178,148 @@ fn classify(drive: char, what: &str, e: &UsnError) -> Next {
     }
 }
 
-/// The descriptor of each of `folders`, read on a few threads. A folder that
-/// cannot be read is left out, and so stays hidden.
-fn descriptors(drive: char, folders: &[u128], stop: &AtomicBool) -> io::Result<DirAcls> {
+/// Runs `read` over parts of `items` on up to [`READERS`] threads. Each part
+/// opens its own handles: calls on one handle wait for each other.
+fn in_parts<T: Sync, R: Send>(
+    items: &[T],
+    read: impl Fn(&[T]) -> io::Result<R> + Sync,
+) -> io::Result<Vec<R>> {
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(READERS));
-    let share = folders.len().div_ceil(threads).max(1);
-    let read = |part: &[u128]| -> io::Result<DirAcls> {
-        let reader = Descriptors::open(drive)?;
-        let mut acls = DirAcls::default();
-        for &folder in part {
-            if stop.load(Ordering::Relaxed) {
-                break;
-            }
-            acls.set(folder, reader.read(folder).as_deref());
-        }
-        Ok(acls)
-    };
+    let share = items.len().div_ceil(threads).max(1);
+    let read = &read;
     std::thread::scope(|scope| {
-        let workers: Vec<_> = folders
+        let workers: Vec<_> = items
             .chunks(share)
             .map(|part| scope.spawn(move || read(part)))
             .collect();
-        let mut all = DirAcls::default();
-        for worker in workers {
-            let part = worker
-                .join()
-                .map_err(|_| io::Error::other("a descriptor reader panicked"))??;
-            all.merge(&part);
-        }
-        Ok(all)
+        workers
+            .into_iter()
+            .map(|worker| {
+                worker
+                    .join()
+                    .map_err(|_| io::Error::other("a descriptor reader panicked"))?
+            })
+            .collect()
     })
+}
+
+fn open_volume(drive: char) -> io::Result<Volume> {
+    Volume::open(drive).map_err(io::Error::other)
+}
+
+/// The descriptor of each of `folders`, and how many security ids they have. A
+/// folder whose descriptor cannot be read is left out, and so stays hidden.
+///
+/// A volume has millions of folders and a few thousand descriptors, so the
+/// security ids are read first (one MFT record each), then one folder of each
+/// id is opened.
+fn load_acls(
+    drive: char,
+    mut folders: Vec<u128>,
+    stop: &AtomicBool,
+) -> io::Result<(DirAcls, usize)> {
+    let stopped = || stop.load(Ordering::Relaxed);
+    // MFT order.
+    folders.sort_unstable_by_key(|f| f & RECORD_MASK);
+    let ids = in_parts(&folders, |part| {
+        let vol = open_volume(drive)?;
+        Ok(part
+            .iter()
+            .map(|&f| (!stopped()).then(|| vol.folder_security_id(f)).flatten())
+            .collect::<Vec<_>>())
+    })?;
+    let mut groups: HashMap<u32, Vec<u128>> = HashMap::new();
+    let mut alone = Vec::new();
+    for (&folder, id) in folders.iter().zip(ids.into_iter().flatten()) {
+        match id {
+            Some(id) => groups.entry(id).or_default().push(folder),
+            None => alone.push(folder),
+        }
+    }
+    let groups: Vec<(u32, Vec<u128>)> = groups.into_iter().collect();
+    let shared = in_parts(&groups, |part| {
+        let vol = open_volume(drive)?;
+        let reader = Descriptors::open(drive)?;
+        Ok(part
+            .iter()
+            .map(|(id, members)| {
+                members
+                    .iter()
+                    .take_while(|_| !stopped())
+                    .find_map(|&folder| {
+                        let descriptor = reader.read(folder)?;
+                        // The permissions may have changed since the ids were
+                        // read. What was read is the id's only if the folder
+                        // still has it.
+                        (vol.folder_security_id(folder) == Some(*id)).then_some(descriptor)
+                    })
+            })
+            .collect::<Vec<_>>())
+    })?;
+    let own = in_parts(&alone, |part| {
+        let reader = Descriptors::open(drive)?;
+        let mut acls = DirAcls::default();
+        for &folder in part.iter().take_while(|_| !stopped()) {
+            acls.set(folder, reader.read(folder).as_deref());
+        }
+        Ok(acls)
+    })?;
+    let mut acls = DirAcls::default();
+    for ((_, members), descriptor) in groups.iter().zip(shared.into_iter().flatten()) {
+        if let Some(descriptor) = descriptor {
+            acls.set_all(members, &descriptor);
+        }
+    }
+    for part in &own {
+        acls.merge(part);
+    }
+    Ok((acls, groups.len()))
+}
+
+/// Applies what the journal holds past the state's position. The descriptors
+/// are read before the lock is taken for writing, so no client is told about a
+/// folder's contents before its permissions are known. Only the caller's thread
+/// changes the state, so nothing moves in between. After an error the state
+/// must be thrown away.
+fn catch_up(
+    vol: &Volume,
+    reader: &Descriptors,
+    state: &RwLock<VolumeState>,
+    stop: &AtomicBool,
+) -> Result<(), UsnError> {
+    let (from, journal_id) = {
+        let st = state.read().unwrap_or_else(PoisonError::into_inner);
+        (st.next_usn, st.journal_id)
+    };
+    let mut changes = Vec::new();
+    let to = vol.read_changes(journal_id, from, stop, &mut |rec| {
+        if !rec.is_rename_old() {
+            changes.push(Change {
+                record: WireRecord {
+                    frn: rec.frn,
+                    parent: rec.parent,
+                    name: rec.name(),
+                    dir: rec.is_dir(),
+                    deleted: rec.is_delete(),
+                    hidden: rec.attributes & ATTR_HIDDEN != 0,
+                },
+                security: rec.reason & REASON_SECURITY_CHANGE != 0,
+            });
+        }
+        Ok(())
+    })?;
+    let stale = state
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .stale_folders(&changes);
+    let fresh: HashMap<u128, Option<Vec<u8>>> = stale
+        .into_iter()
+        .map(|folder| (folder, reader.read(folder)))
+        .collect();
+    state
+        .write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .apply(to, changes, &fresh)
 }
 
 fn run_volume(drive: char, service: &Service, stop: &AtomicBool) -> Next {
@@ -219,17 +333,19 @@ fn run_volume(drive: char, service: &Service, stop: &AtomicBool) -> Next {
         Ok(i) => i,
         Err(e) => return classify(drive, "query", &e),
     };
+    let started = Instant::now();
     let mut tree = UsnTree::new();
     if let Err(e) = vol.enumerate(stop, &mut tree) {
         return classify(drive, "enumerate", &e);
     }
-    let started = Instant::now();
+    let listed = started.elapsed();
     let root = vol.root_frn();
     let mut folders: Vec<u128> = tree.folders().filter(|&f| !is_metafile(f)).collect();
     folders.push(root);
-    let loaded =
-        descriptors(drive, &folders, stop).and_then(|acls| Ok((acls, Descriptors::open(drive)?)));
-    let (acls, reader) = match loaded {
+    let count = folders.len();
+    let loaded = load_acls(drive, folders, stop)
+        .and_then(|(acls, ids)| Ok((acls, ids, Descriptors::open(drive)?)));
+    let (acls, ids, reader) = match loaded {
         Ok(loaded) => loaded,
         Err(e) => {
             log(&format!(
@@ -242,15 +358,27 @@ fn run_volume(drive: char, service: &Service, stop: &AtomicBool) -> Next {
         return Next::Done;
     }
     log(&format!(
-        "{drive}: indexed {} entries, {} of {} folder permissions in {:.1?}",
+        "{drive}: indexed {} entries in {listed:.1?}, {} of {count} folder permissions \
+         ({ids} security ids) in {:.1?}",
         tree.len(),
         acls.len(),
-        folders.len(),
-        started.elapsed()
+        started.elapsed().saturating_sub(listed)
     ));
+    let state = RwLock::new(VolumeState::new(
+        root,
+        info.journal_id,
+        info.next_usn,
+        tree,
+        acls,
+    ));
+    // What changed while the volume was read is applied before anyone is
+    // served: a folder closed meanwhile is not served as it was.
+    if let Err(e) = catch_up(&vol, &reader, &state, stop) {
+        return classify(drive, "read journal", &e);
+    }
     service.set(
         drive,
-        VolumeState::new(root, info.journal_id, info.next_usn, tree, acls),
+        state.into_inner().unwrap_or_else(PoisonError::into_inner),
     );
     loop {
         if !sleep_unless_stopped(POLL, stop) {
@@ -259,49 +387,9 @@ fn run_volume(drive: char, service: &Service, stop: &AtomicBool) -> Next {
         let Some(state) = service.get(drive) else {
             return Next::Resync;
         };
-        let (from, journal_id) = {
-            let st = state.read().unwrap_or_else(PoisonError::into_inner);
-            (st.next_usn, st.journal_id)
-        };
-        let mut changes = Vec::new();
-        let read = vol.read_changes(journal_id, from, stop, &mut |rec| {
-            if !rec.is_rename_old() {
-                changes.push(Change {
-                    record: WireRecord {
-                        frn: rec.frn,
-                        parent: rec.parent,
-                        name: rec.name(),
-                        dir: rec.is_dir(),
-                        deleted: rec.is_delete(),
-                        hidden: rec.attributes & ATTR_HIDDEN != 0,
-                    },
-                    security: rec.reason & REASON_SECURITY_CHANGE != 0,
-                });
-            }
-            Ok(())
-        });
-        let to = match read {
-            Ok(to) => to,
-            Err(e) => return classify(drive, "read journal", &e),
-        };
-        // Read before the batch is published, so no client is told about a
-        // folder's contents before its permissions are known. Only this thread
-        // changes the state, so nothing moves in between.
-        let stale = state
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .stale_folders(&changes);
-        let fresh: HashMap<u128, Option<Vec<u8>>> = stale
-            .into_iter()
-            .map(|folder| (folder, reader.read(folder)))
-            .collect();
-        let applied = state
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .apply(to, changes, &fresh);
-        // The tree may be half updated: it is rebuilt from scratch.
-        if let Err(e) = applied {
-            return classify(drive, "apply journal", &e);
+        // On an error the tree may be half updated: it is rebuilt from scratch.
+        if let Err(e) = catch_up(&vol, &reader, &state, stop) {
+            return classify(drive, "read journal", &e);
         }
     }
 }

@@ -28,6 +28,12 @@
 //! A 128-bit id is read as a little-endian `u128`; a v2 id widens to the
 //! same value, so one type serves both versions.
 
+use atlas_ntfs::attr::{Attrs, Body, StdInfo};
+use atlas_ntfs::record::{FILE_MAGIC, IN_USE, IS_DIR, REF_MASK};
+
+/// The attribute type of `$STANDARD_INFORMATION`.
+const STANDARD_INFORMATION: u32 = 0x10;
+
 /// `FILE_ATTRIBUTE_DIRECTORY`.
 pub const ATTR_DIRECTORY: u32 = 0x10;
 /// `USN_REASON_FILE_DELETE`.
@@ -92,6 +98,36 @@ fn u128_at(b: &[u8], off: usize) -> Option<u128> {
     b.get(off..)?
         .first_chunk::<16>()
         .map(|c| u128::from_le_bytes(*c))
+}
+
+/// The security id of the folder `frn` in its raw MFT record, as
+/// `FSCTL_GET_NTFS_FILE_RECORD` returns it. Folders with the same id have the
+/// same security descriptor. `None` unless the record is that very folder (in
+/// use, a directory, the same sequence number) and its `$STANDARD_INFORMATION`
+/// is the NTFS 3.0 form with an id.
+pub fn folder_security_id(record: &[u8], frn: u64) -> Option<u32> {
+    let flags = u16_at(record, 0x16)?;
+    let folder = IN_USE | IS_DIR;
+    if u32_at(record, 0)? != FILE_MAGIC
+        || flags & folder != folder
+        || u64::from(u16_at(record, 0x10)?) != frn >> 48
+    {
+        return None;
+    }
+    let first = usize::from(u16_at(record, 0x14)?);
+    let used = usize::try_from(u32_at(record, 0x18)?).ok()?;
+    // `$STANDARD_INFORMATION` is the first attribute: it ends inside the first
+    // sector, so the update sequence does not matter here.
+    let attr = Attrs::new(record, first, used, frn & REF_MASK)
+        .next()?
+        .ok()?;
+    match attr.body {
+        Body::Resident(value) if attr.ty == STANDARD_INFORMATION => StdInfo::parse(value)
+            .ok()?
+            .security_id
+            .filter(|&id| id != 0),
+        _ => None,
+    }
 }
 
 /// The next start FRN at the head of an `FSCTL_ENUM_USN_DATA` output, and the records after it.

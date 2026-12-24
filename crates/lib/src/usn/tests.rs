@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::sync::atomic::AtomicBool;
 
-use super::record::{ATTR_DIRECTORY, REASON_FILE_DELETE, RecordError, Records};
+use super::record::{ATTR_DIRECTORY, REASON_FILE_DELETE, RecordError, Records, folder_security_id};
 use super::tree::{SCAN_ROOT, UsnTree};
 use super::wire::{
     ChunkWriter, MAX_CHUNK_PAYLOAD, Reply, Request, StreamLimits, StreamOutcome, WireRecord,
@@ -83,6 +83,50 @@ fn records_valid_pair_and_unknown_version_skipped() {
     let lone = v2(1, 5, 0, 0, &[0x00, 0xD8, b'a', 0]);
     let r = Records::new(&lone).next().unwrap().unwrap();
     assert_eq!(r.name(), "\u{fffd}a");
+}
+
+#[test]
+fn a_folders_security_id_comes_only_from_its_own_record() {
+    // A directory record, number 100, sequence 3, with a 72-byte
+    // $STANDARD_INFORMATION carrying security id 0x1234.
+    let mut r = vec![0u8; 1024];
+    r[0..4].copy_from_slice(b"FILE");
+    r[0x10..0x12].copy_from_slice(&3u16.to_le_bytes());
+    r[0x14..0x16].copy_from_slice(&0x38u16.to_le_bytes());
+    r[0x16..0x18].copy_from_slice(&3u16.to_le_bytes());
+    r[0x18..0x1c].copy_from_slice(&0xA0u32.to_le_bytes());
+    r[0x38..0x3c].copy_from_slice(&0x10u32.to_le_bytes());
+    r[0x3c..0x40].copy_from_slice(&0x60u32.to_le_bytes());
+    r[0x48..0x4c].copy_from_slice(&0x48u32.to_le_bytes());
+    r[0x4c..0x4e].copy_from_slice(&0x18u16.to_le_bytes());
+    r[0x38 + 0x18 + 0x34..][..4].copy_from_slice(&0x1234u32.to_le_bytes());
+    let frn = (3u64 << 48) | 100;
+    assert_eq!(folder_security_id(&r, frn), Some(0x1234));
+
+    // Another file has the record now; a file, not a folder; not in use.
+    assert_eq!(folder_security_id(&r, (4 << 48) | 100), None);
+    for flags in [1u16, 2, 0] {
+        let mut other = r.clone();
+        other[0x16..0x18].copy_from_slice(&flags.to_le_bytes());
+        assert_eq!(folder_security_id(&other, frn), None);
+    }
+    // No id, the short form, another attribute first, and lengths that lie.
+    for (at, value) in [
+        (0x38 + 0x18 + 0x34, 0u32),
+        (0x48, 0x30),
+        (0x38, 0x30),
+        (0x3c, 0x1000),
+        (0x18, 0x40),
+        (0x14, 0xFFFF),
+        (0x48, u32::MAX),
+    ] {
+        let mut bad = r.clone();
+        bad[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        assert_eq!(folder_security_id(&bad, frn), None, "{value:#x} at {at:#x}");
+    }
+    for cut in [0, 3, 0x17, 0x40, 0x84] {
+        assert_eq!(folder_security_id(&r[..cut], frn), None, "cut at {cut}");
+    }
 }
 
 #[test]

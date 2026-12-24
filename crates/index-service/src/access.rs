@@ -72,6 +72,13 @@ impl DirAcls {
         }
     }
 
+    /// Records one descriptor for all of `folders`.
+    pub fn set_all(&mut self, folders: &[u128], descriptor: &[u8]) {
+        if let Some(id) = self.intern(descriptor) {
+            self.of.extend(folders.iter().map(|&f| (f, id)));
+        }
+    }
+
     /// Forgets the folder.
     pub fn remove(&mut self, folder: u128) {
         self.of.remove(&folder);
