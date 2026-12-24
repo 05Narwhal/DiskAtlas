@@ -153,3 +153,61 @@ take a new snapshot.
 - unverified: the app using the filtered service, end to end -> Z
 - unverified: updating a real 26.1.0-beta "For everyone" install applies the new service settings -> RL1
 - missing: the fix in a release; until then 26.1.0-beta shows every name to any signed-in user -> RL1
+
+### EJ2, session 1 (2026-12-24): NOT FINISHED, account limit
+
+**Do not add a `## EJ2` heading until the live rerun is clean.** Advisor: the approach call (moment 1)
+is done; do not repeat it. Manager decision `e122412211330e`: lane Y may edit
+`state/index_service.rs` and `index_store.rs` (lane I's files).
+
+**Found.** Most of the row existed (one UAC prompt, auto-start service, uninstall, scan fallback).
+Gaps: the app asked the service only at start, when after a Windows start it is still reading the
+drives, so it was never used; a stopped service left a frozen index; a restarted one ended it for
+the run; installer text still said it serves names the reader may not open.
+
+**Done, commit `2ecdabdb`** (compiles; installer 15, index-service 29, app index 17 tests pass; fmt).
+App: `await_service`/`take_over` in `index_store.rs`, `gone`/`retry_after` and `ERR_NO_VOLUME` in
+`index_service.rs`. Installer: rollback removes the service, just-me uninstall leaves it, silent
+uninstall for everyone needs elevation, service logs removed, text corrected (shots
+`X:\disk-atlas-testing\y5-y\ej2\inst-options-{night,day}.png`, both fine).
+
+**Live run** (`tools/y5/ej2-install-live.ps1`, job `20261224-134334-521`, log
+`X:\disk-atlas-testing\y5-y\ej2\ej2-live.log`): install and reinstall over the running service all
+ok (auto-start, restricted SID, sign-in entry is `--background` only, no admin request, no task);
+uninstall left nothing **except the Hop firewall rule**. The service was ready about 220 s after its
+start (X: 31 s, C: 195 s). The stop/start phase was released unused, and the app never got that far:
+the debug app's own scan of C: ran over 10 minutes.
+
+**Next, in order:**
+1. `ej2-remove-rule.ps1` (testing folder) is queued as `e1224135959645`: check
+   `ej2-remove-rule.log` says `left 0` and that `Get-NetFirewallRule -Group 'Disk Atlas Hop'` is empty.
+2. Fix why uninstall leaves the rule (manager asked). `job.rs` `uninstall()` calls
+   `run_firewall(.., false)` and the install-time removal works; the cause is not known. Silent mode
+   drops the `Done` note (`main.rs` `run_plain`): print it, then the rerun names the failure.
+   Suspects: `--undo-integrations` of the debug app running into the 30 s bound just before it
+   (the uninstall took about 40 s), or the removal failing or timing out as SYSTEM.
+3. `cargo clippy -j 4 -p disk-atlas-installer -p disk-atlas-index-service -p disk-atlas --all-targets --all-features -- -D warnings` (not run).
+4. Rerun live. App trace to see, in order: "built from the index service", "switched to the index
+   service", after go-stop "back to the watcher", after go-start "switched" again. A drive the
+   service already has is built from it at once if it is searched while C: scans
+   (test pipe `search` in a folder on X:). Raise `-PhaseSeconds`, or the C: scan outlasts the job.
+   Test app: exe in `ej2\app\`, `APPDATA`/`LOCALAPPDATA` under `profiles\y5-y`, settings
+   `general.resident = false` and `system.global_shortcut = ctrl-alt-shift-f11` (the default
+   Win+Shift+E hooks the keyboard over Julian's running app), `DISK_ATLAS_INSTANCE=y5-y`,
+   `DISK_ATLAS_TEST_CLOAK=1`, `DISK_ATLAS_TRACE_INDEX=1`; wait a few seconds after stopping one
+   before starting the next. Rebuild it with
+   `--config profile.dev.package.disk-atlas-lib.opt-level=3`; pack with `disk-atlas-pack` from a
+   stage holding the app, helper and **release** service exe.
+5. Check what search results on a service-built drive show as size: the index holds size 0 and no
+   date for every file (`usn/tree.rs`), so size filters and columns may be wrong (existing since the
+   service; not looked at yet).
+6. `graphify update .`, `## EJ2` entry, delete `ej2\stage`, `ej2\app` and the setup exe, hand off.
+
+A Disk Atlas of Julian's runs on the desktop (main checkout `target\release`): never run the
+installer in the desktop session, it would ask that app to quit.
+
+**Open (unit not finished):**
+- missing: uninstall removes the Hop firewall rule -> EJ2
+- unverified: the app switching to the service, falling back and switching again, live -> EJ2
+- unverified: a real Windows restart with the service installed -> Z
+- unverified: updating a real 26.1.0-beta install -> RL1
