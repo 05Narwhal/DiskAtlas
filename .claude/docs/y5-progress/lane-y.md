@@ -154,84 +154,48 @@ take a new snapshot.
 - unverified: updating a real 26.1.0-beta "For everyone" install applies the new service settings -> RL1
 - missing: the fix in a release; until then 26.1.0-beta shows every name to any signed-in user -> RL1
 
-### EJ2, session 1 (2026-12-24): NOT FINISHED, account limit
+## EJ2 (2026-12-24): install once, the service starts with Windows, uninstall removes it
 
-**Do not add a `## EJ2` heading until the live rerun is clean.** Advisor: the approach call (moment 1)
-is done; do not repeat it. Manager decision `e122412211330e`: lane Y may edit
-`state/index_service.rs` and `index_store.rs` (lane I's files).
+Most of the row existed (one UAC prompt, auto-start service, uninstall, scan fallback). Built on
+`y6-e-eject`; the manager allowed lane I's `index_service.rs` and `index_store.rs` (`e122412211330e`).
 
-**Found.** Most of the row existed (one UAC prompt, auto-start service, uninstall, scan fallback).
-Gaps: the app asked the service only at start, when after a Windows start it is still reading the
-drives, so it was never used; a stopped service left a frozen index; a restarted one ended it for
-the run; installer text still said it serves names the reader may not open.
+**Fixed.**
+- The app asked the service only when it built an index, and a stopped service left a frozen index:
+  the drive now goes back to the app's watcher. Rollback removes the service, a just-me uninstall
+  leaves it, silent uninstall for everyone needs elevation, logs are removed, installer text corrected.
+- Uninstall left the Hop firewall rule and install did not make it (PowerShell NetSecurity past 30 s
+  with the service reading): now `HNetCfg.FwPolicy2`, 120 s, removed after the service stops.
+- **Julian (`e12241420445b0`): keep the app's own scan, no later switch.** A service index holds names
+  only: sizes and dates are unknown (not 0), it never replaces a walked index, and a size or date search
+  or sort makes the app walk that drive (`IndexStore::need_sizes`).
+- A second drive gave up on the service after 5 s: `Volumes` waits for the drive locks a snapshot walk
+  holds. It now gets the 30 s stream timeout; `Hello` keeps 5 s.
 
-**Done, commit `2ecdabdb`** (compiles; installer 15, index-service 29, app index 17 tests pass; fmt).
-App: `await_service`/`take_over` in `index_store.rs`, `gone`/`retry_after` and `ERR_NO_VOLUME` in
-`index_service.rs`. Installer: rollback removes the service, just-me uninstall leaves it, silent
-uninstall for everyone needs elevation, service logs removed, text corrected (shots
-`X:\disk-atlas-testing\y5-y\ej2\inst-options-{night,day}.png`, both fine).
+**Done-when, on a scratch setup** (admin job `20261224-150327-789`, installed as SYSTEM to
+`%ProgramFiles%\DiskAtlas-y5y-test`, 0 failed steps; app side cloaked debug build, scratch profile):
+install and reinstall; auto-start, sign-in entry is `--background` only, no admin request, no task;
+both drives built from the service (C: 6.36M entries, X: 5.70M), name search 638 results in 12 ms; sort
+by size walked X: in about 155 s; service stopped: X: back on the watcher after 117 s, caught up after
+599 s, a file made meanwhile found; service stop and start; uninstall leaves no service, process,
+folder, registry entry, PATH change, firewall rule or ProgramData. Service working set 1.1 to 1.6 GB.
+Tests: `-p disk-atlas -- index` 43, `-- index search` 105, lib `usn` 10, installer 15, clippy, fmt.
+Scripts and logs: `tools/y5/ej2-install-live.ps1`, `X:\disk-atlas-testing\y5-y\ej2\`.
 
-**Live run** (`tools/y5/ej2-install-live.ps1`, job `20261224-134334-521`, log
-`X:\disk-atlas-testing\y5-y\ej2\ej2-live.log`): install and reinstall over the running service all
-ok (auto-start, restricted SID, sign-in entry is `--background` only, no admin request, no task);
-uninstall left nothing **except the Hop firewall rule**. The service was ready about 220 s after its
-start (X: 31 s, C: 195 s). The stop/start phase was released unused, and the app never got that far:
-the debug app's own scan of C: ran over 10 minutes.
-
-**Next, in order:**
-1. Done: the leftover rule was removed (admin job `20261224-140050-475`, 0 left).
-2. Fix why uninstall leaves the rule (manager asked). `job.rs` `uninstall()` calls
-   `run_firewall(.., false)` and the install-time removal works; the cause is not known. Silent mode
-   drops the `Done` note (`main.rs` `run_plain`): print it, then the rerun names the failure.
-   Suspects: `--undo-integrations` of the debug app running into the 30 s bound just before it
-   (the uninstall took about 40 s), or the removal failing or timing out as SYSTEM.
-3. `cargo clippy -j 4 -p disk-atlas-installer -p disk-atlas-index-service -p disk-atlas --all-targets --all-features -- -D warnings` (not run).
-4. Rerun live. App trace to see, in order: "built from the index service", "switched to the index
-   service", after go-stop "back to the watcher", after go-start "switched" again. A drive the
-   service already has is built from it at once if it is searched while C: scans
-   (test pipe `search` in a folder on X:). Raise `-PhaseSeconds`, or the C: scan outlasts the job.
-   Test app: exe in `ej2\app\`, `APPDATA`/`LOCALAPPDATA` under `profiles\y5-y`, settings
-   `general.resident = false` and `system.global_shortcut = ctrl-alt-shift-f11` (the default
-   Win+Shift+E hooks the keyboard over Julian's running app), `DISK_ATLAS_INSTANCE=y5-y`,
-   `DISK_ATLAS_TEST_CLOAK=1`, `DISK_ATLAS_TRACE_INDEX=1`; wait a few seconds after stopping one
-   before starting the next. Rebuild it with
-   `--config profile.dev.package.disk-atlas-lib.opt-level=3`; pack with `disk-atlas-pack` from a
-   stage holding the app, helper and **release** service exe.
-5. Check what search results on a service-built drive show as size: the index holds size 0 and no
-   date for every file (`usn/tree.rs`), so size filters and columns may be wrong (existing since the
-   service; not looked at yet).
-6. `graphify update .`, `## EJ2` entry, delete `ej2\stage`, `ej2\app` and the setup exe, hand off.
-
-A Disk Atlas of Julian's runs on the desktop (main checkout `target\release`): never run the
-installer in the desktop session, it would ask that app to quit.
-
-**Open (unit not finished):**
-- missing: uninstall removes the Hop firewall rule -> EJ2
-- unverified: the app switching to the service, falling back and switching again, live -> EJ2
-- unverified: a real Windows restart with the service installed -> Z
+**Open:**
+- unverified: a real Windows restart with the service installed (start type checked only) -> Z
 - unverified: updating a real 26.1.0-beta install -> RL1
+- missing: the service sends file sizes and dates -> Z (Y6 open item, not to be built now)
+- missing: the catch-up after a service stop lists every folder (612,489 folders, 478 s on X:; a walk
+  takes about 155 s). Name search works meanwhile. A walk beside the old index would fix it -> Z
+- missing: after a relaunch a drive comes from the service again, without sizes, although the app may
+  have saved a walked index of it -> Z
+- unverified: a size or date filter on a service-built drive in the running app (unit test; live used
+  the sort), and blank size cells on screen (columns hidden at that window width) -> Z
+- unverified: the uninstall took about 4.5 min in the live run against 30 s in the diagnosis; the PC was
+  loaded, cause not found -> Z
+- unverified: `Volumes` waiting behind a snapshot walk longer than 30 s (several clients, slow PC) -> Z
 
-### EJ2, session 2 (2026-12-24): notes while working
-
-**Firewall.** With the installer run as SYSTEM (`X:\disk-atlas-testing\y5-y\ej2\ej2-uninstall-diag.ps1`,
-log `ej2-diag.log`) both the add on install and the removal on uninstall "did not finish in time"
-(30 s). The cause is not isolated: a quiet-PC timing (`ej2-fw-timing.log`) shows PowerShell alone
-4.7 s, the COM `HNetCfg.FwPolicy2` add 4.4 s, netsh 3 s, one NetSecurity query 4.3 s. In the failing
-runs the index service was enumerating both drives, the full script ran, and stderr was piped unread.
-Silent mode now prints the job's note (`main.rs`), so a diag sees it.
-
-**Search on a service-built index** (to be confirmed by a test): `usn/tree.rs` gives every file size 0
-and no date, so size and date filters and columns would be wrong, and `take_over` replaces a walked
-index that has both.
-
-**Firewall fixed** (`job.rs`): the rule is made and removed through `HNetCfg.FwPolicy2` with its own
-120 s limit, and removed after the service has stopped. The diag, installer run as SYSTEM beside the
-reading service: an old-style rule present before, 1 new rule after install, 0 after uninstall, no
-firewall note (0 failed steps).
-
-**Julian (`e12241420445b0`): keep the app's own scan, no later switch.** Manager: an index from the
-service shows size and date as unknown, size and date filters and sorts must not be silently wrong, a
-stopped service must not leave a frozen index. Done: `take_over`/`await_service` removed;
-`IndexStore::sizeless` + `need_sizes` (the app walks that drive once a size or date search wants it);
-`usn` scan gives no size instead of 0. So "switched to the index service" in step 4 above is obsolete.
-- missing: the index service sends sizes and dates -> Z (Y6; not to be built now)
+```
+NEXT: EJ3
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
