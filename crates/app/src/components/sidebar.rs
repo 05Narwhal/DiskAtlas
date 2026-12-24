@@ -1802,16 +1802,26 @@ impl Sidebar {
                     note_text(SharedString::new_static("Enabling writing\u{2026}"), colors)
                 }),
             )
-            .children(detail.into_iter().flat_map(|detail| match detail {
-                Detail::Fact(text) => {
-                    vec![detail_text(("sidebar-detail", index), text, colors).into_any_element()]
-                }
-                Detail::Note(text) => vec![note_text(text, colors).into_any_element()],
-                Detail::Both { note, fact } => vec![
-                    note_text(note, colors).into_any_element(),
-                    detail_text(("sidebar-detail", index), fact, colors).into_any_element(),
-                ],
-            }))
+            // While writing is being enabled the note takes the detail's place: both do not
+            // fit, and the note was cut to "Enabling w…".
+            .children(
+                detail
+                    .filter(|_| !self.sources.read(cx).writing_starts(id))
+                    .into_iter()
+                    .flat_map(|detail| match detail {
+                        Detail::Fact(text) => {
+                            vec![
+                                detail_text(("sidebar-detail", index), text, colors)
+                                    .into_any_element(),
+                            ]
+                        }
+                        Detail::Note(text) => vec![note_text(text, colors).into_any_element()],
+                        Detail::Both { note, fact } => vec![
+                            note_text(note, colors).into_any_element(),
+                            detail_text(("sidebar-detail", index), fact, colors).into_any_element(),
+                        ],
+                    }),
+            )
             .children(eject);
         let row = if is_current {
             row.bg(colors.sidebar_hover)

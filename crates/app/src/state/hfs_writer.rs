@@ -2717,6 +2717,33 @@ mod tests {
     /// A copy within an ext volume (Y4 E5): nothing is shared, so a file is read and written
     /// through, and a file and a folder keep mode, owner, an attribute and the ACL; the volume
     /// is clean afterwards.
+    /// An APFS volume for a copy test: the `mkapfs` image `DISK_ATLAS_APFS_BASE` names, so
+    /// that `apfsck` can judge what the copy wrote, else the crate's fixture.
+    fn apfs_for_copy() -> (
+        Arc<dyn FileSystem>,
+        Option<Arc<disk_atlas_lib::io::block::MemTarget>>,
+    ) {
+        use disk_atlas_lib::io::block::{BlockTarget, MemTarget};
+        let base = std::env::var_os("DISK_ATLAS_APFS_BASE")
+            .map(|path| Arc::new(MemTarget::new(std::fs::read(path).unwrap())));
+        let target: Arc<dyn BlockTarget> = match &base {
+            Some(mem) => mem.clone(),
+            None => atlas_apfs::testing::fixture_target(),
+        };
+        let fs = disk_atlas_lib::fs::writable::mount_apfs_writable(target)
+            .unwrap()
+            .volume(0)
+            .unwrap();
+        (fs, base)
+    }
+
+    /// Writes that image back under `DISK_ATLAS_APFS_OUT`, for `apfsck`.
+    fn save_for_apfsck(name: &str, image: Option<&Arc<disk_atlas_lib::io::block::MemTarget>>) {
+        if let (Some(out), Some(image)) = (std::env::var_os("DISK_ATLAS_APFS_OUT"), image) {
+            std::fs::write(std::path::Path::new(&out).join(name), image.snapshot()).unwrap();
+        }
+    }
+
     /// Writes the volume a test changed back into a copy of its Windows-made image, under
     /// `DISK_ATLAS_NTFS_OUT`, for Windows' own `chkdsk` and `icacls`.
     fn save_for_windows(name: &str, image: &[u8], at: usize, volume: &[u8]) {
@@ -2874,13 +2901,7 @@ mod tests {
     #[test]
     fn a_copy_between_volumes_keeps_holes_modes_and_folder_dates() {
         use disk_atlas_lib::fs::{NewFile, NewTimes, Stream, UnixMeta};
-        let mount = || -> Arc<dyn FileSystem> {
-            disk_atlas_lib::fs::writable::mount_apfs_writable(atlas_apfs::testing::fixture_target())
-                .unwrap()
-                .volume(0)
-                .unwrap()
-        };
-        let (from, to) = (mount(), mount());
+        let ((from, _), (to, to_image)) = (apfs_for_copy(), apfs_for_copy());
         let wr = from.writer().unwrap();
         let old = Timestamp::from_unix(981_173_106, 0);
         let dated = NewTimes {
@@ -2933,6 +2954,8 @@ mod tests {
         assert!(back[..4096].iter().all(|&b| b == 7));
         assert!(back[4096..(1 << 20) - 4096].iter().all(|&b| b == 0));
         assert!(back[(1 << 20) - 4096..].iter().all(|&b| b == 7));
+        w.close().unwrap();
+        save_for_apfsck("apfs-to-apfs.img", to_image.as_ref());
     }
 
     /// Y5 N5b: a copy inside an NTFS volume keeps read-only, system and compressed, the holes
@@ -3015,17 +3038,25 @@ mod tests {
         assert_ne!(bits("packed") & FileAttributes::COMPRESSED, 0);
         assert_eq!(fs.holes(node("sparse")).unwrap(), sparse.holes);
 
-        let apfs: Arc<dyn FileSystem> = disk_atlas_lib::fs::writable::mount_apfs_writable(
-            atlas_apfs::testing::fixture_target(),
-        )
-        .unwrap()
-        .volume(0)
-        .unwrap();
+        let (apfs, apfs_image) = apfs_for_copy();
         let other = HfsWriter::new(Arc::clone(&apfs)).unwrap();
         let report = other
             .copy_between(&fs, apfs.root(), &[(src, "copy".into())], &|_| true)
             .unwrap();
         assert_eq!((report.files, report.without_extras), (3, 2));
+        let copy = apfs.lookup(apfs.root(), "copy").unwrap().unwrap();
+        let file = apfs.lookup(copy, "sparse").unwrap().unwrap();
+        assert_eq!(apfs.holes(file).unwrap(), sparse.holes);
+        other.close().unwrap();
+        save_for_apfsck("ntfs-to-apfs.img", apfs_image.as_ref());
+
+        writer.close().unwrap();
+        let volume = target.snapshot();
+        save_for_windows("rows.vhd", &image, at, &volume);
+        let report = disk_atlas_lib::fs::ntfs::check::check(Arc::new(
+            disk_atlas_lib::io::block::MemSource::new(volume),
+        ));
+        assert!(report.is_clean(), "{:?}", report.problems);
     }
 
     /// A copy from one open volume to another reads straight across: data, attributes, the

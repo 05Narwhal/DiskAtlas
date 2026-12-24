@@ -507,3 +507,37 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 NEXT: N5f
 MODEL: sonnet   ADVISOR: opus   EFFORT: medium
 ```
+
+## N5f: the checks N5d and N5e carried (2026-12-24)
+
+Scripts, logs and screenshots: `X:\disk-atlas-testing\y5-n\n5f\`.
+
+**On screen, dark and light** (debug `test-driver` build, scratch profile, three NTFS and APFS test images; all read off screenshots by pid):
+- "Enabling writing…" on a volume's row. It was cut to "Enabling w…" beside the format tag; the tag is now hidden while writing is being enabled (`sidebar.rs`).
+- Paste between two disks, and its Transfers window row ("Copying 1 item to DstDisk", "SrcDisk → DstDisk", bytes and speed).
+- Delete refused while a copy reads; "Turn writing off" refused while a copy reads.
+- The wrong-certificate sentence in a copy's Details (EFS).
+- "Copy to this computer" from an APFS snapshot.
+
+**Images the app's copy wrote.** `chkdsk` on the four NTFS ones (between volumes, copy in, rows, within): 0, 0, 0 each. `apfsck` silent on the two APFS ones from the tests (NTFS attributes and holes, APFS holes) and on the volume the app's window copied 5 GB to. The two tests now write their APFS volume on a `mkapfs` base when `DISK_ATLAS_APFS_BASE` and `DISK_ATLAS_APFS_OUT` are set.
+
+**EFS.** Windows made an image with a second user added by `cipher /adduser`; that user's `.pfx` alone opens the file (`atlas-ntfs` 179c17c, in `main`). The certificates were removed from this PC afterwards.
+
+**Repair under BitLocker.** A copy of `images\bitlocker\bl-xts.vhd` with 171 clusters of a file marked free and 40 free ones marked used; one write with the repair journal mended both. `chkdsk` on the unlocked volume: the faulted control 3, 1, 0; the repaired copy 0, 0, 0. (The harness was a temporary test, kept as `bitlocker_tests.with-temp.rs`; `chkdsk-bl.ps1`.)
+
+**Resource forks on Linux-made volumes: not possible here.** The kernel driver refuses `file/rsrc` ("Not a directory"), and Kali's package list has no `hfsutils`.
+
+**Gates.** fmt; clippy `-D warnings` on `disk-atlas` and `disk-atlas-lib` (all targets, all features); the 5 app copy tests; `atlas-ntfs` 6 EFS measurement tests on the new image and 3 on the old, its fmt and clippy.
+
+**Open.**
+- missing: no EFS image with a recovery agent, and DESX and 3DES not tried. Both need machine-wide changes (local group policy, `HKLM` EFS `AlgorithmID`, an EFS service restart); the manager refused the admin job (e1224045705460) until Julian decides -> Julian
+- unverified: the repair scan's time on a real disk, cold, with a large `$MFT`; no real disk was read. Parsing on several threads is the first thing to try if it is slow -> Z
+- unverified: reading HFS and HFS+ resource forks has no judge outside our own code; plain HFS could have one with `hfsutils` from another distribution, HFS+ needs a Mac -> Z
+- seen, not changed: the sidebar row's tooltip stays over the first item of its context menu -> Q
+- seen, not changed: a long refusal in the footer is cut off (the Recycle Bin one) -> Q
+- seen, not changed: the Transfers row shows a phone-like glyph for a disk-to-disk copy -> Q
+
+```
+NEXT: N6
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
