@@ -773,12 +773,40 @@ static TYPE_ICONS: std::sync::Mutex<Option<TypeIcons>> = std::sync::Mutex::new(N
 /// Icons by (extension, edge); `None` when the shell has none for the type.
 type TypeIcons = std::collections::HashMap<(String, u32), Option<image::RgbaImage>>;
 
+/// True for a web shortcut whose own icon file no longer exists (a game Steam removed): the
+/// shell draws a blank page for it, so the type's icon is shown instead.
+fn url_icon_is_gone(name: &str, path: &std::path::Path) -> bool {
+    use std::io::Read as _;
+    let is_url = name
+        .rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("url"));
+    if !is_url {
+        return false;
+    }
+    let mut head = Vec::new();
+    let read = std::fs::File::open(path).and_then(|f| f.take(8 * 1024).read_to_end(&mut head));
+    read.is_ok() && url_icon_file(&head).is_some_and(|icon| matches!(icon.try_exists(), Ok(false)))
+}
+
+/// The `IconFile` a web shortcut names, when it is a full path written plainly. Anything else
+/// (a bare DLL name, a `%variable%`, text in another encoding) is left to the shell.
+fn url_icon_file(bytes: &[u8]) -> Option<PathBuf> {
+    let line = bytes.split(|&b| b == b'\n').find_map(|line| {
+        let line = std::str::from_utf8(line).ok()?.trim();
+        let (key, value) = line.split_once('=')?;
+        key.eq_ignore_ascii_case("IconFile").then(|| value.trim())
+    })?;
+    let path = PathBuf::from(line);
+    (!line.contains('%') && path.is_absolute()).then_some(path)
+}
+
 /// Windows' icon for the file: its own for a program or shortcut on this computer, else its
 /// type's, remembered per extension.
 fn shell_icon(want: &Want) -> Option<image::RgbaImage> {
     let edge = want.key.edge;
     if own_icon(&want.name)
         && let Some(path) = want.path.as_deref()
+        && !url_icon_is_gone(&want.name, path)
         && let Some(found) = crate::platform::shell::icon(path.to_str()?, edge)
     {
         return Some(found);
@@ -1185,6 +1213,24 @@ fn shrink(bytes: &[u8], format: ImageFormat, edge: u32) -> Option<image::RgbaIma
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_web_shortcut_gives_up_only_on_a_full_icon_path() {
+        let text =
+            b"[InternetShortcut]\r\nURL=steam://x\r\nIconFile=C:\\Games\\a.ico\r\nIconIndex=0\r\n";
+        assert_eq!(url_icon_file(text), Some(PathBuf::from(r"C:\Games\a.ico")));
+        for other in [
+            &b"URL=https://example.com/"[..],
+            b"IconFile=shell32.dll",
+            b"IconFile=%SystemRoot%\\x.ico",
+            b"IconFile=C:\\\xff\xfe.ico",
+            b"IconFile=",
+            b"\xff\xfeI\x00c\x00",
+        ] {
+            assert_eq!(url_icon_file(other), None, "{other:?}");
+        }
+    }
 
     /// Y1 S4 timing, not a check: `DA_BENCH_PHOTOS=<folder of JPEGs> cargo test -p disk-atlas
     /// --release --bin disk-atlas thumbnail_throughput -- --ignored --nocapture`.
