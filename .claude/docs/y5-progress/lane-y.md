@@ -181,19 +181,15 @@ folder, registry entry, PATH change, firewall rule or ProgramData. Service worki
 Tests: `-p disk-atlas -- index` 43, `-- index search` 105, lib `usn` 10, installer 15, clippy, fmt.
 Scripts and logs: `tools/y5/ej2-install-live.ps1`, `X:\disk-atlas-testing\y5-y\ej2\`.
 
-**Open:**
-- unverified: a real Windows restart with the service installed (start type checked only) -> Z
+**Open.**
+- missing: the index service sends no file sizes or dates, so a drive it serves shows none, after a relaunch too, until a size or date search makes the app walk it -> Julian e12241420445b0
+- missing: the catch-up after a service stop relists every folder (612,489 folders, 478 s on X:, a walk takes about 155 s; name search works meanwhile); a walk beside the old index would fix it, IX5 proposed as the refresh-path unit -> IX5
+- unverified: a real Windows restart with the service installed (only the start type was checked) -> Z
 - unverified: updating a real 26.1.0-beta install -> RL1
-- missing: the service sends file sizes and dates -> Z (Y6 open item, not to be built now)
-- missing: the catch-up after a service stop lists every folder (612,489 folders, 478 s on X:; a walk
-  takes about 155 s). Name search works meanwhile. A walk beside the old index would fix it -> Z
-- missing: after a relaunch a drive comes from the service again, without sizes, although the app may
-  have saved a walked index of it -> Z
-- unverified: a size or date filter on a service-built drive in the running app (unit test; live used
-  the sort), and blank size cells on screen (columns hidden at that window width) -> Z
-- unverified: the uninstall took about 4.5 min in the live run against 30 s in the diagnosis; the PC was
-  loaded, cause not found -> Z
-- unverified: `Volumes` waiting behind a snapshot walk longer than 30 s (several clients, slow PC) -> Z
+- unverified: a size or date filter on a service-built drive in the running app (unit test only, live used the sort), and blank size cells on screen (columns hidden at that width) -> Z
+- unverified: why the uninstall took about 4.5 min in the live run against 30 s in the diagnosis (the PC was loaded) -> Z
+- unverified: the service's Volumes reply waiting behind a snapshot walk longer than 30 s (several clients, slow PC) -> Z
+- unverified: clippy, the installer tests and the live run were not repeated after the rebase on dev (the index and search tests and a check of installer and service were) -> Z
 
 ```
 NEXT: EJ3
