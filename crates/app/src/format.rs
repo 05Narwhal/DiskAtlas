@@ -520,6 +520,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_copied_path_is_always_quoted() {
+        assert_eq!(quoted_path(r"C:\Temp"), r#""C:\Temp""#);
+        assert_eq!(quoted_path("/a \"b\""), r#""/a ""b""""#);
+    }
+
+    #[test]
     fn dates_and_sizes_have_shorter_forms() {
         assert_eq!(
             shorter_dates("25 Apr 2026, 14:03"),

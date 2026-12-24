@@ -772,6 +772,33 @@ fn fills_canvas(img: &image::RgbaImage) -> bool {
     right.max(bottom).saturating_mul(2) >= img.width().max(img.height())
 }
 
+/// The most a small type icon is enlarged to: past this the picture is only blur.
+#[cfg_attr(not(windows), allow(dead_code))]
+const MAX_ICON_GROWTH: u32 = 3;
+
+/// A type icon at `edge` on its long side: shrunk, or enlarged (at most [`MAX_ICON_GROWTH`]
+/// times) when the type ships no picture that big, so that it is not drawn smaller than its
+/// neighbours (Java's .jar in the icon view, Y6 BG2). Not for thumbnails.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn fill_edge(img: image::RgbaImage, edge: u32) -> image::RgbaImage {
+    let (w, h) = (img.width(), img.height());
+    let long = w.max(h);
+    let target = edge.min(long.saturating_mul(MAX_ICON_GROWTH));
+    if long == 0 || long >= target {
+        return fit(img, edge);
+    }
+    let scale = |side: u32| {
+        ((u64::from(side) * u64::from(target) + u64::from(long) / 2) / u64::from(long)).max(1)
+            as u32
+    };
+    image::imageops::resize(
+        &img,
+        scale(w),
+        scale(h),
+        image::imageops::FilterType::CatmullRom,
+    )
+}
+
 /// Shrinks `img` to at most `edge` on its long side, keeping the aspect.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn fit(img: image::RgbaImage, edge: u32) -> image::RgbaImage {
@@ -1246,7 +1273,7 @@ mod win {
                 break;
             }
         }
-        Some(fit(best?, edge))
+        Some(super::fill_edge(best?, edge))
     }
 
     /// The icon `index` of the system image list of `kind` (`SHIL_*`).
@@ -2323,6 +2350,15 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_small_type_icon_grows_to_the_edge_but_not_without_bound() {
+        let square = |side| image::RgbaImage::new(side, side);
+        assert_eq!(fill_edge(square(48), 96).dimensions(), (96, 96));
+        assert_eq!(fill_edge(square(256), 96).dimensions(), (96, 96));
+        assert_eq!(fill_edge(square(16), 256).dimensions(), (48, 48));
+        assert_eq!(fill_edge(square(0), 96).dimensions(), (0, 0));
+    }
 
     #[test]
     fn decode_dims_and_cap() {
