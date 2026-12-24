@@ -941,7 +941,13 @@ impl UnlockSheet {
         }
         self.slot = Slot::Main;
         self.forget();
-        self.insert(secret, cx);
+        match self.layout().filter(|_| self.use_recovery) {
+            Some(layout) => layout.push(&mut self.recovery, secret),
+            None => {
+                let rules = Rules::secret(Limit::Chars(MAX_PASSWORD_CHARS));
+                self.password.insert_within(secret, rules);
+            }
+        }
         if self.secret().is_none() {
             self.forget();
             return Err("that is not a whole secret for this volume".into());

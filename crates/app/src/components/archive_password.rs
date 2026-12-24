@@ -255,7 +255,8 @@ impl PasswordStrip {
     /// The pipe's `password`: types `secret` into the field and presses Open.
     pub(crate) fn test_submit(&mut self, secret: &str, cx: &mut Context<Self>) {
         self.password.clear();
-        self.password.extend(secret.chars().take(MAX_CHARS));
+        self.password
+            .insert_within(secret, Rules::secret(Limit::Chars(MAX_CHARS)));
         self.submit(cx);
     }
 }
