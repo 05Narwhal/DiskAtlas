@@ -680,9 +680,9 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
 **Open.**
 - unverified: updating a real 26.1.0-beta "For everyone" install applies the new service settings (from EJ1; e1224173948e50 queued) -> N7
-- missing: the permission fix and the data-loss fixes in a published release (e122415164891b) -> Julian
-- missing: the release lacks EJ2's firewall-rule and 0 B fixes; both are under Known problems -> Julian (with the publish)
-- missing: the macOS arm64 package cannot be built (FFmpeg host gone); the workflow needs the answer before a tag -> Julian
+- missing: the permission fix and the data-loss fixes in a published release -> Julian e122415164891b
+- missing: the release lacks EJ2's firewall-rule and 0 B fixes; both are under Known problems -> Julian e122415164891b
+- missing: the macOS arm64 package cannot be built (FFmpeg host gone); the workflow needs the answer before a tag -> Julian e122415164891b
 - missing: on a volume with no room for a second copy of the blocks, a removal updates the index in place and is not crash-safe -> Z
 - missing: a listing held open across commits that grow a folder's index ends in `OutOfBounds` -> Z
 - missing: known gap, not to be tested (Julian, 2026-12-24): no EFS image with a recovery agent, DESX and 3DES not tried -> Z
