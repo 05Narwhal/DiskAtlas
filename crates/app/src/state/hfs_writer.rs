@@ -339,6 +339,16 @@ impl HfsWriter {
         }
     }
 
+    /// [`Self::check_name`] for the rename of `old` to `name` in `parent`. A change of case
+    /// only is not a clash: where the volume ignores case the "taken" name is the item itself
+    /// (the rename still refuses a second item that holds it).
+    pub fn check_rename(&self, parent: NodeId, old: &str, name: &str) -> Result<()> {
+        match self.check_name(parent, name) {
+            Err(Error::AlreadyExists { .. }) if old.to_lowercase() == name.to_lowercase() => Ok(()),
+            other => other,
+        }
+    }
+
     /// Makes the folder `name` in `dir`.
     pub fn create_folder(&self, dir: NodeId, name: &str) -> Result<NodeId> {
         let (_gate, writer) = self.write()?;

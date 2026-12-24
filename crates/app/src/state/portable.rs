@@ -157,6 +157,14 @@ impl PortableWriter {
         }
     }
 
+    /// [`HfsWriter::check_rename`]: [`Self::check_name`], where a change of case is no clash.
+    pub fn check_rename(&self, parent: NodeId, old: &str, name: &str) -> Result<(), Error> {
+        match &self.backend {
+            Backend::Hfs(fs) => fs.check_rename(parent, old, name),
+            _ => Ok(()),
+        }
+    }
+
     /// Writes everything out and marks a volume cleanly unmounted (nothing to do for a phone or
     /// camera). Blocking: never from the UI thread.
     pub fn close(&self) -> Result<(), Error> {

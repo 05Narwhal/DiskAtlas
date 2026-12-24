@@ -4123,7 +4123,7 @@ impl Explorer {
                 // executor (the check reads the volume).
                 self.run_op(window, cx, move || {
                     match writer
-                        .check_name(dir, &name)
+                        .check_rename(dir, &old, &name)
                         .and_then(|()| writer.rename(node, dir, &old, &name))
                     {
                         Ok(()) => OpOutcome {

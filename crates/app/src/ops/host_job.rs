@@ -96,7 +96,7 @@ fn measure(
         };
         let dest = into.join(name);
         let clash = dest.symlink_metadata().is_ok();
-        let left_out = (op == HostOp::Move && from.parent() == Some(into))
+        let left_out = (op == HostOp::Move && super::same_as(into)(from.parent()))
             // Without merging, a Skip leaves the whole item out; with it, only the clashes.
             || (!resolve.merge && resolve.default == super::Conflict::Skip && clash)
             || (from.is_dir() && into.starts_with(from));
@@ -335,6 +335,44 @@ mod tests {
         assert_eq!(done.links_left_out, 1);
         assert!(done.copied.is_empty() && done.replaced.is_empty() && done.error.is_none());
         assert!(dest.join("j/mine.txt").exists());
+    }
+
+    /// Uses the Recycle Bin, and takes its file out of it again.
+    #[cfg(windows)]
+    #[test]
+    fn a_pasted_file_that_replaced_one_brings_it_back_on_undo() {
+        let temp = Temp::new("job-replace");
+        let tag = format!("atlas-job-replace-{}.txt", std::process::id());
+        let dest = temp.0.join("dest");
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(temp.0.join(&tag), b"new").unwrap();
+        std::fs::write(dest.join(&tag), b"old").unwrap();
+        let mut resolve = Resolve::from(Conflict::Replace);
+        resolve.merge = true;
+        let done = run(
+            &[HostPath::for_test(temp.0.join(&tag))],
+            &HostPath::for_test(dest.clone()),
+            HostOp::Copy,
+            resolve,
+            &mut |_| true,
+        );
+        assert_eq!(done.replaced, [dest.join(&tag)]);
+        crate::ops::Step::Copied {
+            created: done.copied,
+            label: "Copy",
+        }
+        .with_replaced(&done.replaced)
+        .undo()
+        .unwrap();
+        assert_eq!(std::fs::read(dest.join(&tag)).unwrap(), b"old");
+        // Leave nothing of the test in the bin.
+        let _ = crate::platform::com_thread::run(move || {
+            let mine: Vec<_> = trash::os_limited::list()?
+                .into_iter()
+                .filter(|item| item.name.to_string_lossy() == tag)
+                .collect();
+            trash::os_limited::purge_all(mine)
+        });
     }
 
     #[test]

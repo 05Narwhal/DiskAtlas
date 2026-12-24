@@ -170,12 +170,16 @@ pub fn stem_len(name: &str) -> usize {
 }
 
 /// `name` made unique inside `dir`: "name", then "name (2)", "name (3)" and so on, the number
-/// before the extension.
+/// before the extension. A folder has no extension: its number goes at the end.
 pub fn unique_name(dir: &Path, name: &str) -> String {
     if !exists(&dir.join(name)) {
         return name.to_owned();
     }
-    let stem = stem_len(name);
+    let stem = if dir.join(name).is_dir() {
+        name.len()
+    } else {
+        stem_len(name)
+    };
     let (base, extension) = name.split_at(stem);
     (2u32..)
         .map(|n| format!("{base} ({n}){extension}"))
@@ -186,6 +190,57 @@ pub fn unique_name(dir: &Path, name: &str) -> String {
 /// True when something is at `path`, a link included.
 fn exists(path: &Path) -> bool {
     path.symlink_metadata().is_ok()
+}
+
+/// `path` with its links, junctions and other spellings resolved; as given when that fails.
+fn real(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Tells whether a folder is `dir`, however it was reached: a paste into the source's own folder
+/// through a junction must not replace the source with itself. Remembers the last answer, as the
+/// items of one job share their folder.
+fn same_as(dir: &Path) -> impl FnMut(Option<&Path>) -> bool {
+    let target = real(dir);
+    let dir = dir.to_path_buf();
+    let mut last: Option<(PathBuf, bool)> = None;
+    move |parent: Option<&Path>| {
+        let Some(parent) = parent else { return false };
+        if parent == dir {
+            return true;
+        }
+        match &last {
+            Some((seen, same)) if seen == parent => *same,
+            _ => {
+                let same = real(parent) == target;
+                last = Some((parent.to_path_buf(), same));
+                same
+            }
+        }
+    }
+}
+
+/// True when `path` is the folder `holder` or lies in it, however either was reached. A link is
+/// judged by its own place, not by where it points.
+fn inside(path: &Path, holder: &Path) -> bool {
+    let link = |p: &Path| {
+        p.symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+    };
+    path.starts_with(holder) || (!link(holder) && real(path).starts_with(real(holder)))
+}
+
+/// True when `to` is `from` under another case of its name, on a filesystem that ignores case.
+/// Where case matters another item may hold that name, and a rename onto it would destroy it.
+fn only_case_differs(from: &Path, to: &Path) -> bool {
+    let (Some(old), Some(new), Some(dir)) = (from.file_name(), to.file_name(), to.parent()) else {
+        return false;
+    };
+    from.parent() == Some(dir)
+        && old.to_string_lossy().to_lowercase() == new.to_string_lossy().to_lowercase()
+        // Fails closed: a folder that cannot be listed counts as holding the name.
+        && std::fs::read_dir(dir)
+            .is_ok_and(|entries| entries.flatten().all(|entry| entry.file_name() != new))
 }
 
 /// Makes "New folder" (or "New folder (2)") in `parent`.
@@ -235,10 +290,7 @@ pub fn rename(from: &HostPath, new_name: &str) -> io::Result<PathBuf> {
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.message()))?;
     let from = from.path();
     let to = from.with_file_name(new_name);
-    let same_item_other_case = from
-        .file_name()
-        .is_some_and(|old| old.to_string_lossy().to_lowercase() == new_name.to_lowercase());
-    if exists(&to) && !same_item_other_case {
+    if exists(&to) && !only_case_differs(from, &to) {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             format!("\u{201c}{new_name}\u{201d} already exists here."),
@@ -268,9 +320,10 @@ pub fn replace_conflict(
     if conflict != Conflict::Replace {
         return None;
     }
+    let mut here = same_as(dir);
     items
         .iter()
-        .filter(|item| item.path().parent() != Some(dir))
+        .filter(|item| !here(item.path().parent()))
         .filter_map(|item| item.path().file_name())
         .map(|name| dir.join(name))
         .find(|namesake| {
@@ -341,7 +394,7 @@ pub fn delete_permanently(paths: &[HostPath]) -> Result<(), String> {
         if metadata.is_dir() {
             std::fs::remove_dir_all(path).map_err(fail)?;
         } else {
-            std::fs::remove_file(path).map_err(fail)?;
+            remove_leaf(path, &metadata).map_err(fail)?;
         }
         crate::state::labels::removed(path);
     }
@@ -449,7 +502,7 @@ pub fn copy_into(
         ask(watch, Copying::LinkLeftOut)?;
         return Ok(None);
     }
-    if from.is_dir() && dir.starts_with(from) {
+    if from.is_dir() && inside(dir, from) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "A folder cannot be copied into itself.",
@@ -457,7 +510,7 @@ pub fn copy_into(
     }
     // The namesake of an item copied into its own folder is the item itself: "Replace" would
     // bin the source.
-    if from.parent() == Some(dir) {
+    if same_as(dir)(from.parent()) {
         resolve = Conflict::KeepBoth.into();
     }
     if resolve.merge && from.is_dir() && dir.join(&name).is_dir() {
@@ -466,7 +519,7 @@ pub fn copy_into(
     }
     // Before `settle_target`, which may put the namesake in the bin.
     ask(watch, Copying::Between)?;
-    let Some(target) = settle_target(dir, &name, &resolve)? else {
+    let Some(target) = settle_target(from, dir, &name, &resolve, watch)? else {
         return Ok(None);
     };
     watch(Copying::Target(&target));
@@ -489,11 +542,11 @@ pub fn move_into(
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no name"))?
         .to_string_lossy()
         .into_owned();
-    if source.parent() == Some(folder) {
+    if same_as(folder)(source.parent()) {
         // Already there.
         return Ok(None);
     }
-    if source.is_dir() && folder.starts_with(source) {
+    if source.is_dir() && inside(folder, source) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "A folder cannot be moved into itself.",
@@ -506,7 +559,7 @@ pub fn move_into(
         return Ok(None);
     }
     ask(watch, Copying::Between)?;
-    let Some(target) = settle_target(folder, &name, &resolve)? else {
+    let Some(target) = settle_target(source, folder, &name, &resolve, watch)? else {
         return Ok(None);
     };
     watch(Copying::Target(&target));
@@ -543,15 +596,37 @@ pub(crate) fn finish_move(source: &Path, target: &Path, watch: &mut Watch<'_>) -
             "The copy is not the same as the original, which was left in place.",
         ));
     }
-    if source.symlink_metadata()?.is_dir() {
+    let metadata = source.symlink_metadata()?;
+    if metadata.is_dir() {
         std::fs::remove_dir_all(source)
     } else {
-        std::fs::remove_file(source)
+        remove_leaf(source, &metadata)
     }
 }
 
-/// The path to write `name` to inside `dir`, or `None` to skip it.
-fn settle_target(dir: &Path, name: &str, resolve: &Resolve) -> io::Result<Option<PathBuf>> {
+/// Removes a file or a link (never what the link points at). Windows removes a link to a folder
+/// (a junction included) as a folder: `remove_file` refuses it.
+fn remove_leaf(path: &Path, metadata: &std::fs::Metadata) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt;
+        if metadata.file_type().is_symlink_dir() {
+            return std::fs::remove_dir(path);
+        }
+    }
+    let _ = metadata;
+    std::fs::remove_file(path)
+}
+
+/// The path to write `from` to inside `dir` under `name`, or `None` to skip it. A file Replace
+/// sends to the bin is told to `watch`, so undo can bring it back.
+fn settle_target(
+    from: &Path,
+    dir: &Path,
+    name: &str,
+    resolve: &Resolve,
+    watch: &mut Watch<'_>,
+) -> io::Result<Option<PathBuf>> {
     let target = dir.join(name);
     if !exists(&target) {
         return Ok(Some(target));
@@ -560,8 +635,16 @@ fn settle_target(dir: &Path, name: &str, resolve: &Resolve) -> io::Result<Option
         Conflict::Skip => Ok(None),
         Conflict::KeepBoth => Ok(Some(dir.join(unique_name(dir, name)))),
         Conflict::Replace => {
+            // As in a merge, a whole folder is never binned for a file of its name (nor a file
+            // for a folder), nor anything that holds the incoming item: it arrives beside it.
+            let folder = |p: &Path| p.symlink_metadata().is_ok_and(|meta| meta.is_dir());
+            if folder(&target) != folder(from) || inside(from, &target) {
+                return Ok(Some(dir.join(unique_name(dir, name))));
+            }
             resolve.guard_replace(&target)?;
             trash_one(&target)?;
+            // The old file is gone already: a stop is heard at the next step.
+            let _ = watch(Copying::Replaced(&target));
             Ok(Some(target))
         }
     }
@@ -715,6 +798,25 @@ pub(crate) mod tests {
         assert!(error.contains("tree"), "{error}");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_deletes_as_itself() {
+        let temp = Temp::new("del-junction");
+        let (outside, link) = (temp.0.join("outside"), temp.0.join("link"));
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("keep.txt"), b"keep").unwrap();
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&outside)
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        delete_permanently(&[HostPath::for_test(link.clone())]).unwrap();
+        assert!(link.symlink_metadata().is_err());
+        assert!(outside.join("keep.txt").exists());
+    }
+
     #[test]
     fn split_by_presence_separates_taken_from_left() {
         let temp = Temp::new("split");
@@ -860,6 +962,70 @@ pub(crate) mod tests {
         assert_eq!(made, dir.0.join("a (2).txt"));
         assert_eq!(std::fs::read(&file).unwrap(), b"keep");
         assert_eq!(std::fs::read(&made).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn a_change_of_case_renames_and_is_undone_and_redone() {
+        let dir = Temp::new("case");
+        let file = dir.0.join("report.txt");
+        std::fs::write(&file, b"x").unwrap();
+        let to = rename(&HostPath::for_test(file.clone()), "Report.txt").unwrap();
+        let name = || {
+            let entry = std::fs::read_dir(&dir.0).unwrap().next().unwrap();
+            entry.unwrap().file_name().into_string().unwrap()
+        };
+        assert_eq!(name(), "Report.txt");
+        let step = Step::Moved {
+            pairs: vec![(file, to)],
+        };
+        step.undo().unwrap();
+        assert_eq!(name(), "report.txt");
+        step.redo().unwrap();
+        assert_eq!(name(), "Report.txt");
+    }
+
+    #[test]
+    fn replace_never_bins_a_folder_for_a_file_of_the_same_name() {
+        let temp = Temp::new("mixed-top");
+        let (file, dest) = (temp.0.join("v1.2"), temp.0.join("dest"));
+        std::fs::write(&file, b"a file").unwrap();
+        std::fs::create_dir_all(dest.join("v1.2")).unwrap();
+        std::fs::write(dest.join("v1.2/inside.txt"), b"precious").unwrap();
+        let item = HostPath::for_test(file);
+        let into = HostPath::for_test(dest.clone());
+        let made = copy_into(&item, &into, Conflict::Replace, &mut |_| true).unwrap();
+        assert_eq!(made, Some(dest.join("v1.2 (2)")));
+        assert!(dest.join("v1.2/inside.txt").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_same_folder_through_a_junction_keeps_the_source() {
+        let temp = Temp::new("same-junction");
+        let (data, link) = (temp.0.join("data"), temp.0.join("link"));
+        std::fs::create_dir_all(data.join("tree")).unwrap();
+        std::fs::write(data.join("a.txt"), b"keep").unwrap();
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&data)
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        let item = HostPath::for_test(data.join("a.txt"));
+        let into = HostPath::for_test(link.clone());
+        let go: &mut Watch<'_> = &mut |_| true;
+        assert_eq!(
+            move_into(&item, &into, Conflict::Replace, go).unwrap(),
+            None
+        );
+        let copy = copy_into(&item, &into, Conflict::Replace, go).unwrap();
+        assert_eq!(copy, Some(link.join("a (2).txt")));
+        assert_eq!(std::fs::read(data.join("a.txt")).unwrap(), b"keep");
+        // A folder into itself, under the junction's name for it.
+        let tree = HostPath::for_test(data.join("tree"));
+        let within = HostPath::for_test(link.join("tree"));
+        assert!(copy_into(&tree, &within, Conflict::KeepBoth, go).is_err());
     }
 
     #[test]

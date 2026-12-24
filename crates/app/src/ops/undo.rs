@@ -226,7 +226,7 @@ fn relocate_all<'a>(pairs: impl Iterator<Item = (&'a PathBuf, &'a PathBuf)>) -> 
                 name_of(from)
             ));
         }
-        if to.symlink_metadata().is_ok() {
+        if to.symlink_metadata().is_ok() && !super::only_case_differs(from, to) {
             return Err(format!(
                 "\u{201c}{}\u{201d} is in that place already.",
                 name_of(to)

@@ -30,7 +30,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::{Conflict, Copying, HostPath, Watch, ask, exists, name_of, normal, unique_name};
+use super::{
+    Conflict, Copying, HostPath, Watch, ask, exists, name_of, normal, same_as, unique_name,
+};
 
 /// Most clashes the scan lists; a job with more is decided by the whole-job answer.
 const MAX_CLASHES: usize = 20_000;
@@ -145,9 +147,10 @@ pub struct Scan {
 pub fn scan(items: &[HostPath], dir: &HostPath) -> Scan {
     let mut found = Scan::default();
     // (incoming, destination, directly under `dir`)
+    let mut here = same_as(dir.path());
     let mut open: Vec<(PathBuf, PathBuf, bool)> = items
         .iter()
-        .filter(|item| item.path().parent() != Some(dir.path()))
+        .filter(|item| !here(item.path().parent()))
         .filter_map(|item| {
             let name = item.path().file_name()?;
             Some((item.path().to_path_buf(), dir.path().join(name), true))
