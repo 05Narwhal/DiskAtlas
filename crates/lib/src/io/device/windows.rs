@@ -46,18 +46,18 @@ use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_BUSY, ERROR_LOCK_VIOLATION, ERROR_MORE_DATA, ERROR_SHARING_VIOLATION,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    BusTypeAta, BusTypeAtapi, BusTypeMmc, BusTypeNvme, BusTypeSas, BusTypeSata, BusTypeScsi,
-    BusTypeSd, BusTypeUsb, FILE_DEVICE_CD_ROM, FILE_DEVICE_DISK, FILE_DEVICE_DVD,
-    FILE_FLAG_WRITE_THROUGH, FILE_SHARE_READ, FILE_SHARE_WRITE, STORAGE_BUS_TYPE,
+    BusTypeAta, BusTypeAtapi, BusTypeFileBackedVirtual, BusTypeMmc, BusTypeNvme, BusTypeSas,
+    BusTypeSata, BusTypeScsi, BusTypeSd, BusTypeUsb, FILE_DEVICE_CD_ROM, FILE_DEVICE_DISK,
+    FILE_DEVICE_DVD, FILE_FLAG_WRITE_THROUGH, FILE_SHARE_READ, FILE_SHARE_WRITE, STORAGE_BUS_TYPE,
 };
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::{
     DISK_GEOMETRY, DISK_GEOMETRY_EX, FSCTL_DISMOUNT_VOLUME, FSCTL_LOCK_VOLUME,
     GUID_DEVINTERFACE_DISK, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, IOCTL_STORAGE_CHECK_VERIFY2,
-    IOCTL_STORAGE_EJECT_MEDIA, IOCTL_STORAGE_GET_DEVICE_NUMBER, IOCTL_STORAGE_LOAD_MEDIA,
-    IOCTL_STORAGE_MEDIA_REMOVAL, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery,
-    STORAGE_DEVICE_DESCRIPTOR, STORAGE_DEVICE_NUMBER, STORAGE_PROPERTY_QUERY,
-    StorageDeviceProperty,
+    IOCTL_STORAGE_EJECT_MEDIA, IOCTL_STORAGE_GET_DEVICE_NUMBER, IOCTL_STORAGE_GET_HOTPLUG_INFO,
+    IOCTL_STORAGE_LOAD_MEDIA, IOCTL_STORAGE_MEDIA_REMOVAL, IOCTL_STORAGE_QUERY_PROPERTY,
+    PropertyStandardQuery, STORAGE_DEVICE_DESCRIPTOR, STORAGE_DEVICE_NUMBER,
+    STORAGE_PROPERTY_QUERY, StorageDeviceProperty,
 };
 use windows_sys::Win32::System::RestartManager::{
     CCH_RM_SESSION_KEY, RM_PROCESS_INFO, RmEndSession, RmGetList, RmRegisterResources,
@@ -162,6 +162,36 @@ pub(super) fn on_removable_disk(root: &Path) -> bool {
         .ok()
         .flatten()
         .is_some_and(|disk| disk.removable)
+}
+
+/// See [`super::on_detachable_disk`].
+pub(super) fn on_detachable_disk(root: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    let Some(Component::Prefix(prefix)) = root.components().next() else {
+        return false;
+    };
+    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
+        return false;
+    };
+    let Ok(Some(number)) = volume_disk_number(char::from(letter)) else {
+        return false;
+    };
+    let Ok(disk) = OpenOptions::new()
+        .access_mode(0)
+        .open(physical_drive_path(number))
+    else {
+        return false;
+    };
+    if let Ok(d) = descriptor(&disk)
+        && (d.virtual_disk || super::is_ejectable(d.removable, d.optical, d.bus))
+    {
+        return true;
+    }
+    // STORAGE_HOTPLUG_INFO: a 4-byte size, then MediaRemovable, MediaHotplug,
+    // DeviceHotplug and a cache flag, one byte each.
+    let mut info = [0u8; 8];
+    ioctl(&disk, IOCTL_STORAGE_GET_HOTPLUG_INFO, &[], &mut info)
+        .is_ok_and(|n| n >= 7 && info.get(4..7).is_some_and(|flags| flags != [0, 0, 0]))
 }
 
 /// The number of the physical disk under drive `letter`, or `None` when the
@@ -629,6 +659,8 @@ struct Descriptor {
     removable_media: bool,
     bus: Bus,
     optical: bool,
+    /// A virtual disk backed by a file (an attached VHD or VHDX).
+    virtual_disk: bool,
 }
 
 impl Descriptor {
@@ -639,6 +671,7 @@ impl Descriptor {
         removable_media: false,
         bus: Bus::Other,
         optical: false,
+        virtual_disk: false,
     };
 }
 
@@ -717,6 +750,7 @@ fn parse_descriptor(bytes: &[u8]) -> io::Result<Descriptor> {
         removable_media,
         bus: bus_from_raw(bus),
         optical: device_type == SCSI_TYPE_CDROM,
+        virtual_disk: bus == BusTypeFileBackedVirtual,
     })
 }
 
@@ -847,6 +881,16 @@ fn letters_on(target: Target) -> Vec<char> {
         .collect()
 }
 
+/// `X:\` for each drive letter whose volume is on the drive at `path`.
+pub(super) fn letter_roots_on(path: &Path) -> Vec<PathBuf> {
+    parse_target(path)
+        .map(letters_on)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|letter| PathBuf::from(format!("{letter}:\\")))
+        .collect()
+}
+
 /// The Win32 error code of `e`, if it has one.
 fn os_code(e: &io::Error) -> Option<u32> {
     e.raw_os_error().and_then(|c| u32::try_from(c).ok())
@@ -880,36 +924,53 @@ fn eject_failure(e: io::Error, roots: &[String], path: &Path) -> Error {
     }
 }
 
-/// Ejects the media or the device at `path`.
-///
-/// Every host volume on the drive is opened read/write (shared), locked
-/// (up to 5 tries, 200 ms apart) and dismounted; the handles stay open until
-/// the eject call is done. Optical drives and removable media then get
-/// `IOCTL_STORAGE_EJECT_MEDIA`; a fixed USB disk gets
-/// `CM_Request_Device_Eject` on its device node's parent (the USB storage
-/// device), then on the disk node itself.
-pub(super) fn eject(path: &Path) -> Result<()> {
+/// The volumes of a drive, locked and dismounted. Dropping it closes the
+/// handles, and Windows mounts the volumes again when they are next used.
+#[derive(Debug)]
+pub(super) struct EjectLock {
+    path: PathBuf,
+    target: Target,
+    roots: Vec<String>,
+    volumes: Vec<File>,
+}
+
+/// The first half of an eject: every host volume on the drive at `path` is
+/// opened read/write (shared), locked (up to 5 tries, 200 ms apart) and
+/// dismounted. A volume another program holds fails with `InUse` and nothing
+/// stays locked.
+pub(super) fn lock_for_eject(path: &Path) -> Result<EjectLock> {
     let target = parse_target(path)
         .ok_or_else(|| Error::unsupported("eject: not a physical drive or optical drive path"))?;
     let letters = letters_on(target);
     let roots: Vec<String> = letters.iter().map(|l| format!("{l}:\\")).collect();
+    // A fixed disk goes through Plug and Play, which refuses while a file on it
+    // is open. Removable and optical media rely on the lock taken here, and the
+    // disk Windows runs from is never asked about without it.
+    let pnp = matches!(target, Target::Disk(_))
+        && !removable_media(path)
+        && !system_letter().is_some_and(|system| letters.contains(&system));
 
     let mut volumes: Vec<File> = Vec::new();
     for &letter in &letters {
-        let file = open_volume(letter).map_err(|e| {
+        let file = match open_volume(letter) {
+            Ok(file) => file,
             // Access denied at open is also what a missing privilege looks
             // like: it counts as a refusal only when someone is named.
-            if os_code(&e) == Some(ERROR_ACCESS_DENIED) {
+            Err(e) if os_code(&e) == Some(ERROR_ACCESS_DENIED) => {
                 let holders = rm_holders(&roots);
-                if holders.is_empty() {
-                    Error::io(eject_context(path), e)
-                } else {
-                    Error::InUse { holders }
+                if !holders.is_empty() {
+                    return Err(Error::InUse { holders });
                 }
-            } else {
-                eject_failure(e, &roots, path)
+                if !pnp {
+                    return Err(Error::io(eject_context(path), e));
+                }
+                // Without administrator rights a fixed disk's volume cannot be
+                // locked; Windows' own "Eject" does not lock it either.
+                volumes.clear();
+                break;
             }
-        })?;
+            Err(e) => return Err(eject_failure(e, &roots, path)),
+        };
         lock_volume(&file).map_err(|e| eject_failure(e, &roots, path))?;
         volumes.push(file);
     }
@@ -917,34 +978,45 @@ pub(super) fn eject(path: &Path) -> Result<()> {
         ioctl(file, FSCTL_DISMOUNT_VOLUME, &[], &mut [])
             .map_err(|e| eject_failure(e, &roots, path))?;
     }
+    Ok(EjectLock {
+        path: path.to_path_buf(),
+        target,
+        roots,
+        volumes,
+    })
+}
 
-    let optical = matches!(target, Target::Optical(_));
-    let removable_media = OpenOptions::new()
-        .access_mode(0)
-        .open(path)
-        .and_then(|f| descriptor(&f))
-        .is_ok_and(|d| d.removable_media);
-    if optical || removable_media {
-        let device;
-        let handle = match volumes.first() {
-            Some(f) => f,
-            None => {
-                device = open_device(path).map_err(|e| eject_failure(e, &roots, path))?;
-                &device
-            }
-        };
-        // Allow removal first; a drive that does not support it still ejects.
-        let _ = ioctl(handle, IOCTL_STORAGE_MEDIA_REMOVAL, &[0u8], &mut []);
-        ioctl(handle, IOCTL_STORAGE_EJECT_MEDIA, &[], &mut [])
-            .map_err(|e| eject_failure(e, &roots, path))?;
-        drop(volumes);
-    } else if let Target::Disk(number) = target {
-        // PnP removal is vetoed by any open handle, ours included: the
-        // volumes are dismounted, so close them before asking.
-        drop(volumes);
-        cm_eject(number, &roots, path)?;
+impl EjectLock {
+    /// The second half of an eject. Optical drives and removable media get
+    /// `IOCTL_STORAGE_EJECT_MEDIA` with the volume handles still open; a fixed
+    /// USB disk gets `CM_Request_Device_Eject` on its device node's parent (the
+    /// USB storage device), then on the disk node itself. Again on the same
+    /// lock after `InUse` tries the same step.
+    pub(super) fn eject(&mut self) -> Result<()> {
+        let path = self.path.as_path();
+        let roots = &self.roots;
+        let optical = matches!(self.target, Target::Optical(_));
+        if optical || removable_media(path) {
+            let device;
+            let handle = match self.volumes.first() {
+                Some(f) => f,
+                None => {
+                    device = open_device(path).map_err(|e| eject_failure(e, roots, path))?;
+                    &device
+                }
+            };
+            // Allow removal first; a drive that does not support it still ejects.
+            let _ = ioctl(handle, IOCTL_STORAGE_MEDIA_REMOVAL, &[0u8], &mut []);
+            ioctl(handle, IOCTL_STORAGE_EJECT_MEDIA, &[], &mut [])
+                .map_err(|e| eject_failure(e, roots, path))?;
+        } else if let Target::Disk(number) = self.target {
+            // PnP removal is vetoed by any open handle, ours included: the
+            // volumes are dismounted, so close them before asking.
+            self.volumes.clear();
+            cm_eject(number, roots, path)?;
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 /// Locks and dismounts every host volume on the optical drive at `path` (a burn's exclusive
@@ -999,6 +1071,25 @@ pub(super) fn load_media(path: &Path) -> Result<()> {
     let file = open_device(path).map_err(|e| Error::io(ctx(), e))?;
     ioctl(&file, IOCTL_STORAGE_LOAD_MEDIA, &[], &mut []).map_err(|e| Error::io(ctx(), e))?;
     Ok(())
+}
+
+/// The drive letter Windows runs from, upper case.
+fn system_letter() -> Option<char> {
+    std::env::var("SystemDrive")
+        .ok()?
+        .chars()
+        .next()
+        .map(|letter| letter.to_ascii_uppercase())
+}
+
+/// Whether the drive at `path` takes its media out (a card, a stick); false when
+/// it cannot be asked.
+fn removable_media(path: &Path) -> bool {
+    OpenOptions::new()
+        .access_mode(0)
+        .open(path)
+        .and_then(|f| descriptor(&f))
+        .is_ok_and(|d| d.removable_media)
 }
 
 /// Opens a device for the media ioctls: read access, shared.

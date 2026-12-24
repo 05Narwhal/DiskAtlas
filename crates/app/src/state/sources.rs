@@ -63,7 +63,10 @@ use gpui::{
 use std::sync::{Mutex, OnceLock};
 
 mod disc;
+mod eject;
 pub use disc::{BurnView, DiscOption, DiscOptions, Phase as BurnPhase};
+pub use eject::EjectStep;
+use eject::{Ejected, is_quiet, leaving_drives, leaving_roots, on_drives};
 mod rebuild;
 mod second_device;
 pub use second_device::{DeviceOffer, DeviceRole};
@@ -759,33 +762,12 @@ impl Disk {
 
 /// Whether a disk offers Eject (`x2-look-reach-preview.md` 3.3).
 fn can_eject(group: SourceGroup, removable: bool, optical: bool, bus: Bus) -> bool {
-    group == SourceGroup::Disks
-        && (removable || optical || matches!(bus, Bus::Usb | Bus::Sd | Bus::Mmc))
+    group == SourceGroup::Disks && device::is_ejectable(removable, optical, bus)
 }
 
 /// How long the poll leaves a disk the user ejected out of the list while the system still
 /// reports it.
 const EJECT_QUIET: Duration = Duration::from_secs(10);
-
-/// A disk the user ejected: the poll does not add it back while it is still listed in the same
-/// media state.
-#[derive(Debug, Clone)]
-struct Ejected {
-    path: PathBuf,
-    media_present: bool,
-    at: Instant,
-}
-
-/// True when the poll should ignore the listed device `path`: it was ejected a moment ago and its
-/// media state is the one it had then. An optical drive whose disc came out lists as another
-/// state, so it shows up again as "No disc".
-fn is_quiet(ejected: &[Ejected], path: &Path, media_present: bool, now: Instant) -> bool {
-    ejected.iter().any(|e| {
-        e.path == path
-            && e.media_present == media_present
-            && now.saturating_duration_since(e.at) < EJECT_QUIET
-    })
-}
 
 /// The sentence for a refused or failed eject of the disk called `label`.
 pub fn eject_error_text(label: &str, error: &Error) -> String {
@@ -816,6 +798,8 @@ pub enum SourcesEvent {
     /// Disks or drive letters were unplugged: these sources are gone. A window showing one of
     /// them shows "Disconnected".
     Removed(Vec<SourceId>),
+    /// A step of ejecting a disk (`eject::EjectStep`): a window parks or closes its tabs.
+    Eject(EjectStep),
     /// Writing was turned off for this volume: what its search index holds may no longer match
     /// the disk, so the index is built again.
     VolumeWritten(SourceId),
@@ -2115,6 +2099,8 @@ pub struct Sources {
     helper_scan: u64,
     /// Disks the user ejected a moment ago (see [`is_quiet`]).
     ejected: Vec<Ejected>,
+    /// The transfer queue, which an eject asks before it closes anything.
+    transfers: Option<WeakEntity<Transfers>>,
     /// The archives open as sources, each with a counter that grows with every use. At most
     /// [`crate::state::archives::MAX_OPEN_ARCHIVES`]: opening one more closes the least recently
     /// used that no window shows (see `open_archive`).
@@ -2490,6 +2476,7 @@ impl Sources {
             helper_tried: Vec::new(),
             helper_scan: 0,
             ejected: Vec::new(),
+            transfers: None,
             archives: Vec::new(),
             archive_clock: 0,
             archive_request: 0,
@@ -3444,6 +3431,7 @@ impl Sources {
             self.paths
                 .iter()
                 .chain(&self.failed_roots)
+                .chain(leaving_roots(&self.ejected, Instant::now()))
                 .cloned()
                 .collect(),
         )
@@ -3460,6 +3448,15 @@ impl Sources {
         cx: &mut Context<Self>,
     ) -> Vec<(DeviceInfo, bool)> {
         let mut gone: Vec<SourceId> = Vec::new();
+        let leaving = leaving_drives(&self.ejected, Instant::now());
+        let roots: Vec<PathBuf> = roots
+            .into_iter()
+            .filter(|path| !on_drives(path, &leaving))
+            .collect();
+        let fresh: Vec<Probed> = fresh
+            .into_iter()
+            .filter(|root| !on_drives(&root.path, &leaving))
+            .collect();
         // Drive letters.
         for path in self.drive_roots.clone() {
             if !roots.contains(&path) {
@@ -3485,8 +3482,7 @@ impl Sources {
         match listed {
             Ok(mut now) => {
                 let at = Instant::now();
-                self.ejected
-                    .retain(|e| at.saturating_duration_since(e.at) < EJECT_QUIET);
+                self.ejected.retain(|e| e.holds_off(at));
                 let ejected = &self.ejected;
                 now.retain(|info| !is_quiet(ejected, &info.path, info.media_present, at));
                 let known: Vec<DeviceKey> = self
@@ -3497,6 +3493,7 @@ impl Sources {
                         disk.group == SourceGroup::Disks
                             && disk.portable.is_none()
                             && disk.set.is_none()
+                            && !self.ejected.iter().any(|e| e.is_ejecting(&disk.path))
                     })
                     .map(|disk| DeviceKey {
                         path: disk.path.clone(),
@@ -3532,102 +3529,6 @@ impl Sources {
             self.polling = false;
         }
         to_scan
-    }
-
-    /// Ejects the disk `id`. A disk with media is closed first: its sources go (open windows show
-    /// "Disconnected") and nothing of it stays open, then the engine ejects on the background
-    /// executor. A refusal puts the disk back and says why. The caller has asked the user.
-    pub fn eject_disk(&mut self, id: DiskId, cx: &mut Context<Self>) {
-        let Some(disk) = self.disk(id).filter(|disk| disk.can_eject()) else {
-            return;
-        };
-        let (path, media_present, optical) = (disk.path.clone(), disk.media_present, disk.optical);
-        let volumes: Vec<SourceId> = disk.volumes.to_vec();
-        let label = self.disk_label(disk).to_string();
-        // A SquashFS or cramfs image keeps its changes until Apply: ejecting would lose them.
-        if let Some(text) = self.pending_eject_refusal(&volumes) {
-            cx.emit(SourcesEvent::Notice { text, failed: true });
-            cx.notify();
-            return;
-        }
-        // A volume elsewhere is being written with its journal on this disk.
-        if let Some(other) = self.journal_held_on(id) {
-            cx.emit(SourcesEvent::Notice {
-                text: format!(
-                    "Turn writing off for \u{201c}{other}\u{201d} first: its journal is on this disk."
-                ),
-                failed: true,
-            });
-            cx.notify();
-            return;
-        }
-        let now = Instant::now();
-        if is_quiet(&self.ejected, &path, media_present, now) {
-            // Already on its way out.
-            return;
-        }
-        // An empty optical drive has nothing open: its tray just opens.
-        let close_first = !(optical && !media_present);
-        self.ejected.push(Ejected {
-            path: path.clone(),
-            media_present,
-            at: now,
-        });
-        // Writing is closed before the disk goes: the writers are taken now and closed on the
-        // background executor ahead of the eject.
-        let writers = self.take_writers_of(&volumes);
-        if close_first {
-            let gone = self.remove_disk(&path, cx);
-            if !gone.is_empty() {
-                cx.emit(SourcesEvent::Removed(gone));
-            }
-            // A set that used this disk holds it open: it must go before the eject.
-            self.reassemble(cx);
-            cx.emit(SourcesEvent::Changed);
-            cx.emit(SourcesEvent::Notice {
-                text: format!("Ejecting {label}\u{2026}"),
-                failed: false,
-            });
-            cx.notify();
-        }
-        cx.spawn(async move |this, cx| {
-            let target = path.clone();
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    for writer in &writers {
-                        writer.close()?;
-                    }
-                    device::eject(&target)
-                })
-                .await;
-            this.update(cx, |this, cx| match result {
-                Ok(()) => {
-                    for e in this.ejected.iter_mut().filter(|e| e.path == path) {
-                        e.at = Instant::now();
-                    }
-                    if !optical {
-                        cx.emit(SourcesEvent::Notice {
-                            text: format!("{label} can be removed safely."),
-                            failed: false,
-                        });
-                    }
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "could not eject a disk");
-                    this.ejected.retain(|e| e.path != path);
-                    cx.emit(SourcesEvent::Notice {
-                        text: eject_error_text(&label, &error),
-                        failed: true,
-                    });
-                    if close_first {
-                        this.rescan_disk(path, false, cx);
-                    }
-                }
-            })
-            .ok();
-        })
-        .detach();
     }
 
     /// Closes the tray of the optical drive `id`; the poll sees the disc arrive.
@@ -4995,26 +4896,6 @@ mod tests {
         assert!(can_eject(g, false, false, Bus::Sd));
         assert!(!can_eject(g, false, false, Bus::Nvme));
         assert!(!can_eject(SourceGroup::DiskImages, true, false, Bus::Usb));
-    }
-
-    #[test]
-    fn the_poll_ignores_an_ejected_disk_until_its_media_changes_or_time_passes() {
-        let start = Instant::now();
-        let ejected = [Ejected {
-            path: PathBuf::from("d1"),
-            media_present: true,
-            at: start,
-        }];
-        let soon = start + Duration::from_secs(2);
-        assert!(is_quiet(&ejected, Path::new("d1"), true, soon));
-        assert!(!is_quiet(&ejected, Path::new("d1"), false, soon));
-        assert!(!is_quiet(&ejected, Path::new("d2"), true, soon));
-        assert!(!is_quiet(
-            &ejected,
-            Path::new("d1"),
-            true,
-            start + EJECT_QUIET
-        ));
     }
 
     #[test]

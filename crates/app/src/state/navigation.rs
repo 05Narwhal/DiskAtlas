@@ -568,6 +568,27 @@ impl Navigation {
         }
     }
 
+    /// Drops the entries on the sources `gone` from the history: an eject closes them. When the
+    /// folder shown was one, the nearest kept one takes its place; with none left the history is
+    /// empty and the caller shows a start place.
+    pub fn forget_sources(&mut self, gone: &[SourceId], cx: &mut Context<Self>) {
+        let shown = self.current().map(Location::source);
+        let mut snapshot = self.snapshot();
+        snapshot.retain_sources(|id| !gone.contains(&id));
+        self.history.entries = snapshot.entries;
+        self.history.index = snapshot.index;
+        if shown.is_some_and(|id| gone.contains(&id)) {
+            let location = self.current().cloned();
+            Self::arrived(
+                location.map(|location| Arrival {
+                    location,
+                    focus: None,
+                }),
+                cx,
+            );
+        }
+    }
+
     /// Shows the place and history of `snapshot` (another tab's), with one change event and no
     /// new history entry; the cursor goes to the row named `focus`. An empty snapshot clears the
     /// history: the caller navigates to a start place right after.

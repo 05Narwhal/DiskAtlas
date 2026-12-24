@@ -227,7 +227,9 @@ impl IndexStore {
                     | SourcesEvent::Removed(_)
                     | SourcesEvent::Reread(_)
                     | SourcesEvent::WritingChanged
-                    | SourcesEvent::Notice { .. } => {}
+                    | SourcesEvent::Notice { .. }
+                    // An eject takes its sources off the list first: `Changed` follows.
+                    | SourcesEvent::Eject(_) => {}
                 },
             ),
             // "Read disks when opened" turned on queues the volumes that are listed.

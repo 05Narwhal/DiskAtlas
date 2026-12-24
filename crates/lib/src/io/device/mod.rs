@@ -140,21 +140,84 @@ fn list_host() -> Result<Vec<DeviceInfo>> {
     }
 }
 
-/// Ejects the media or the device at `path` (a [`DeviceInfo::path`]).
+/// Ejects the media or the device at `path` (a [`DeviceInfo::path`]): [`lock_for_eject`], then
+/// [`EjectLock::eject`].
 ///
 /// Windows locks and dismounts every host volume on it, then ejects the
 /// media (removable and optical) or asks Plug and Play to eject the USB disk.
 /// When another program holds a volume this fails with
 /// [`Error::InUse`](crate::error::Error::InUse). Elsewhere it is unsupported.
 pub fn eject(path: &Path) -> Result<()> {
+    let mut lock = lock_for_eject(path)?;
+    lock.eject()
+}
+
+/// The host volumes of a drive, locked and dismounted for an eject. Dropping it gives them back.
+#[derive(Debug)]
+pub struct EjectLock {
+    #[cfg(target_os = "windows")]
+    inner: windows::EjectLock,
+}
+
+/// The first half of [`eject`]: takes the host volumes of the drive at `path` away from the host,
+/// which fails with [`Error::InUse`](crate::error::Error::InUse) while another program (or this
+/// one) holds a file or folder on one. A caller can so learn that the disk can go before it
+/// closes what it has open on the disk itself. Unsupported away from Windows.
+pub fn lock_for_eject(path: &Path) -> Result<EjectLock> {
     #[cfg(target_os = "windows")]
     {
-        windows::eject(path)
+        windows::lock_for_eject(path).map(|inner| EjectLock { inner })
     }
     #[cfg(not(target_os = "windows"))]
     {
         let _ = path;
         Err(crate::error::Error::unsupported("eject on this platform"))
+    }
+}
+
+impl EjectLock {
+    /// The second half of [`eject`]: ejects the media or the disk. After
+    /// [`Error::InUse`](crate::error::Error::InUse) (something still holds the disk itself) it
+    /// may be called again.
+    pub fn eject(&mut self) -> Result<()> {
+        #[cfg(target_os = "windows")]
+        {
+            self.inner.eject()
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            Err(crate::error::Error::unsupported("eject on this platform"))
+        }
+    }
+}
+
+/// The roots under which the host has the volumes of the disk or optical drive at `path` (a
+/// [`DeviceInfo::path`]): its drive letters, such as `E:\`, and the `\\?\Volume{…}\` path of each
+/// volume on the disk, so that one without a letter is named too. What a program holds below one
+/// of these keeps [`eject`] from succeeding. Empty for other paths and on other platforms.
+/// Blocking: it asks the drives.
+pub fn drive_roots_on(path: &Path) -> Vec<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        let mut roots = windows::letter_roots_on(path);
+        let disk = path.as_os_str();
+        roots.extend(
+            volumes()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|v| {
+                    v.disk
+                        .as_deref()
+                        .is_some_and(|d| d.as_os_str().eq_ignore_ascii_case(disk))
+                })
+                .map(|v| v.guid_path),
+        );
+        roots
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = path;
+        Vec::new()
     }
 }
 
@@ -236,6 +299,31 @@ fn removable_at(root: &Path, mounts: &[(PathBuf, bool)]) -> bool {
         .filter(|(at, _)| root.starts_with(at))
         .max_by_key(|(at, _)| at.as_os_str().len())
         .is_some_and(|&(_, removable)| removable)
+}
+
+/// Whether a disk with these properties can be ejected by the user: removable media, an optical
+/// drive, or one on a USB, SD or MMC bus. The app offers Eject by this rule.
+#[must_use]
+pub fn is_ejectable(removable: bool, optical: bool, bus: Bus) -> bool {
+    removable || optical || matches!(bus, Bus::Usb | Bus::Sd | Bus::Mmc)
+}
+
+/// Whether the disk under the drive-letter root `root` can leave while the computer runs: one
+/// [`is_ejectable`] accepts, one Windows calls hot-pluggable (an external eSATA or Thunderbolt
+/// enclosure) or a file-backed virtual disk (an attached VHD). A program that holds its volume
+/// open keeps it from going, so the index service leaves such a disk alone. False when it cannot
+/// be told, and away from Windows. Blocking.
+#[must_use]
+pub fn on_detachable_disk(root: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        windows::on_detachable_disk(root)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = root;
+        false
+    }
 }
 
 /// A host volume (a drive letter on Windows) and the physical disk it lives on.

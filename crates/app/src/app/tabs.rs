@@ -26,11 +26,11 @@ use std::sync::Arc;
 use disk_atlas_lib::fs::FileSystem;
 use gpui::{Context, Entity, Pixels, Point, SharedString, Window, point, px};
 
-use super::Workspace;
+use super::{Mode, Workspace};
 use crate::components::tab_strip::{TabItem, TabRequest};
 use crate::state::dnd::DropOn;
 use crate::state::navigation::{Location, NavSnapshot};
-use crate::state::sources::{SourceId, SourceKind, Sources};
+use crate::state::sources::{EjectStep, SourceId, SourceKind, Sources};
 use crate::state::tab_drag::on_strip;
 use crate::state::tabs::{Closed, TabId, Tabs};
 use crate::state::view::ViewMode;
@@ -55,6 +55,28 @@ pub struct TabSnapshot {
 }
 
 impl TabSnapshot {
+    /// A tab that opens Home. Not the start folder: "Last location" may be on the disk that an
+    /// eject is closing.
+    fn home() -> Self {
+        let folder = std::env::home_dir();
+        #[cfg(feature = "test-driver")]
+        let folder = crate::platform::test_pipe::start_folder_in(
+            crate::platform::test_pipe::test_root(),
+            folder,
+        );
+        Self {
+            pending: folder,
+            ..Self::default()
+        }
+    }
+
+    /// Whether the tab shows one of the sources `ids`.
+    fn shows(&self, ids: &[SourceId]) -> bool {
+        self.nav
+            .current()
+            .is_some_and(|here| ids.contains(&here.source()))
+    }
+
     /// The folder a drop on this tab's header goes into: none for a tab that shows search
     /// results or has not opened its folder yet.
     fn drop_folder(&self) -> Option<&Location> {
@@ -210,6 +232,179 @@ impl Workspace {
         let sources = self.sources.clone();
         self.tabs
             .each_snapshot_mut(|tab| tab.nav.refresh(|id| fs_of(&sources, id, cx)));
+        self.sync_tabs(cx);
+    }
+
+    /// A step of ejecting a disk (`state/sources/eject.rs`): the tabs on it are parked at Home
+    /// while it goes, then closed, or put back if it stays.
+    pub(super) fn eject_step(
+        &mut self,
+        step: &EjectStep,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match step {
+            EjectStep::Started { disk, park, closed } => {
+                // A preview reads the file it shows.
+                self.close_quick_look(window, cx);
+                self.forget_sources(closed, cx);
+                self.park_tabs(disk, park, cx);
+            }
+            EjectStep::Forget(volumes) => self.forget_sources(volumes, cx),
+            EjectStep::Ended {
+                disk,
+                ejected: true,
+            } => self.close_parked_tabs(disk, window, cx),
+            EjectStep::Ended {
+                disk,
+                ejected: false,
+            } => self.unpark_tabs(disk, cx),
+        }
+    }
+
+    /// Every history, and every cache that reads a source, lets the sources `gone` go.
+    fn forget_sources(&mut self, gone: &[SourceId], cx: &mut Context<Self>) {
+        if gone.is_empty() {
+            return;
+        }
+        let keep = |id: SourceId| !gone.contains(&id);
+        self.tabs.each_snapshot_mut(|tab| {
+            let had = !tab.nav.is_empty();
+            tab.nav.retain_sources(keep);
+            if had && tab.nav.is_empty() {
+                *tab = TabSnapshot::home();
+            }
+        });
+        for (_, _, tab) in &mut self.parked {
+            tab.nav.retain_sources(keep);
+        }
+        self.release_readers(gone, cx);
+        self.navigation
+            .update(cx, |navigation, cx| navigation.forget_sources(gone, cx));
+        if self.navigation.read(cx).current().is_none() {
+            self.restore_tab(TabSnapshot::home(), cx);
+        }
+        self.sync_tabs(cx);
+    }
+
+    /// Pictures and Properties windows of the sources `ids`, which read them.
+    fn release_readers(&mut self, ids: &[SourceId], cx: &mut Context<Self>) {
+        self.thumbnails.update(cx, |thumbnails, cx| {
+            for id in ids {
+                thumbnails.forget(*id, cx);
+            }
+        });
+        crate::state::properties::PropertiesWindows::close_for(ids, cx);
+    }
+
+    /// Sends every tab that shows one of `park` to Home, remembering what it showed.
+    fn park_tabs(&mut self, disk: &std::path::Path, park: &[SourceId], cx: &mut Context<Self>) {
+        let active = self.tabs.active_id();
+        let shown = self
+            .navigation
+            .read(cx)
+            .current()
+            .is_some_and(|here| park.contains(&here.source()));
+        if shown {
+            self.save_active_tab(cx);
+        }
+        let parked: Vec<(TabId, TabSnapshot)> = self
+            .tabs
+            .tabs()
+            .iter()
+            .filter(|tab| {
+                if tab.id() == active {
+                    shown
+                } else {
+                    tab.snapshot().shows(park)
+                }
+            })
+            .map(|tab| (tab.id(), tab.snapshot().clone()))
+            .collect();
+        for (id, was) in parked {
+            self.tabs.store(id, TabSnapshot::home());
+            self.parked.push((disk.to_path_buf(), id, was));
+        }
+        if shown {
+            self.restore_tab(TabSnapshot::home(), cx);
+        }
+        self.release_readers(park, cx);
+        self.sync_tabs(cx);
+    }
+
+    /// Takes the tabs parked for `disk` that are still where parking put them: at Home. One the
+    /// user has since taken elsewhere is theirs again.
+    fn take_parked(&mut self, disk: &std::path::Path, cx: &gpui::App) -> Vec<(TabId, TabSnapshot)> {
+        let (of_disk, others) = std::mem::take(&mut self.parked)
+            .into_iter()
+            .partition::<Vec<_>, _>(|(parked, _, _)| parked == disk);
+        self.parked = others;
+        let home = TabSnapshot::home().pending;
+        of_disk
+            .into_iter()
+            .filter(|(_, id, _)| {
+                let here = if *id == self.tabs.active_id() {
+                    self.navigation.read(cx).current()
+                } else {
+                    let Some(tab) = self.tabs.get(*id) else {
+                        return false;
+                    };
+                    tab.snapshot().nav.current()
+                };
+                here.is_none_or(|here| self.sources.read(cx).host_path_of(here) == home)
+            })
+            .map(|(_, id, was)| (id, was))
+            .collect()
+    }
+
+    /// The disk stayed: its parked tabs show what they did.
+    fn unpark_tabs(&mut self, disk: &std::path::Path, cx: &mut Context<Self>) {
+        for (id, was) in self.take_parked(disk, cx) {
+            if id == self.tabs.active_id() {
+                self.restore_tab(was, cx);
+            } else {
+                self.tabs.store(id, was);
+            }
+        }
+        self.sync_tabs(cx);
+    }
+
+    /// The disk went: its tabs close. A window with nothing else in it closes too if the user is
+    /// in another one; the window in use keeps a tab at Home, so an eject never quits.
+    fn close_parked_tabs(
+        &mut self,
+        disk: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let parked: Vec<TabId> = self
+            .take_parked(disk, cx)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        if parked.is_empty() {
+            return;
+        }
+        if parked.len() == self.tabs.len()
+            && self.mode != Mode::Picker
+            && self.is_background_window(cx)
+        {
+            let guard = Rc::clone(&self.close_guard);
+            guard(window, cx);
+            return;
+        }
+        let active = self.tabs.active_id();
+        // The active tab goes last: it is the one that stays when all of them were parked.
+        for id in parked
+            .iter()
+            .copied()
+            .filter(|id| *id != active)
+            .chain(parked.contains(&active).then_some(active))
+        {
+            if self.tabs.len() > 1 {
+                self.close_tab(id, window, cx);
+            }
+        }
         self.sync_tabs(cx);
     }
 

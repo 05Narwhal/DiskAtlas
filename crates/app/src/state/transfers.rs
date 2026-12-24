@@ -1251,6 +1251,26 @@ enum Msg {
 }
 
 /// A job being run and the channel its events arrive on.
+impl Job {
+    /// It reads or writes one of `devices` (`device_key`s). Every path counts, not only the ones
+    /// the queue rule orders jobs by: a second source folder may sit on another disk.
+    fn uses(&self, devices: &[String]) -> bool {
+        let on = |path: &Path| devices.contains(&device_key(path));
+        if self.devices.iter().any(|device| devices.contains(device)) {
+            return true;
+        }
+        match &self.work {
+            Work::Compress { sources, .. } | Work::CopyIn { sources, .. } => {
+                sources.iter().any(|path| on(path))
+            }
+            Work::Host { items, .. } => items.iter().any(|item| on(item.path())),
+            Work::Hop(HopWork::Send(send)) => send.roots.iter().any(|path| on(path)),
+            Work::Hop(HopWork::Receive(receive)) => on(&receive.folder),
+            _ => false,
+        }
+    }
+}
+
 struct Running {
     job: Job,
     rx: Receiver<Msg>,
@@ -1878,6 +1898,16 @@ impl Transfers {
     /// A job is running or waiting.
     pub fn busy(&self) -> bool {
         !self.running.is_empty() || !self.waiting.is_empty()
+    }
+
+    /// A job running or waiting reads or writes one of `devices` (`device_key`s): the user lets
+    /// it finish or cancels it before that disk is ejected.
+    pub fn uses(&self, devices: &[String]) -> bool {
+        self.running
+            .iter()
+            .map(|running| &running.job)
+            .chain(&self.waiting)
+            .any(|job| job.uses(devices))
     }
 
     /// How many jobs run now.

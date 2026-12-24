@@ -110,6 +110,7 @@ impl Shared {
             .detach();
             Transfers::new()
         });
+        sources.update(cx, |sources, _| sources.watch_transfers(&transfers));
         crate::views::transfers_window::watch(&transfers, cx);
         crate::state::file_clipboard::init(&sources, &transfers, cx);
         // Hop (Y5 H3). A test workspace without settings has none.
@@ -175,6 +176,12 @@ pub struct Workspace {
     carry: Option<tab_carry::Carry>,
     /// What the window's close button runs; closing the last tab runs it too.
     close_guard: CloseGuard,
+    /// The tabs ejects have parked at Home: the disk, the tab and what it showed.
+    parked: Vec<(
+        std::path::PathBuf,
+        crate::state::tabs::TabId,
+        tabs::TabSnapshot,
+    )>,
     /// `atlas search <text> --in <folder>`: the search starts once the folder is shown.
     command_search: Option<(std::path::PathBuf, String)>,
     sidebar: Entity<Sidebar>,
@@ -195,6 +202,8 @@ pub struct Workspace {
     /// The details pane opening or closing (`r1-redesign.md` 2.2); `None` at rest.
     details_motion: Option<Disclosure>,
     quick_look: Entity<QuickLook>,
+    /// The shared pictures of files; an eject lets go of the disk's.
+    thumbnails: Entity<crate::state::thumbnails::Thumbnails>,
     /// The preview column of the Columns view is on, so Quick Look makes the peek for it.
     columns_peek: bool,
     /// Quick Look's own window, open while `quick_look` is.
@@ -429,6 +438,7 @@ impl Workspace {
         }));
 
         let pictures = thumbnails.clone();
+        let ejected_pictures = thumbnails.clone();
         subscriptions.push(cx.subscribe(
             &sources,
             move |this, sources, event: &SourcesEvent, cx| {
@@ -475,6 +485,8 @@ impl Workspace {
                     }
                     // Each explorer follows this itself (its toolbar).
                     SourcesEvent::WritingChanged => {}
+                    // Followed below, where there is a window to close.
+                    SourcesEvent::Eject(_) => {}
                     // A line about ejecting: the footer shows it (every window says the same).
                     SourcesEvent::Notice { text, failed } => {
                         let (text, failed) = (text.clone(), *failed);
@@ -496,6 +508,16 @@ impl Workspace {
                         // An encrypted image asks for its password as it opens.
                         sources.update(cx, |sources, cx| sources.ask_unlock(*id, cx));
                     }
+                }
+            },
+        ));
+
+        subscriptions.push(cx.subscribe_in(
+            &sources,
+            window,
+            |this, _, event: &SourcesEvent, window, cx| {
+                if let SourcesEvent::Eject(step) = event {
+                    this.eject_step(step, window, cx);
                 }
             },
         ));
@@ -726,6 +748,7 @@ impl Workspace {
             tab_strip,
             carry: None,
             close_guard,
+            parked: Vec::new(),
             command_search: None,
             sidebar,
             storage_bar,
@@ -741,6 +764,7 @@ impl Workspace {
             layout,
             details_motion: None,
             quick_look,
+            thumbnails: ejected_pictures,
             columns_peek: false,
             quick_look_window: QuickLookWindow::default(),
             main: window.window_handle().downcast::<Workspace>(),
@@ -1176,6 +1200,11 @@ impl Workspace {
     /// With "This computer" as the start, the first drive and not Home.
     pub fn show_first_source(&mut self, cx: &mut Context<Self>) {
         if self.navigation.read(cx).current().is_some() {
+            return;
+        }
+        // A tab an eject has just parked is on its way to Home, not waiting for a place.
+        let active = self.tabs.active_id();
+        if self.parked.iter().any(|(_, tab, _)| *tab == active) {
             return;
         }
         let drive_first =
@@ -1732,6 +1761,7 @@ mod two_windows {
 
     use super::*;
     use crate::keymap;
+    use crate::state::sources::EjectStep;
     use crate::theme;
     use crate::views::aux_window;
 
@@ -1824,6 +1854,166 @@ mod two_windows {
             "{}",
             saved(cx, "start.tabs")
         );
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// The folder of this computer each tab shows, left to right.
+    fn folders(
+        cx: &mut TestAppContext,
+        main: WindowHandle<Workspace>,
+    ) -> Vec<Option<std::path::PathBuf>> {
+        let ids = main
+            .update(cx, |workspace, _, _| {
+                workspace
+                    .tabs
+                    .tabs()
+                    .iter()
+                    .map(|tab| tab.id())
+                    .collect::<Vec<_>>()
+            })
+            .expect("the window is open");
+        ids.into_iter()
+            .map(|id| {
+                main.update(cx, |workspace, _, cx| workspace.activate_tab(id, cx))
+                    .expect("the window is open");
+                cx.run_until_parked();
+                main.update(cx, |workspace, _, cx| {
+                    let here = workspace.navigation.read(cx).current().cloned()?;
+                    workspace.sources.read(cx).host_path_of(&here)
+                })
+                .expect("the window is open")
+            })
+            .collect()
+    }
+
+    /// One step, then what the list's change does in the same turn, before Home has loaded.
+    fn step(cx: &mut TestAppContext, main: WindowHandle<Workspace>, step: EjectStep) {
+        main.update(cx, |workspace, window, cx| {
+            workspace.eject_step(&step, window, cx);
+            workspace.show_first_source(cx);
+        })
+        .expect("the window is open");
+        cx.run_until_parked();
+    }
+
+    /// Y6 EJ3: a disk open in several tabs. They leave it while it is ejected, come back when
+    /// it stays, and close when it goes; the window in use is never closed.
+    #[gpui::test]
+    fn tabs_on_an_ejecting_disk_leave_it_and_close_only_when_it_goes(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let base = std::env::temp_dir().join(format!("disk-atlas-eject-{}", std::process::id()));
+        let (disk, other) = (base.join("disk"), base.join("other"));
+        let inner = disk.join("inner");
+        std::fs::create_dir_all(&inner).expect("a scratch folder");
+        std::fs::create_dir_all(&other).expect("a scratch folder");
+        cx.update(|cx| {
+            cx.set_global(Settings::defaults());
+            theme::init(cx).ok();
+            keymap::init(cx);
+        });
+        let main = window(cx, &other);
+        let id = main
+            .update(cx, |workspace, _, cx| {
+                workspace.sources.update(cx, |sources, cx| {
+                    sources.add_host_for_test(disk.clone(), cx)
+                })
+            })
+            .expect("the window is open")
+            .expect("a source for the disk");
+        for folder in [&disk, &inner] {
+            main.update(cx, |workspace, _, cx| {
+                workspace.new_tab(cx);
+                workspace.open_host_folder(folder.clone(), cx);
+            })
+            .expect("the window is open");
+            cx.run_until_parked();
+        }
+        let before = [Some(other.clone()), Some(disk.clone()), Some(inner.clone())];
+        assert_eq!(folders(cx, main), before);
+
+        let gone = |ejected| EjectStep::Ended {
+            disk: "d1".into(),
+            ejected,
+        };
+        let started = EjectStep::Started {
+            disk: "d1".into(),
+            park: vec![id],
+            closed: Vec::new(),
+        };
+        step(cx, main, started.clone());
+        main.update(cx, |workspace, _, cx| {
+            let here = workspace
+                .navigation
+                .read(cx)
+                .current()
+                .map(Location::source);
+            assert_ne!(here, Some(id), "the shown tab left the disk");
+            assert_eq!(workspace.parked.len(), 2);
+        })
+        .expect("the window is open");
+
+        step(cx, main, gone(false));
+        assert_eq!(folders(cx, main), before, "no tab was lost");
+
+        // A second disk, ejected while the first is on its way: each keeps its own tabs.
+        let second = base.join("second");
+        std::fs::create_dir_all(&second).expect("a scratch folder");
+        let second_id = main
+            .update(cx, |workspace, _, cx| {
+                workspace.new_tab(cx);
+                workspace.sources.update(cx, |sources, cx| {
+                    sources.add_host_for_test(second.clone(), cx)
+                })
+            })
+            .expect("the window is open")
+            .expect("a source for the second disk");
+        main.update(cx, |workspace, _, cx| {
+            workspace.open_host_folder(second.clone(), cx);
+        })
+        .expect("the window is open");
+        cx.run_until_parked();
+        step(cx, main, started.clone());
+        step(
+            cx,
+            main,
+            EjectStep::Started {
+                disk: "d2".into(),
+                park: vec![second_id],
+                closed: Vec::new(),
+            },
+        );
+        step(cx, main, gone(true));
+        step(
+            cx,
+            main,
+            EjectStep::Ended {
+                disk: "d2".into(),
+                ejected: false,
+            },
+        );
+        assert_eq!(
+            folders(cx, main),
+            [Some(other.clone()), Some(second.clone())]
+        );
+
+        // Every tab on the disk: the window in use keeps one, at Home.
+        main.update(cx, |workspace, _, cx| {
+            workspace.open_host_folder(disk.clone(), cx);
+        })
+        .expect("the window is open");
+        cx.run_until_parked();
+        // The other tab goes first, so that the one on the disk is all there is.
+        main.update(cx, |workspace, window, cx| {
+            let first = workspace.tabs.nth(0);
+            workspace.close_tab(first, window, cx);
+        })
+        .expect("the window is open");
+        cx.run_until_parked();
+        step(cx, main, started);
+        step(cx, main, gone(true));
+        let left = folders(cx, main);
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert_ne!(left[0], Some(disk.clone()));
         std::fs::remove_dir_all(&base).ok();
     }
 

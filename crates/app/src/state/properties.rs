@@ -468,6 +468,15 @@ impl<H: Copy + PartialEq> Registry<H> {
         }
     }
 
+    /// The windows whose target lies on one of the sources `gone`.
+    pub fn on_sources(&self, gone: &[SourceId]) -> Vec<H> {
+        self.open
+            .iter()
+            .filter(|(target, _)| target.source().is_some_and(|id| gone.contains(&id)))
+            .map(|(_, handle)| *handle)
+            .collect()
+    }
+
     /// Records a window that was opened for `target`.
     pub fn add(&mut self, target: PropertiesTarget, handle: H) {
         self.open.push((target, handle));
@@ -568,6 +577,21 @@ impl PropertiesWindows {
         };
         env.request = request;
         Self::open(target, env, cx);
+    }
+
+    /// Closes the windows about anything on the sources `gone`: such a window reads them, and an
+    /// eject needs them let go of.
+    pub fn close_for(gone: &[SourceId], cx: &mut App) {
+        let Some(windows) = cx.try_global::<Self>() else {
+            return;
+        };
+        for handle in windows.registry.on_sources(gone) {
+            handle
+                .update(cx, |_, window, cx| {
+                    crate::views::aux_window::close_window(window, cx);
+                })
+                .ok();
+        }
     }
 
     /// Focuses the window for `target` or opens one. Refuses past [`MAX_PROPERTIES_WINDOWS`],

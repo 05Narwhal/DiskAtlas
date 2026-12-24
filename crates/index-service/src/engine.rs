@@ -21,11 +21,13 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::os::windows::ffi::OsStrExt;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use disk_atlas_lib::io::device;
 use disk_atlas_lib::usn::record::{REASON_CLOSE, REASON_SECURITY_CHANGE};
 use disk_atlas_lib::usn::wire::WireRecord;
 use disk_atlas_lib::usn::{UsnError, UsnTree, Volume};
@@ -79,6 +81,12 @@ pub fn fixed_drives() -> Vec<char> {
     drives
 }
 
+/// Whether the service indexes `drive`: the system drive always, another one only when its disk
+/// is not `detachable`, since an open volume would keep the disk from being ejected.
+fn indexes(drive: char, system: Option<char>, detachable: impl FnOnce() -> bool) -> bool {
+    Some(drive) == system || !detachable()
+}
+
 /// The running workers.
 pub struct Engine {
     stop: Arc<AtomicBool>,
@@ -86,10 +94,26 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// Starts a worker for every local fixed drive.
+    /// Starts a worker for every local fixed drive that stays: a disk the user can eject or
+    /// unplug (a USB SSD also reports as fixed) is left to the app, whose own watcher lets go of
+    /// it for the eject.
     pub fn start(service: &Arc<Service>, stop: &Arc<AtomicBool>) -> Self {
         let mut workers = Vec::new();
+        // "C:"; the system drive cannot leave, however it is attached.
+        let system = std::env::var("SystemDrive")
+            .ok()
+            .and_then(|drive| drive.chars().next())
+            .map(|letter| letter.to_ascii_uppercase());
         for drive in fixed_drives() {
+            let root = format!("{drive}:\\");
+            if !indexes(drive, system, || {
+                device::on_detachable_disk(Path::new(&root))
+            }) {
+                log(&format!(
+                    "{drive}: skipped (the disk can be ejected or unplugged)"
+                ));
+                continue;
+            }
             let service = Arc::clone(service);
             let stop = Arc::clone(stop);
             let spawned = std::thread::Builder::new()
@@ -414,5 +438,19 @@ fn run_volume(drive: char, service: &Service, stop: &AtomicBool) -> Next {
         if let Err(e) = catch_up(&vol, &reader, &state, stop) {
             return classify(drive, "read journal", &e);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_disk_that_can_leave_is_not_indexed_unless_it_holds_the_system() {
+        let system = Some('C');
+        assert!(indexes('C', system, || true));
+        assert!(!indexes('E', system, || true));
+        assert!(indexes('D', system, || false));
+        assert!(!indexes('C', None, || true));
     }
 }
