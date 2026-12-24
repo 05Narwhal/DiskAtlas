@@ -46,6 +46,12 @@ Julian, 2026-12-24: Y6 starts now, and what is left of Y5 is finished inside it.
 
 **RL1: release the data-loss fixes** (Julian, 2026-12-24: right after Y5; the earlier moment, after N6, is the lead's proposal). On its own branch from `dev`: the `$MFT` list fix and N6's index-split fix (`atlas-ntfs`), the stale extent fix (`atlas-f2fs`), the names ending in a dot or space (host operations). It checks each fix with its own regression test, runs Y5's Z steps 2 and 4 for what ships, checks whether the published `atlas-ntfs` has the bugs, and prepares APFS writing and the library docs as experimental. Then it asks Julian (`irreversible`). Nothing goes out before the answer. The test data cleanup stays in Z.
 
+**N7: one of the first units of Y6's new setup** (Julian, 2026-12-24: moved out of Y5; it does not start in this run, and this replaces "then N takes L6 as N7" below). It is row **L6** of `y5-lanes.md` (effort high); K2 to K5 for ext, XFS, Btrfs and F2FS wait for it. None of it was built as of 2026-12-24 (checked on the four crates' `main`). With the Open blocks of `y5-progress/lane-l.md` and `lane-a.md`:
+- `capabilities()`, `volume_uuid()`, `link_count()` (lift the inherent method of XFS, Btrfs and F2FS) and `health()` on the `FileSystem` trait, read and write mounts, for ext, Btrfs, XFS and F2FS, a test per verdict.
+- Btrfs (`write/commit.rs`) and F2FS (`write/engine.rs`) refuse a volume that is not clean with `Unsupported`; the rule on `Error::ReadOnly` says `ReadOnly`. The log-root test in Btrfs's `write/extras_tests.rs` already accepts either.
+- XFS `health()` takes "can be written" from the writer's own decision: `Replayed` covers our log (writable) and Linux's (refused).
+- The app already shows the Properties rows "Writing" and "Names" from `health()` and `link_count()` (built in lane A, not screenshotted). Screenshot them, dark and light, once a crate returns a verdict.
+
 **Which rules apply.** Y5's rules in `y5-lanes.md`, because the running supervisor checks them:
 - Hand-off by hand as in Y5, progress in `.claude/docs/y5-progress/lane-<letter>.md`, open items as `missing:` or `unverified: <what> -> <owner>`. `finish-unit.ps1`, `advise.ps1` and the labels BLOCKING, DEFERRED, ACCEPTED and INVALID do not exist yet.
 - The built-in advisor (`/advisor opus`) at the moments named under "Rules for every session".

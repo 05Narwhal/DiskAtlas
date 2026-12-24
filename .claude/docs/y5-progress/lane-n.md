@@ -694,10 +694,7 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 - missing: APFS writing has no experimental label of its own in the app (only the global switch) -> Z
 - missing: no Quick start or Install in the READMEs of `atlas-raid`, `-lvm`, `-zfs`, `-ldm`, `-spaces`, `-hop` -> Z
 
-```
-NEXT: N7
-MODEL: sonnet   ADVISOR: opus   EFFORT: high
-```
+**Lane N is done** (manager, 2026-12-24): RL1 was its last unit. Julian moved N7 (row L6) to the start of Y6; it is noted in `y6-lanes.md`. The upgrade test ran in this session, so nothing waits for a next one.
 
 **Notes from 13:05.**
 - Regression tests on the pins: `atlas-ntfs` split, growth and `$MFT`-list tests (9, and the ignored fragmented-`$MFT` cut test) and `atlas-f2fs` cached-extent tests (2) pass.
