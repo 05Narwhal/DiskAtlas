@@ -16,3 +16,7 @@
 | I8 | **Instant updates.** When a copy, move, delete or new folder finishes, its result goes straight into the index and the folder sizes, without waiting for the watcher. | 1 GB copied into a folder shows its real size when the copy ends, without opening the folder. | |
 
 The targets are the lead's. If I2's measurements show one is wrong, change it here and say why.
+
+**After I2's measurements** (2026-12-24, `y5-progress/lane-p.md`):
+- **I4 also covers the saved folder sizes** (`state/saved_sizes.rs`): a 33 MB table rewritten every 5 minutes is 400 MB an hour, so the 100 MB target cannot hold with the index alone. The target stays.
+- **I5's real load is larger than its "Done when":** a refresh lists about 100 to 200 folders, not 3. Keep the 3-folder target and measure 200 changed folders as well.
