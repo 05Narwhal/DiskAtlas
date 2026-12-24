@@ -68,7 +68,7 @@ file has a SHA-256 in `SHA256SUMS.txt` next to it; check it if you like.
 | Platform | File |
 |---|---|
 | Windows 10 and 11, 64-bit | `disk-atlas-setup.exe`, or `disk-atlas-<version>-windows-x64-portable.zip` |
-| macOS, Apple silicon and Intel | `disk-atlas-<version>-macos-arm64.dmg` or `-macos-x86_64.dmg` |
+| macOS, Intel (runs on Apple silicon through Rosetta) | `disk-atlas-<version>-macos-x86_64.dmg` |
 | Linux x86-64 | `disk-atlas-<version>-x86_64.AppImage`, `disk-atlas_<version>_amd64.deb`, or `disk-atlas-<version>-linux-x86_64.tar.gz` (run `sudo ./install.sh` inside) |
 
 ```powershell

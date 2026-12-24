@@ -6,28 +6,7 @@ the release notes.
 
 ## [Unreleased]
 
-### Changed
-
-- F2FS: files deleted while still open are given back when a volume that lost power is written.
-- ext4: a volume that uses fast commits and lost power can be written, unless a pending change is to a file
-  kept inside its inode.
-- Hop: two copies of this version agree on a post-quantum hybrid key exchange (X25519 with ML-KEM-768), so a
-  transfer recorded today stays unreadable to a future quantum computer. With an older copy (26.2.0-beta) the
-  transfer is encrypted and paired as before, but is not post-quantum. Nothing has to be paired again.
-- An XFS volume inside BitLocker, VeraCrypt or Core Storage is offered its realtime device too, and a realtime
-  device that is encrypted itself can be picked once it is unlocked.
-- An ext2, ext3 or ext4 volume that keeps its journal on another device can be given that device (right-click,
-  Journal device). What waits in the journal then shows, and the volume can be written.
-- A sidebar row shows its folder even while its disk page covers it.
-
-### Fixed
-
-- Writing is not turned on for a volume while a copy is reading from it, so a delete or a new write cannot
-  take blocks the copy has not read yet and hand it another file's bytes.
-- F2FS: removing or replacing a compressed file that Linux had preallocated (`fallocate`) no longer leaves
-  the volume's block count wrong, and such a volume is no longer called damaged.
-
-## [26.2.0-beta] - unreleased
+## [26.2.0-beta] - 2026-12-24
 
 This release fixes faults in 26.1.0-beta that can lose data or show file names to other users. Please update.
 
@@ -45,8 +24,9 @@ This release fixes faults in 26.1.0-beta that can lose data or show file names t
 ### Added
 
 - **Hop:** send files and folders to another computer on your local network. Devices are found by
-  themselves, paired with a six-digit code and talk over an encrypted connection; an interrupted transfer
-  can be resumed. Hop is off until you switch it on in Settings.
+  themselves, paired with a six-digit code and talk over an encrypted connection with a post-quantum hybrid
+  key exchange (X25519 with ML-KEM-768); an interrupted transfer can be resumed. Hop is off until you switch
+  it on in Settings.
 - **More disks and images:**
   - Linux RAID (read RAID 0, 1, 4, 5, 6 and 10; write 0, 1 and 10 in disk images) and LVM2 (read; write
     plain and striped volumes in disk images), also inside LUKS.
@@ -92,13 +72,17 @@ This release fixes faults in 26.1.0-beta that can lose data or show file names t
   - ext4: large attribute values, volumes whose journal uses fast commits, and default permissions (ACLs)
     for new files.
   - XFS and F2FS: permissions (ACLs); XFS also files with many attributes.
-  - F2FS: most volumes that lost power or were unplugged. One with files deleted while still open, or one
-    that fails its check, has to be mounted on Linux first.
+  - F2FS: most volumes that lost power or were unplugged; files deleted while still open are given back. One
+    that fails its check has to be mounted on Linux first.
+  - ext4: a volume that uses fast commits and lost power, unless a pending change is to a file kept inside
+    its inode.
 - Reading volumes that were not closed cleanly: NTFS, XFS, Btrfs, ext4 and F2FS show what their logs hold,
   without writing to the disk. A damaged or unknown log is reported.
 - Btrfs: data checksums are checked when reading, and snapshots open read only.
-- An XFS volume inside LUKS can be given its realtime device; other XFS realtime files are picked from the
-  volume's menu.
+- An XFS volume can be given its realtime device from the volume's menu, also one inside LUKS, BitLocker,
+  VeraCrypt or Core Storage.
+- An ext2, ext3 or ext4 volume that keeps its journal on another device can be given that device (right-click,
+  Journal device). What waits in the journal then shows, and the volume can be written.
 - LUKS volumes with 192-bit AES keys or the SHA-384 or RIPEMD-160 hashes unlock.
 - On Windows, a volume in a format Disk Atlas cannot fully handle yet is read through Windows if Windows
   has it mounted. With Experimental features on, Disk Atlas reads it itself.
@@ -139,7 +123,10 @@ Faults that could lose or damage data:
 - F2FS: a volume that had lost power could be written over files that had been saved just before.
 - APFS: while a volume was being written, an open snapshot, a folder listing or an open file could fail or
   show other files' data.
-- Deleting from a volume while a copy was reading from it could put wrong bytes in the copy.
+- Deleting from a volume while a copy was reading from it, or turning writing on for it then, could put
+  wrong bytes in the copy.
+- F2FS: removing or replacing a compressed file that Linux had preallocated (`fallocate`) left the volume's
+  block count wrong, and such a volume was called damaged.
 - UDF: a damaged volume where two files share the same space was accepted for writing.
 - A rename could replace another file whose name differs only in case, where case matters.
 - **Replace** could move a whole folder to the Recycle Bin for a file of the same name, or move the source
@@ -167,6 +154,7 @@ Other fixes:
 - A damaged CAB archive could crash the reader.
 - A CSV cell holding a line break no longer draws over the rows around it.
 - Quick Look gives a picture's own size in pixels, not the size it was drawn at.
+- A sidebar row shows its folder even while its disk page covers it.
 - Settings and Quick Look show their text in full in narrow windows.
 
 ### Known problems
@@ -176,10 +164,6 @@ Other fixes:
 - NTFS: a folder listing held open while later writes make that folder's index grow can end in an "out of
   bounds" error. Reload the folder.
 - APFS writing is experimental, and no writer has been tried on a Mac.
-- Windows: on a drive whose names come from the index service, search results show a size of 0 B and no
-  dates, and searches by size or date there are wrong.
-- Windows: uninstalling can leave the "Disk Atlas Hop" firewall rule behind, and installing for everyone
-  can fail to make it, when the PC is busy.
 - Classic HFS has no journal: a power cut while Disk Atlas writes one can leave a volume that Apple's
   `fsck.hfs` cannot always repair (it repaired 153 of 168 test cuts). The app says so before writing.
 - Linux RAID, LVM, ZFS, Storage Spaces and Fusion Drive support has been tried on test images only, not on
@@ -190,6 +174,8 @@ Other fixes:
 - Burning is refused on macOS, and no real burner was available for testing (the burn code ran against an
   emulated drive).
 - Windowed video can still show a rare repeated picture; it comes from the way GPUI presents frames.
+- There is no macOS package for Apple silicon in this release (the FFmpeg build it used is no longer
+  offered). The Intel package runs there through Rosetta.
 - Windows on Arm and Linux arm64 are not built. macOS packages are built only by the release
   workflow and have not been run by the author.
 - Nothing is signed with a paid certificate; see the README for how to open the app on each system.
