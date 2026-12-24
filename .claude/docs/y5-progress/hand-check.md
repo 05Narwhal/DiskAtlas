@@ -30,7 +30,8 @@ goes out before these (Julian, 2026-12-24). Nothing here needs a Mac or a disc b
     window shows for .7z, .rar, .tar, .gz.
 16. AutoPlay with your phone or a USB stick, on and off.
 17. Eject a real USB stick and a USB disk, elevated and not, and see "can be removed safely".
-18. A real restart with the index service installed; a size or date search on a drive it built.
+18. A real restart with the index service installed; a size or date search on a drive it built. Sign out or shut
+    down with the app running, start again: folder sizes are still there.
 19. The next uninstall: Explorer integrations and the Hop firewall rule are gone.
 20. The Windows certificate store EFS provider (it raises a trust dialog).
 
@@ -48,6 +49,11 @@ goes out before these (Julian, 2026-12-24). Nothing here needs a Mac or a disc b
 26. Physical disks, read only: ZFS pools, LVM groups, Btrfs sets, Storage Spaces, Dynamic Disks made by Windows 10
     or 11, NTFS replay after a real power cut, cold scan times.
 27. The HFS+ writable mount's check on a large real volume.
+
+## Website
+
+30. disk-atlas.julianloy.com on your phone, and with "reduce motion" on: the formats ring, its window, the new
+    copy.
 
 ## Files only you have
 

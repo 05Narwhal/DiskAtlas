@@ -6,7 +6,7 @@ the release notes.
 
 ## [Unreleased]
 
-## [26.2.0-beta] - 2026-12-24
+## [26.2.0-beta] - 2026-12-25
 
 This release fixes faults in 26.1.0-beta that can lose data or show file names to other users. Please update.
 
