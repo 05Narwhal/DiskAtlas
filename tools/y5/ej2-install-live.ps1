@@ -183,9 +183,11 @@ catch {
 finally {
     $uninstaller = Join-Path $install 'uninstall.exe'
     if (Test-Path -LiteralPath $uninstaller) {
-        $gone = { -not (Test-Path -LiteralPath $install) -and -not (Get-Service -Name $serviceName -ErrorAction SilentlyContinue) }
+        # The copy goes on after the folder and the service: the firewall rule is its last step.
+        $gone = { -not (Test-Path -LiteralPath $install) -and -not (Get-Service -Name $serviceName -ErrorAction SilentlyContinue) -and
+            -not (Get-Process -Name 'disk-atlas-uninstall-*' -ErrorAction SilentlyContinue) }
         # The first process only starts a copy of itself from the temp folder; keep the task alive for it.
-        $code = Invoke-System 'uninstall' "`"$uninstaller`" --silent & ping -n 200 127.0.0.1 > nul" 180 $gone
+        $code = Invoke-System 'uninstall' "`"$uninstaller`" --silent & ping -n 320 127.0.0.1 > nul" 300 $gone
         Test-Step 'uninstall' ($code -eq 0)
     }
     else {
