@@ -41,9 +41,11 @@ use disk_atlas_lib::usn::wire::{
 };
 use disk_atlas_lib::usn::{self, UsnTree};
 
-/// How long the service gets to answer `Hello` and `Volumes`.
+/// How long the service gets to answer `Hello`.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long each read of a `Snapshot` or `Changes` stream may take.
+/// How long each read of a reply to `Volumes`, `Snapshot` or `Changes` may take. The
+/// service locks every drive to answer `Volumes`, so that reply waits behind a snapshot
+/// walk of a large drive for another client.
 const CHUNK_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the service may be unreachable before the app watches its drive itself again.
 const GIVE_UP_AFTER: Duration = Duration::from_secs(60);
@@ -295,7 +297,7 @@ impl<S: Read + Write + Send + Bounded> Session<S> {
 impl<S: Read + Write + Send + Bounded> Link for Session<S> {
     fn volumes(&mut self) -> Result<Vec<VolumeInfo>, Failure> {
         let id = self.take_id();
-        self.stream.set_read_timeout(REPLY_TIMEOUT);
+        self.stream.set_read_timeout(CHUNK_TIMEOUT);
         write_request(&mut self.stream, id, &Request::Volumes)?;
         self.stream
             .flush()
