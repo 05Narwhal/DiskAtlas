@@ -74,7 +74,7 @@ About 19 December (log and event log, local time):
 - ACCEPTED: the 19 December Argus history is unread -> its format is not documented on this PC
 - ACCEPTED: no controlled reproduction on a second instance -> the running app is the same load on real drives, and a second one risked the PC's memory
 
-**IX3 does not start before question `e1224111155cf5` is answered.**
+**Question `e1224111155cf5` answered (Julian, 2026-12-24): "Go ahead with IX3".** IX3 may start; the BLOCKING line above is resolved. No other time for the freeze was given.
 
 NEXT: IX3
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
