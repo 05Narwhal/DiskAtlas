@@ -1031,13 +1031,15 @@ fn send_input(request: &Request, window: &mut gpui::Window, cx: &mut App) -> Out
                 return Outcome::Failed("this window has no handle".into());
             };
             let scale = window.scale_factor();
-            // After this update: the window answers the message from inside the send.
-            cx.defer(move |_| send_mouse(hwnd, action, x, y, scale));
+            // From a task of its own: the window answers the message from inside the send, and
+            // cannot while the app is borrowed for this update.
+            cx.spawn(async move |_| send_mouse(hwnd, action, x, y, scale))
+                .detach();
             Outcome::Json(json!({ "queued": true }))
         }
         &Request::Dpi { percent, .. } => match window_handle(window) {
             Some(hwnd) => {
-                cx.defer(move |_| set_dpi(hwnd, percent));
+                cx.spawn(async move |_| set_dpi(hwnd, percent)).detach();
                 Outcome::Json(json!({ "queued": percent }))
             }
             None => Outcome::Failed("this window has no handle".into()),
