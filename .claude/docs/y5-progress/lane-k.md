@@ -34,23 +34,23 @@ NEXT: K10
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
 
-## K10: test pipe and Y5's unverified list (in progress, stopped 2026-12-24 for an account limit)
+## K10: test pipe and Y5's unverified list (done, 2026-12-24)
 
-A fresh session goes on with K10. Branch `y6-k-proof`, worktree `.worktrees/y5-k`.
+**The pipe** (`docs/test-pipe.md`). New requests `menu`, `menu_pick`, `enter`, `password`, `name_edit`, `answer`, `settings`, and `"main":<id>` for a second window; new `state` fields `prompt`, `menu`, `name_edit`, `notice`, `dialog`, `busy`, `settings`, `main`, `main_windows`. A confined instance keeps a clipboard of its own, so `copy`, `cut`, `paste` and `paste_into` run there. `menu_pick` is judged by `menu_class` (`app/test_driver.rs`): an action nobody has judged is refused.
 
-**Done.**
-- Pipe code, **written but never compiled** (the first build was still on dependencies after 25 minutes, other lanes building). New requests `menu`, `menu_pick`, `enter`, `password`, `name_edit`, `answer`, `settings`, and `main` to name a second window (`new_window` already exists); new `state` fields `prompt`, `menu`, `name_edit`, `notice`, `dialog`, `busy`, `settings`, `main`, `main_windows`. A confined instance (`DISK_ATLAS_TEST_ROOT`) keeps a clipboard of its own (`platform/clipboard.rs` `own`), so `copy`, `cut`, `paste`, `paste_into` run there (the last two need writes). `menu_pick` is judged by an action allow-list (`menu_class` in `app/test_driver.rs`, unknown = refused). Hooks: `views/explorer/test_hooks.rs` (one `mod` line in `explorer.rs`) and `test_*` methods in `menu.rs`, `modal.rs`, `unlock_sheet.rs`, `archive_password.rs`, `statusbar.rs`, `settings.rs`, `cards.rs`.
-- Carried from K1: `CHANGELOG.md` names the FAT folder bug of 26.1.0-beta; `file_attributes` on both FAT mounts (`atlas-fat` `60ddf79`, in `main`, gates pass); the model keeps sample images, `ATLAS_MODEL_OUT=<folder>`, `ATLAS_MODEL_SAMPLE=<n>` (`atlas-fs-core` `3efb78f`, in `main`, gates pass, seen on FAT).
+**Confinement** (advisor review): `cut` needs writes and the write gate, since its files move at the next paste wherever they are; no menu write and no `paste_into` while a selected row is a link. A junction leading out of the root is refused for `cut`, `paste` and `paste_into` (smoke checks). From a confined instance's start folder `go_up` goes nowhere.
 
-**Next, in this order.**
-1. `cargo build -p disk-atlas --features test-driver --bin disk-atlas`; fix what it says.
-2. Tests of `test_pipe` and `test_driver` with the feature; clippy `-D warnings` for `disk-atlas` with and without it; `cargo fmt --all --check`.
-3. One smoke check per new command in `tools/test-pipe/smoke.ps1`, in a second instance started with `DISK_ATLAS_TEST_ALLOW_WRITES=1` (`paste` stays refused in the first). Password: the app asks on a zip with encrypted files only when a file is read, or on a 7z with encrypted names on `enter` (the RAR fixtures refuse encryption), so embed a tiny archive made for it. Check the real clipboard is untouched (sequence number before and after).
-4. `docs/test-pipe.md`: the requests, the state fields, `main`, the clipboard rule (its "Commands never available" text is now wrong).
-5. Y5's list: `rtk grep "unverified:.*(-> *hand|-> *Z)" .claude/docs/y5-progress` (173 lines with repeats; `y6-lanes.md` counts 82 distinct). Give each one outcome (script it, `hand-check.md`, not worth it with the reason) in `.claude/docs/y6/`.
+**Checked.** `tools/test-pipe/smoke.ps1`: 51 checks, one or more per new command, two cloaked instances, never on screen or in front, the system clipboard's number unchanged by copy and cut. The `disk-atlas` tests matching `test_`, `modal`, `menu`, `clipboard`: 68 pass, 1 ignored. Clippy `-D warnings` with and without `test-driver`; fmt.
+
+**Y5's list:** `y6/unverified-y5.md`, 142 distinct lines owned by `hand-check`, `Z`, `Julian` or the lead: 57 to script (each names its K unit, or the tester can drive it now), 43 hand checks, 42 not worth it with the reason. `y6/hand-check.md` is the short list for Julian; macOS and disc burners are listed as not to try.
+
+**Carried from K1:** `CHANGELOG.md` names the FAT folder bug of 26.1.0-beta; `file_attributes` on both FAT mounts (`atlas-fat` `60ddf79`, in `main`); the model keeps sample images, `ATLAS_MODEL_OUT=<folder>`, `ATLAS_MODEL_SAMPLE=<n>` (`atlas-fs-core` `3efb78f`, in `main`, seen on FAT).
+
+K2 is not queued (manager, `e1224111748f6c`: not before RL1), so what waits on it is under Z.
 
 **Open.**
-- missing: the K10 pipe code is not compiled or tested -> K10
-- missing: smoke checks for the new commands, and `docs/test-pipe.md` -> K10
-- missing: Y5's unverified list is not sorted -> K10
-- missing: the model has no `batch`, link, xattr, mode or owner steps; formats that have them need them -> K2
+- unverified: possible wrong data: a stream opened before writing was turned on, or a preview on a writable volume, may read reused blocks (items 71 and 72 of `y6/unverified-y5.md`, from lane N) -> Z
+- unverified: the model tool has no `batch`, link, xattr, mode or owner steps; K2 adds them for the formats that have them -> Z
+- unverified: the other script items of `y6/unverified-y5.md` are not scripted; each names its unit -> Z
+- unverified: `password` on a volume's unlock sheet (password and recovery key) was not driven; the smoke test covers the archive question -> Z
+- unverified: the checks of `y6/hand-check.md`; merge into Y5's hand list -> Z
