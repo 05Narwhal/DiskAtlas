@@ -79,3 +79,54 @@ IX3 may start. Julian gave no other time for the freeze.
 NEXT: IX3
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
+## IX3: the saved index updated in place, engine side (2026-12-24)
+
+Row I3 of `.claude/docs/y6/lane-i.md`. Engine only: no file under `crates/app` changed, so the app still writes whole files until IX4. The first start of a build with this change rebuilds each saved index once (format 2 to 3).
+
+**Built.**
+- `search/persist.rs`, format 3: an 88-byte header (new: a random `generation` per base), the sections as before, then the change log. `save`, `load`, `load_by_id` and `saved_entries` keep their signatures. New: `save_journaled`, `load_journaled`, `load_by_id_journaled`.
+- `search/journal.rs` (new): records of delete, change and insert over stable handles (no node ids logged), each with a sequence number and an FNV-1a check chained from the base's generation. `Journal::push(old, new)` diffs two indexes into one record, `append_to(file)` writes what is pending (and drops a torn tail first), `wants_merge()` is true past max(4 MiB, a quarter of the base).
+- The first incomplete, out-of-sequence or wrong-check record ends the log. A record whose check holds and whose operations do not is `Corrupt`; the flag, parent and `verify` rules run again on the result.
+- `push` refuses (`Unsupported`) an `old` other than the exact index it describes, another volume, and indexes with real node ids (HFS and other volume indexes): those take a full save.
+
+**Done-when.** Cut at every byte after the base: each cut loads the state of the last whole record (`a_write_cut_anywhere_loads_the_last_whole_record`). Zeros appended and a damaged byte too. Crafted records with right checks, a base out of pre-order, 200,000 nested inserted folders and 3,000 random bodies: errors, no panic.
+
+**Fuzz.** `search_index_load` had not compiled since `08b32f97` (`order_hits` gained an argument); fixed. With a new seed that carries a log it ran about 2.5 million executions (coverage 2,243) with no crash, until the harness stopped it for low memory after about 340 of 420 s. A replay of the corpus shows `journal::replay` and `Edits::emit` reached. Under `cfg(fuzzing)` any record check passes. It ran from a WSL copy with the `X:/` crate paths rewritten (`X:\disk-atlas-testing\y5-p\fuzz-wsl.sh`).
+
+**Measured** (release, `change_log_timings`, 2,000,000 entries, 116 MiB base, other lanes running):
+
+| | |
+|---|---|
+| record for about 100 / 1,000 / 10,000 files touched | 3 KB / 30 KB / 298 KB |
+| `append_to` | under 6 ms |
+| `push` (one thread, walks the whole index) | 0.33 to 0.48 s |
+| load without a log / with three records | 0.34 s / 0.54 s |
+
+**Gates** (at `14015279`): `cargo test -p disk-atlas-lib --lib search::` 161 passed, 11 ignored; clippy `-p disk-atlas-lib` with `--all-targets --all-features -D warnings` and `--lib` with no features clean; `cargo fmt --all` applied. `disk-atlas` (the app) was not built: the functions it calls are unchanged.
+
+**For IX4.**
+- `push` needs the old index, so call it when a refresh installs the new one (both are in hand); holding the old one until the next save would keep a second index in memory. `append_to` at the save cadence. On any error, do a full save.
+- One journal per file, saves in turn: `save_now`'s tasks are detached.
+- `.dict` is rewritten on every save today (`save_dicts`); write it only with a new base.
+- A merge rewrites the whole base (609 MB for C:), which alone passes 100 MB in the hour it runs. When to merge needs a rule; `wants_merge` is only the size test.
+- `save_to_cache` does not sync before its rename.
+- The folder-size table (`state/saved_sizes.rs`) is still rewritten whole.
+- Lane Y (EJ2) is changing `state/index_service.rs` and hooks in `index_store.rs` on `y6-e-eject`: rebase on its commit once on `dev`, keep edits there small (manager, 2026-12-24).
+
+**For IX5.** `push` costs about 0.4 s at 2M entries, so likely 1.5 to 2 s at C:'s 8.7M (extrapolated, not measured), on every refresh that IX4 logs. IX5 knows which folders changed: feed the log from that and drop the walk. Loading with a log rebuilds the arrays entry by entry (+0.2 s at 2M).
+
+**`System`'s handles** (admin job `20261224-115037-c8d`, `X:\disk-atlas-testing\y5-p\system-handles-report.txt`, 11:51): 4,837,417 handles, 4,825,162 of them `File`. `handle64 -p 4` lists no named file handle, so neither the files nor the driver is identified. Filters loaded include `wcifs` (C: and X:). Correction to IX2: the count was not flat over the whole morning; it was 4,693,387 at 11:19:56 and 4,837,417 at 11:51, and what added the 144,000 is unknown.
+
+**Open.**
+- missing: the app saves, loads and quits through the change log -> IX4
+- missing: the folder-size table is not rewritten whole -> IX4
+- unverified: two running copies of the app appending to one file (no lock; the tail check refuses the usual cases) -> IX4
+- unverified: push and load-with-log times at the real sizes (8.7M and 5.8M) -> IX6
+- unverified: the cause of the PC-wide freeze (Julian approved IX3 anyway, question e1224111155cf5) -> IX6
+- unverified: which files System holds open, which driver opened them and what makes the count grow -> IX6
+- unverified: the 19 December Argus history (its format is not documented on this PC) -> Z
+- unverified: a controlled reproduction on a second instance -> IX6
+- unverified: the other fuzz targets still compile (one had not, and nothing here builds them on Windows) -> Z
+
+NEXT: IX4
+MODEL: sonnet   ADVISOR: opus   EFFORT: high

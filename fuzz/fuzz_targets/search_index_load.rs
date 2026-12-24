@@ -17,7 +17,8 @@
 //!
 //! The expected identity is taken from the input's own header (bytes 24..40
 //! and 40..56, zero-filled when the input is shorter) so the fuzzer gets
-//! past the identity check. An index that loads is searched, ordered and
+//! past the identity check. Under fuzzing any change log check passes, so
+//! mutated records reach their operations. An index that loads is searched, ordered and
 //! walked, which touches every array. Errors are fine; a panic is the bug.
 
 #![no_main]
@@ -59,7 +60,7 @@ fuzz_target!(|data: &[u8]| {
     };
     for query in [&by_text, &by_size] {
         if let Some(hits) = index.search(query, None, &never) {
-            let _ = order_hits(&index, &hits, HitOrder::Name, false, &never);
+            let _ = order_hits(&index, &hits, HitOrder::Name, false, false, &never);
         }
     }
     let mut path = String::new();
