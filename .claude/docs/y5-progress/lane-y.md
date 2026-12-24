@@ -195,3 +195,27 @@ Scripts and logs: `tools/y5/ej2-install-live.ps1`, `X:\disk-atlas-testing\y5-y\e
 NEXT: EJ3
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## EJ3 (2026-12-24): ejecting lets go of everything Disk Atlas holds on the disk
+
+Row E3 of `y6/lane-e.md`.
+
+- Eject parks the tabs on the disk at Home, takes its drive letters, folders and volumes off the lists (indexes, size walks and watchers stop), closes images and archives opened from files on it, Quick Look and Properties, then locks the letters and ejects. A refusal puts the sources and tabs back. When the disk goes its tabs close; a background window with nothing else closes, the window in use keeps a tab at Home (`app/src/state/sources/eject.rs`, `app/src/app/tabs.rs`).
+- A transfer or a write on the disk refuses before anything is closed. Two disks can be on their way at once.
+- The index service skips drives that can be ejected or unplugged (the system drive is always indexed).
+- A fixed disk without administrator rights cannot be locked, so Plug and Play decides (it refuses while a file is open). The disk Windows runs from is never asked without the lock.
+- Decided by the manager and Julian: background window closes, the window in use goes Home; the service skips removable and USB drives.
+- Advisor once, before the commit: two bugs found and fixed (a second eject overwrote the first one's parked tabs; the list's `Changed` made a parked tab look moved on).
+- Checks: engine device tests 77, index service 1, app sources, navigation, tabs, transfers, properties and window tests 202, then the window test again after the fixes; clippy `-D warnings` on the three crates; fmt.
+- Live, on a test VHD (`tools/y5/ej3-vhd.ps1`, `ej3-live.ps1`, with an uncommitted test switch), scratch profile:
+  - The index service started after the drive was attached logged "D: skipped (the disk can be ejected or unplugged)".
+  - A tab set on D: parked at Home and D: left the sidebar; a refused eject brought all three tabs back (dark and light screenshots).
+  - Open handles on D: (`handle64`, elevated run): the test app held one before the eject and none while ejecting. The two left were Julian's running Disk Atlas and another lane's test build, so the eject was rightly refused.
+  - Windows refuses to eject a virtual disk's device node at all (veto 8, illegal device request), so the last Plug and Play step cannot be shown on a VHD.
+
+**Open.**
+- unverified: a real USB stick and USB disk ejecting to the end (the Plug and Play step), elevated and not -> Z
+- unverified: the success path live (tabs closing, "can be removed safely"): other programs held the test drive; the window test covers the tabs -> Z
+- missing: a tab on a volume Windows gives no letter (Mac formats) comes back at Home, not where it was, when Plug and Play refuses after the lock -> EJ4
+- missing: a refused eject names nobody when the other program holds only folders (Restart Manager sees files) -> EJ4
+- missing: no Eject is offered for attached VHDs and non-USB external enclosures; the index service skips them anyway, and hot-plug internal drives too -> EJ4
