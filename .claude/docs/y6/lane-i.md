@@ -24,4 +24,4 @@ The targets are the lead's. If I2's measurements show one is wrong, change it he
 **Decided in I4** (2026-12-24):
 - **A new base** of a saved index is written for a new index, or once its change log passes a quarter of the base (and 4 MiB), at most once an hour per index. A log that could not be used waits for that hour too.
 - **The folder-size table is still written whole,** but at most 16 MiB an hour per drive (33 MB: every two hours), judged by the file's age. The saved numbers only fill the columns until the walk after the start has corrected them. A change log for the table was not built.
-- **One instance writes an index folder** (`index/writer.lock`); another reads and writes no index.
+- **One instance writes an index folder** (`index/writer.lock`); a second one reads the saved indexes and writes none.

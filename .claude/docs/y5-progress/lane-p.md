@@ -133,3 +133,55 @@ Row I3 of `.claude/docs/y6/lane-i.md`. Engine only: no file under `crates/app` c
 
 NEXT: IX4
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+## IX4: the app saves, loads and quits through the change log (done, 2026-12-24)
+
+Row I4 of `.claude/docs/y6/lane-i.md`. Lane P's last unit: Julian is closing Y5, and IX5 and IX6 run in Y6's new setup (manager, 2026-12-24). Commits `965e83ba`, `7384fb68`, `b8d6de23`, rebased on `dev` at `b6a5b353`.
+
+**Built.**
+- `state/index_save.rs` (new): one `SavedIndex` per source. `load` reads base and log, `push` records what a refresh changed, `save` appends, `flush` appends at quit and never writes a base. A new base is written for a new index, or once the log passes max(4 MiB, a quarter of the base), at most once an hour. `index/writer.lock` lets one running copy write.
+- `search.rs`, `index_store.rs`: start, refresh, `save_now` and quit go through it. A base is synced before its rename. `.dict` is written only with a base.
+- `sizes.rs`, `saved_sizes.rs`: a folder-size table is written at most 16 MiB an hour per drive, judged by the file's age, under the low-priority guard.
+- Engine: `Journal::describes`.
+
+**Measured** (dev build at `opt-level = 3` with `test-driver`, scratch profile, the real drives read, `rustc` running in 95 % of the samples; `X:\disk-atlas-testing\y5-p\measure-ix4.ps1`, results in `writes-ix4\`):
+
+| | |
+|---|---|
+| written in 60 min (process write counter; files account for 99.9 %) | **37 MB** (IX2: about 10 GiB an hour) |
+| of it: one folder-size table (33 MB, once) / X: log (12 appends) / C: log (12) | 31.5 / 4.5 / 0.5 MB |
+| restart after a hard kill: C: (594 MB, base and log) / X: (341 MB) loaded | 1.4 to 2.2 s / 0.85 to 1.3 s, no full scan |
+| after that restart: the compare of the whole drive, C: / X: | 561 s (413 folders) / 37 to 81 s, then appends |
+| quit with changes pending | appended within 10 ms, gone in 0.2 s |
+| CPU / private memory in the hour | 42 % of one core / 1.5 to 3.4 GB |
+
+No base was written after the first ones, and the log holds no dropped-log, failed-save or panic line.
+
+**Decisions** (also in `lane-i.md`).
+- The folder-size table is still written whole, only less often. Its numbers fill the columns until the walk after the start has corrected them. A change log for it was not built.
+- A log that cannot be used also waits for the hourly base, so a fault cannot turn into constant whole writes.
+- A second running copy reads the saved indexes and writes none.
+
+**What the 37 MB does not cover.** The scratch profile had one size table. Julian's has four (115, 32, 31, 28 MB): up to 64 MiB an hour on average, and the hour that writes the 115 MB one passes 100 MB alone (about one hour in seven on a busy drive). An hour with a new base writes about 600 MB (C:) or 340 MB (X:). A base is due when a log reaches 148 MB (C:) or 85 MB (X:); at the measured 0.5 to 4.5 MB an hour that is many hours to days.
+
+**Gates** (on `dev` at `b6a5b353`): app tests `state::index_ state::search:: state::saved_sizes state::sizes` 85 passed; `cargo test -p disk-atlas-lib --lib search::` 161 passed, 11 ignored; clippy `-p disk-atlas -p disk-atlas-lib --all-targets --all-features -D warnings` and `-p disk-atlas-lib --lib` with no features clean; `cargo fmt --all --check` passes. Once, with the PC saturated, 9 `state::sizes::tests::live` tests timed out together; the same set passed before and after, and the 12 live tests pass alone in 2 s.
+
+**Seen on the way.**
+- With the resident process running, closing the window does not end the app (that is the resident mode). A script quits an instance by posting `RESIDENT_QUIT` to the `DiskAtlasResident` window **of its own process id**: Julian's running app has a window of the same class.
+- A second launch right after a hard kill hands over to the dying process and exits.
+- Three other lanes' `rustc` took about 18 GB and left 4 GB of commit free for a while; Claude Code stopped two idle waiters of mine for memory.
+
+**Left on disk.** The worktree's `target` (32 GB), the scratch profile, the test build and the screenshots are deleted. Scripts, traces and summaries stay in `X:\disk-atlas-testing\y5-p\`.
+
+**Open.**
+- missing: the folder-size table is not rewritten whole (still whole, paced; see above) -> IX6
+- unverified: under 100 MB an hour with the real profile's four size tables, and in an hour that writes a new base -> IX6
+- unverified: a quiet PC writes close to nothing (this PC was never quiet) -> IX6
+- unverified: a new base merged from a long log in the running app (only the unit test ran it) -> IX6
+- unverified: the save at Windows shutdown or sign-out -> IX6
+- unverified: C: has no live refresh of its old entries for the 9 minutes its compare runs after a start; not measured before this change -> IX5
+- unverified: `push` walks the whole index on every refresh; its share of the CPU is not measured (load times are now, above) -> IX5
+- unverified: the change on Linux and macOS -> Z
+
+NEXT: none (lane P is done; IX5 and IX6 are in Y6's new setup)
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
