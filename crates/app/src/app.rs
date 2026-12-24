@@ -1896,21 +1896,18 @@ mod two_windows {
         cx.run_until_parked();
     }
 
-    /// Opens `folder` in the shown tab and waits until it is there. The places are probed and the
-    /// path looked up on real threads, which a busy test run can hold back past
-    /// `run_until_parked`; a place that was not ready yet drops the request, so it is asked again.
+    /// Opens `folder` in the shown tab and waits until it is there. The path is looked up on a
+    /// real thread, which a busy test run can hold back past `run_until_parked`.
     fn open_and_wait(
         cx: &mut TestAppContext,
         main: WindowHandle<Workspace>,
         folder: &std::path::Path,
     ) {
-        for attempt in 0..3000 {
-            if attempt % 100 == 0 {
-                main.update(cx, |workspace, _, cx| {
-                    workspace.open_host_folder(folder.to_path_buf(), cx);
-                })
-                .expect("the window is open");
-            }
+        main.update(cx, |workspace, _, cx| {
+            workspace.open_host_folder(folder.to_path_buf(), cx);
+        })
+        .expect("the window is open");
+        for _ in 0..3000 {
             cx.run_until_parked();
             let here = main
                 .update(cx, |workspace, _, cx| {
@@ -1923,18 +1920,7 @@ mod two_windows {
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        let shows = main
-            .update(cx, |workspace, _, cx| {
-                let here = workspace.navigation.read(cx).current().cloned();
-                here.map(|here| {
-                    (
-                        here.source(),
-                        workspace.sources.read(cx).host_path_of(&here),
-                    )
-                })
-            })
-            .expect("the window is open");
-        panic!("{} never opened; the tab shows {shows:?}", folder.display());
+        panic!("{} never opened", folder.display());
     }
 
     /// Y6 EJ3: a disk open in several tabs. They leave it while it is ejected, come back when

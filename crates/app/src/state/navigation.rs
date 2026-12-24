@@ -489,6 +489,8 @@ impl EventEmitter<NavigationEvent> for Navigation {}
 
 /// The entity every input goes through to change the folder.
 pub struct Navigation {
+    /// Counts folder lookups and the moves that make an unfinished one unwanted.
+    walks: u64,
     history: History,
     /// Counts [`Self::rebase`] calls: only the last one's lookups are used.
     rebases: u64,
@@ -540,6 +542,7 @@ impl Navigation {
     /// No location yet.
     pub fn new() -> Self {
         Self {
+            walks: 0,
             history: History::new(),
             rebases: 0,
         }
@@ -598,6 +601,8 @@ impl Navigation {
         focus: Option<SharedString>,
         cx: &mut Context<Self>,
     ) {
+        // Another tab's place: a lookup begun for the one shown before is not for this one.
+        self.walks = self.walks.wrapping_add(1);
         if snapshot.entries.is_empty() {
             self.history = History::new();
             cx.notify();
@@ -649,10 +654,33 @@ impl Navigation {
         .detach();
     }
 
+    /// A folder is about to be looked up off the UI thread. It may be shown when it is found
+    /// only while [`Self::walk_is_current`] still says so for the number returned.
+    pub fn begin_walk(&mut self) -> u64 {
+        self.walks = self.walks.wrapping_add(1);
+        self.walks
+    }
+
+    /// False once a later lookup began, the tab changed, or the view left the folder it showed.
+    pub fn walk_is_current(&self, walk: u64) -> bool {
+        self.walks == walk
+    }
+
+    /// Tells of a move. Leaving a folder that was shown drops a lookup still under way; filling an
+    /// empty view (`left` false) does not, so the first drive to appear cannot cancel the start
+    /// folder.
+    fn moved(&mut self, left: bool, arrival: Option<Arrival>, cx: &mut Context<Self>) {
+        if left && arrival.is_some() {
+            self.walks = self.walks.wrapping_add(1);
+        }
+        Self::arrived(arrival, cx);
+    }
+
     /// Goes to `to`.
     pub fn navigate(&mut self, to: Location, cx: &mut Context<Self>) {
+        let left = self.history.current().is_some();
         let arrival = self.history.navigate(to);
-        Self::arrived(arrival, cx);
+        self.moved(left, arrival, cx);
     }
 
     /// Goes to `to` with the cursor on the row named `focus`, the way [`Self::go_up`] lands on the
@@ -663,8 +691,9 @@ impl Navigation {
         focus: Option<SharedString>,
         cx: &mut Context<Self>,
     ) {
+        let left = self.history.current().is_some();
         let arrival = self.history.push(to, focus);
-        Self::arrived(arrival, cx);
+        self.moved(left, arrival, cx);
     }
 
     /// Opens a folder inside the current one. Does nothing with no current location.
@@ -683,31 +712,31 @@ impl Navigation {
     /// Goes to the parent folder.
     pub fn go_up(&mut self, cx: &mut Context<Self>) {
         let arrival = self.history.go_up();
-        Self::arrived(arrival.map(Arrival::unfocused), cx);
+        self.moved(true, arrival.map(Arrival::unfocused), cx);
     }
 
     /// Goes to the crumb at `depth` of the current path.
     pub fn go_to_crumb(&mut self, depth: usize, cx: &mut Context<Self>) {
         let arrival = self.history.go_to_crumb(depth);
-        Self::arrived(arrival.map(Arrival::unfocused), cx);
+        self.moved(true, arrival.map(Arrival::unfocused), cx);
     }
 
     /// Goes to the segment at `depth` of the whole breadcrumb, archive path included.
     pub fn go_to_flat_crumb(&mut self, depth: usize, cx: &mut Context<Self>) {
         let arrival = self.history.go_to_flat(depth);
-        Self::arrived(arrival.map(Arrival::unfocused), cx);
+        self.moved(true, arrival.map(Arrival::unfocused), cx);
     }
 
     /// Steps back in history.
     pub fn go_back(&mut self, cx: &mut Context<Self>) {
         let arrival = self.history.go_back();
-        Self::arrived(arrival, cx);
+        self.moved(true, arrival, cx);
     }
 
     /// Steps forward in history.
     pub fn go_forward(&mut self, cx: &mut Context<Self>) {
         let arrival = self.history.go_forward();
-        Self::arrived(arrival, cx);
+        self.moved(true, arrival, cx);
     }
 
     fn arrived(arrival: Option<Arrival>, cx: &mut Context<Self>) {
@@ -1058,5 +1087,28 @@ mod tests {
         }
         assert_eq!(steps, HISTORY_CAP - 1);
         assert_eq!(name_now(&history), format!("n{}", total - HISTORY_CAP));
+    }
+
+    #[gpui::test]
+    fn a_later_move_drops_a_folder_still_being_looked_up(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        let (one, two) = (source(1), source(2));
+        let navigation = cx.new(|_| Navigation::new());
+        navigation.update(cx, |navigation, cx| {
+            let walk = navigation.begin_walk();
+            navigation.navigate(Location::root(&one), cx);
+            assert!(navigation.walk_is_current(walk), "an empty view was filled");
+            navigation.navigate(Location::root(&two), cx);
+            assert!(!navigation.walk_is_current(walk), "the view moved on");
+            let walk = navigation.begin_walk();
+            navigation.go_back(cx);
+            assert!(!navigation.walk_is_current(walk), "back");
+            let walk = navigation.begin_walk();
+            let newer = navigation.begin_walk();
+            assert!(!navigation.walk_is_current(walk) && navigation.walk_is_current(newer));
+            let here = navigation.snapshot();
+            navigation.restore(here, None, cx);
+            assert!(!navigation.walk_is_current(newer), "another tab");
+        });
     }
 }

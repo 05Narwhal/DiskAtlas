@@ -98,6 +98,9 @@ This release fixes faults in 26.1.0-beta that can lose data or show file names t
 
 ### Fixed
 
+- Opening a folder in a new tab (`atlas <folder>`, or a folder chosen right after the tab opened) could
+  end up showing your home folder: the slower of the two lookups won. The folder you asked for last is now
+  the one shown.
 Faults that could lose or damage data:
 
 - **NTFS: a volume could stop mounting.** When creating very many files made the volume's file table grow

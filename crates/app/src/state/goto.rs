@@ -62,6 +62,7 @@ pub fn go_to_host(
     let root = Location::root(source);
     let fs = source.fs.clone();
     let start = root.node();
+    let walk = navigation.update(cx, |navigation, _| navigation.begin_walk());
     let navigation = navigation.clone();
     cx.spawn(async move |cx| {
         let walked = cx
@@ -86,8 +87,14 @@ pub fn go_to_host(
             root.with_crumbs(crumbs)
         });
         if let Some(location) = location {
+            // The latest request wins: a slow walk to Home must not take the view back from the
+            // folder asked for after it.
             navigation
-                .update(cx, |navigation, cx| navigation.navigate(location, cx))
+                .update(cx, |navigation, cx| {
+                    if navigation.walk_is_current(walk) {
+                        navigation.navigate(location, cx);
+                    }
+                })
                 .ok();
         }
     })
