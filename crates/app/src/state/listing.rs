@@ -238,6 +238,20 @@ impl Shown {
         }
     }
 
+    /// Drops the rows and all that was said about them, for the next place. The hidden count
+    /// goes too: a place that cannot be browsed never counts its own.
+    fn clear_rows(&mut self) {
+        self.rows = RowSource::default();
+        self.order = Arc::from([]);
+        self.positions = None;
+        self.selection.reset();
+        self.cursor_position = None;
+        self.note = None;
+        self.follow_cursor = false;
+        self.resorting = false;
+        self.hidden = 0;
+    }
+
     /// The display position of the cursor row (see [`Listing::find_cursor`]).
     fn find_cursor(&self) -> Option<usize> {
         let cursor = self.selection.cursor()?;
@@ -2491,14 +2505,7 @@ impl Listing {
         self.visible_task = None;
         self.resort_wanted = false;
         self.resort_timer = None;
-        self.shown.rows = RowSource::default();
-        self.shown.order = Arc::from([]);
-        self.shown.positions = None;
-        self.shown.selection.reset();
-        self.shown.cursor_position = None;
-        self.shown.note = None;
-        self.shown.follow_cursor = false;
-        self.shown.resorting = false;
+        self.shown.clear_rows();
         self.loading_visible = false;
         self.first_page = None;
         self.started = Instant::now();
@@ -2535,7 +2542,6 @@ impl Listing {
         let table = self.current_table();
         let rule = self.rule(cx);
         self.shown.rule = rule.clone();
-        self.shown.hidden = 0;
         self.visibility = rule.visibility;
         self.loaded_with_table = table.is_some();
         if let (Some(table), RowSource::Folder(rows)) = (&table, &mut self.shown.rows) {
@@ -3506,6 +3512,15 @@ mod tests {
         assert!(
             results_order(&index, &hits, Some(HitOrder::Size), false, true, &cancelled).is_none()
         );
+    }
+
+    #[test]
+    fn leaving_a_folder_forgets_how_many_of_its_items_were_hidden() {
+        let mut shown = folder_shown();
+        shown.hidden = 25;
+        shown.clear_rows();
+        assert_eq!(shown.hidden, 0);
+        assert!(shown.order.is_empty());
     }
 
     #[test]
