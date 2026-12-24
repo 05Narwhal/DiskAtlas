@@ -133,6 +133,8 @@ in-memory certificate (`Set-AuthenticodeSignature`, no store changed): payload l
 Merged into `dev` (fast-forward).
 
 **Open.**
+- missing: Julian's choice of signing option (recommended: SignPath Foundation; Certum if refused); after it, steps 1 to 7 of `signing.md` -> manager (for Julian)
+- unverified: `gh` listed no GitHub release for `05Narwhal/DiskAtlas` on 2026-12-24 although tag `v26.1.0-beta` exists; SignPath needs a published one -> manager
 - unverified: macOS build of `atlas-hop` with `aws-lc-rs` -> Z
 - missing: `atlas-hop` needs a new version before it is next published (manager `e12241709466c8`); RL1's merge touches `Cargo.toml` next to these lines -> Z
 - missing: rebasing `release-26.2.0-beta` onto `dev` must drop the Hop lines of CHANGELOG and THIRD-PARTY and regenerate the lock (manager `e12241738440b6`) -> RL1
