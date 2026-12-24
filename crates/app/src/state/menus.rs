@@ -35,7 +35,7 @@ use crate::keymap::{context, file_list, host_ops, quick_look, search_field, work
 use crate::state::file_clipboard;
 use crate::state::order::{SortColumn, SortSpec};
 use crate::state::portable;
-use crate::state::sources::{RealtimeOffer, SourceId, WriteOffer};
+use crate::state::sources::{DeviceOffer, DeviceRole, SourceId, WriteOffer};
 use crate::theme::Icon;
 
 /// Which features this build has. The milestone that builds a feature turns its field on in the
@@ -158,22 +158,23 @@ pub struct VolumeFacts {
     pub write: Option<WriteOffer>,
     /// The volume is encrypted: locked ("Unlock…") or unlocked here ("Lock", Y4 C6).
     pub lock: Option<LockOffer>,
-    /// The volume keeps files on a realtime device (XFS, Y5 L3): what can be that device.
-    pub realtime: Option<RealtimeOffer>,
+    /// The volume needs a second device (an XFS realtime section, an ext journal): what can
+    /// be it.
+    pub device: Option<DeviceOffer>,
 }
 
-/// "Realtime device": the volume's realtime files are read from the volume `device`.
+/// "Realtime device" or "Journal device": the volume is read with the volume `device`.
 #[derive(Clone, PartialEq, Eq, Action)]
-#[action(namespace = realtime, no_json)]
-pub struct UseRealtimeDevice {
+#[action(namespace = second_device, no_json)]
+pub struct UseSecondDevice {
     /// The volume that is the device.
     pub device: SourceId,
 }
 
-/// Stands behind the greyed "Realtime device" row, which is never run.
+/// Stands behind the greyed row, which is never run.
 #[derive(Clone, PartialEq, Eq, Action)]
-#[action(namespace = realtime, no_json)]
-struct NoRealtimeDevice;
+#[action(namespace = second_device, no_json)]
+struct NoSecondDevice;
 
 /// What the menu offers for an encrypted volume.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -882,21 +883,26 @@ fn disk_menu(facts: &DiskFacts, state: &MenuState) -> Vec<Vec<MenuItem>> {
     ]
 }
 
-fn realtime_item(offer: &RealtimeOffer) -> MenuItem {
-    const LABEL: &str = "Realtime device";
+fn device_item(offer: &DeviceOffer) -> MenuItem {
+    let (label, missing) = match offer.role {
+        DeviceRole::Realtime => (
+            "Realtime device",
+            "Open or connect the realtime device first",
+        ),
+        DeviceRole::Journal => ("Journal device", "Open or connect its journal device first"),
+    };
     if offer.devices.is_empty() {
-        return MenuItem::action(LABEL, NoRealtimeDevice)
-            .disabled("Open or connect the realtime device first");
+        return MenuItem::action(label, NoSecondDevice).disabled(missing);
     }
     let devices = offer.devices.iter().map(|(device, name)| {
-        let item = MenuItem::action(name.clone(), UseRealtimeDevice { device: *device });
+        let item = MenuItem::action(name.clone(), UseSecondDevice { device: *device });
         if offer.current == Some(*device) {
             item.icon(Icon::Check)
         } else {
             item
         }
     });
-    MenuItem::submenu(LABEL, devices.collect())
+    MenuItem::submenu(label, devices.collect())
 }
 
 fn volume_menu(facts: &VolumeFacts, state: &MenuState) -> Vec<Vec<MenuItem>> {
@@ -927,8 +933,8 @@ fn volume_menu(facts: &VolumeFacts, state: &MenuState) -> Vec<Vec<MenuItem>> {
         }
         None => {}
     }
-    if let Some(offer) = &facts.realtime {
-        group.push(realtime_item(offer));
+    if let Some(offer) = &facts.device {
+        group.push(device_item(offer));
     }
     let mut write = Vec::new();
     match &facts.write {
@@ -1558,7 +1564,7 @@ mod tests {
             browsable: true,
             write: None,
             lock: None,
-            realtime: None,
+            device: None,
         }));
         assert_eq!(
             volume,
@@ -1576,7 +1582,7 @@ mod tests {
             browsable: false,
             write: None,
             lock: None,
-            realtime: None,
+            device: None,
         }));
         assert_eq!(
             unreadable,
@@ -1596,7 +1602,8 @@ mod tests {
                 browsable: true,
                 write: None,
                 lock: None,
-                realtime: Some(RealtimeOffer {
+                device: Some(DeviceOffer {
+                    role: DeviceRole::Realtime,
                     devices,
                     current: None,
                 }),
@@ -1643,7 +1650,7 @@ mod tests {
                 browsable,
                 write: None,
                 lock: None,
-                realtime: None,
+                device: None,
             })
         };
         let targets = [
@@ -1754,7 +1761,7 @@ mod tests {
                 browsable: true,
                 write: None,
                 lock,
-                realtime: None,
+                device: None,
             }))
         };
         assert!(volume(Some(LockOffer::Unlock)).contains(&"Unlock\u{2026}".to_owned()));
@@ -1773,7 +1780,7 @@ mod tests {
                 browsable: true,
                 write,
                 lock: None,
-                realtime: None,
+                device: None,
             }))
         };
         assert!(volume(Some(WriteOffer::Enable)).contains(&"Enable writing\u{2026}".to_owned()));

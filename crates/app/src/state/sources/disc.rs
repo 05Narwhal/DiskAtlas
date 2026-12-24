@@ -224,6 +224,7 @@ fn target_of(sources: &Sources, id: SourceId) -> Option<WriteTarget> {
         system: None,
         encryption: None,
         set: None,
+        journal: None,
     })
 }
 
@@ -584,7 +585,7 @@ impl Sources {
                 // adding more is Enable writing on that row.
                 if (blank_row && (done.wrote || done.stale)) || done.ejected {
                     this.discs.remove(&id);
-                    this.remove_disk(&disc_path);
+                    this.remove_disk(&disc_path, cx);
                     this.rescan_disk(disc_path, true, cx);
                     cx.emit(SourcesEvent::WritingChanged);
                     let more = if done.ejected {

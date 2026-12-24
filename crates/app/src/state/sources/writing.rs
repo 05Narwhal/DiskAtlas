@@ -24,6 +24,7 @@
 //! first. Nothing here runs on the UI thread except the bookkeeping.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::future::Future;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -44,6 +45,7 @@ use gpui::App;
 use crate::platform::guarded::SpawnCaught;
 use crate::state::hfs_writer::ReadHold;
 
+use super::second_device;
 use super::sets::{self, SetTarget};
 
 use super::{
@@ -215,7 +217,14 @@ fn volume_target(
             _ => encryption,
         },
         set,
+        journal: None,
     })
+}
+
+/// Where the bytes of the ext journal device `source` (on `disk`) are, for opening them for
+/// writing beside their volume.
+pub(super) fn journal_target(source: &Source, disk: &Disk) -> Option<WriteTarget> {
+    volume_target(source, disk, Some("ext"), None)
 }
 
 /// Who is deleting and which owner the Linux formats' trash gets: the signed-in account (its SID
@@ -805,6 +814,13 @@ pub fn confirm_text_for(label: &str, found: &Preflight) -> (String, String) {
         detail.push_str("\n\n");
         detail.push_str(note);
     }
+    if let Some(journal) = &found.journal {
+        let _ = write!(
+            detail,
+            "\n\nIts journal is on \u{201c}{journal}\u{201d}, which is changed too. Keep both \
+             connected while writing is on."
+        );
+    }
     if let Some(kind) = found.layered {
         detail.push_str("\n\n");
         detail.push_str(match kind {
@@ -869,6 +885,9 @@ pub(super) struct WriteTarget {
     /// The volume lies in a volume of a set: `start` and `len` are inside that one, and
     /// `path` is the set's made-up path.
     pub(super) set: Option<Box<SetTarget>>,
+    /// The journal device of an ext volume that keeps its journal on another device: written
+    /// with the volume.
+    pub(super) journal: Option<Box<WriteTarget>>,
 }
 
 /// What a quick look at the volume found before the question is asked.
@@ -897,6 +916,8 @@ pub struct Preflight {
     /// The volume is classic HFS, which has no journal and can be left unrepairable by a cut
     /// (Julian accepted that limit, e1214144610ea3): the question says so.
     pub classic_hfs: bool,
+    /// The name of the ext journal device that is written with the volume.
+    pub journal: Option<SharedString>,
 }
 
 /// Opens what `target` lies on for reading, as the app first did: the disk, the image, or the
@@ -1007,9 +1028,16 @@ fn preflight(target: &WriteTarget, helper: Option<Arc<HelperSession>>) -> Prefli
             VolumeKind::Btrfs => {
                 found.refused = read_check(target, helper, writable::btrfs_write_check);
             }
-            VolumeKind::Ext => {
-                found.refused = read_check(target, helper, writable::ext_write_check)
-            }
+            VolumeKind::Ext => match &target.journal {
+                Some(journal) => {
+                    found.refused = journal_check(target, journal, helper);
+                    found.journal = Some(journal.label.clone());
+                    if journal.group == SourceGroup::Disks {
+                        found.unmount = unmount_note();
+                    }
+                }
+                None => found.refused = read_check(target, helper, writable::ext_write_check),
+            },
             VolumeKind::Xfs => {
                 found.refused = read_check(target, helper, writable::xfs_write_check)
             }
@@ -1106,6 +1134,31 @@ fn read_check(
     let source = open_disk_read(target, helper).ok()?;
     let volume = Slice::new(source, target.start, target.len).ok()?;
     match check(Arc::new(volume)) {
+        Ok(()) => None,
+        Err(error) => {
+            let mut text = write_error_text(&error);
+            if let Some(first) = text.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            Some(text)
+        }
+    }
+}
+
+/// [`read_check`] for an ext volume and its journal device.
+fn journal_check(
+    target: &WriteTarget,
+    journal: &WriteTarget,
+    helper: Option<Arc<HelperSession>>,
+) -> Option<String> {
+    let volume = |target: &WriteTarget, helper| -> EngineResult<Arc<dyn BlockSource>> {
+        let base = open_disk_read(target, helper)?;
+        Ok(Arc::new(Slice::new(base, target.start, target.len)?))
+    };
+    let checked = volume(target, helper.clone()).and_then(|source| {
+        writable::ext_write_check_with_journal(source, volume(journal, helper)?)
+    });
+    match checked {
         Ok(()) => None,
         Err(error) => {
             let mut text = write_error_text(&error);
@@ -1594,13 +1647,21 @@ fn open_for_writing(
     target: &WriteTarget,
     helper: Option<Arc<HelperSession>>,
 ) -> EngineResult<(Arc<dyn FileSystem>, Content, Vec<PathBuf>)> {
-    let (bytes, unmounted) = open_target_bytes(target, helper)?;
-    let opened = probe_content(&*bytes).and_then(|content| {
-        Ok((
-            mount_writable(bytes, content, local_utc_offset_secs())?,
-            content,
-        ))
-    });
+    let (bytes, mut unmounted) = open_target_bytes(target, helper.clone())?;
+    let opened = match &target.journal {
+        // The handles are dropped with the closure, before anything is mounted again.
+        Some(journal) => open_target_bytes(journal, helper).and_then(|(journal, more)| {
+            unmounted.extend(more);
+            let fs = writable::mount_ext_writable_with_journal(bytes, journal)?;
+            Ok((fs, Content::Ext))
+        }),
+        None => probe_content(&*bytes).and_then(|content| {
+            Ok((
+                mount_writable(bytes, content, local_utc_offset_secs())?,
+                content,
+            ))
+        }),
+    };
     match opened {
         Ok((fs, content)) => Ok((fs, content, unmounted)),
         Err(error) => {
@@ -1652,7 +1713,7 @@ fn unmount_for_writing(path: &std::path::Path) -> EngineResult<Vec<PathBuf>> {
 }
 
 /// Mounts `volumes` again, each as the host chooses; a failure is logged and the rest go on.
-fn remount(volumes: &[PathBuf]) {
+pub(super) fn remount(volumes: &[PathBuf]) {
     for volume in volumes {
         if let Err(error) = device::mount(volume) {
             tracing::warn!(%error, volume = %volume.display(), "mounting the volume again failed");
@@ -1669,6 +1730,21 @@ pub(super) fn reopen_read_only(
     cache: &Arc<disk_atlas_lib::io::cache::ChunkCache>,
     merge_sidecars: bool,
 ) -> Result<Arc<dyn FileSystem>, String> {
+    if let Some(journal) = &target.journal {
+        let open = |target: &WriteTarget, helper| second_device::open_volume(target, helper, cache);
+        let fs = open(target, helper.clone())
+            .and_then(|volume| {
+                let need = open(journal, helper)?;
+                disk_atlas_lib::fs::ext::mount_with_journal(volume, need)
+            })
+            .map_err(|e| write_error_text(&e))?;
+        let fs: Arc<dyn FileSystem> = Arc::new(fs);
+        return Ok(if merge_sidecars {
+            SidecarFs::wrap(fs)
+        } else {
+            fs
+        });
+    }
     let base = open_disk_read(target, helper).map_err(|e| write_error_text(&e))?;
     let plan = VolumePlan {
         label: target.label.to_string(),
@@ -1993,31 +2069,54 @@ impl Sources {
             // What is written are the images the group lies on.
             group = SourceGroup::DiskImages;
         }
-        // And from outside it: two writers on one image, unless they can share it.
-        let volume = |source: &Source| match source.kind {
-            SourceKind::Volume { start, .. } => {
-                Some((start, self.format_to_write(source) == Some("APFS")))
-            }
-            _ => None,
-        };
+        // An ext volume with its journal elsewhere is written with that device or not at all.
         if !self.writing.contains_key(&id)
-            && let Some(other) = self
-                .writing
-                .keys()
-                .chain(&self.write_busy)
-                .find_map(|other| {
-                    let theirs = self.source(*other)?;
-                    let SourceKind::Volume { disk: on, .. } = theirs.kind else {
-                        return None;
-                    };
-                    let theirs_at = (self.disk(on)?, volume(theirs));
-                    (*other != id && sets::opens_an_image_twice((drive, volume(source)), theirs_at))
-                        .then(|| theirs.label.clone())
-                })
+            && source.availability.is_browsable()
+            && let Some(why) = self.journal_refusal(id, cx)
         {
-            return Some(WriteOffer::Blocked(format!(
-                "Writing is on for \u{201c}{other}\u{201d}, on the same disk image: turn it off first"
-            )));
+            return Some(WriteOffer::Blocked(why));
+        }
+        // And from outside it: two writers on one image, unless they can share it. A journal
+        // device is written as its volume is.
+        if !self.writing.contains_key(&id) {
+            let mine = self.written_places(id);
+            if let [volume, journal] = mine[..]
+                && sets::opens_an_image_twice(volume, journal)
+            {
+                return Some(WriteOffer::Blocked(
+                    "Its journal is on the same disk image, which cannot be written twice".into(),
+                ));
+            }
+            let others = || {
+                self.writing
+                    .keys()
+                    .chain(&self.write_busy)
+                    .filter(|other| **other != id)
+            };
+            if let Some(other) = others().find_map(|other| {
+                let theirs = self.written_places(*other);
+                let shared = mine
+                    .iter()
+                    .any(|one| theirs.iter().any(|two| sets::writes_one_place(*one, *two)));
+                shared.then(|| self.source(*other).map(|source| source.label.clone()))?
+            }) {
+                return Some(WriteOffer::Blocked(format!(
+                    "Writing is on for \u{201c}{other}\u{201d}, which writes to the same journal device: turn it off first"
+                )));
+            }
+            if let Some(other) = others().find_map(|other| {
+                let theirs = self.written_places(*other);
+                let twice = mine.iter().any(|one| {
+                    theirs
+                        .iter()
+                        .any(|two| sets::opens_an_image_twice(*one, *two))
+                });
+                twice.then(|| self.source(*other).map(|source| source.label.clone()))?
+            }) {
+                return Some(WriteOffer::Blocked(format!(
+                    "Writing is on for \u{201c}{other}\u{201d}, on the same disk image: turn it off first"
+                )));
+            }
         }
         Some(write_offer(&OfferFacts {
             format: self.format_to_write(source),
@@ -2032,7 +2131,7 @@ impl Sources {
 
     /// The format writing would be on for `source`: what is inside, for a BitLocker volume
     /// Disk Atlas unlocked.
-    fn format_to_write<'a>(&self, source: &'a Source) -> Option<&'a str> {
+    pub(super) fn format_to_write<'a>(&self, source: &'a Source) -> Option<&'a str> {
         if let Some((_, inside)) = self.unlocked_encrypted.get(&source.id) {
             return Some(inside);
         }
@@ -2044,14 +2143,18 @@ impl Sources {
         let SourceKind::Volume { disk, .. } = source.kind else {
             return None;
         };
-        volume_target(
+        let mut target = volume_target(
             source,
             self.disk(disk)?,
             self.format_to_write(source),
             self.unlocked_encrypted
                 .get(&id)
                 .map(|(encryption, _)| *encryption),
-        )
+        )?;
+        if target.format == "ext" {
+            target.journal = self.journal_target(id).map(Box::new);
+        }
+        Some(target)
     }
 
     /// What to mount afresh when the locked volume `id` is unlocked again after this app wrote
@@ -2111,6 +2214,7 @@ impl Sources {
                 system: source.system,
                 encryption: system_drive.then_some(Encryption::VeraCryptSystem),
                 set,
+                journal: None,
             },
             container,
         }
@@ -2250,6 +2354,10 @@ impl Sources {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let label = target.label.clone();
+            let journaled = target.journal.is_some();
+            let Ok(picked) = this.update(cx, |this, _| this.picked(id)) else {
+                return;
+            };
             let opened = cx
                 .background_executor()
                 .spawn(async move { open_for_writing(&target, helper) })
@@ -2258,6 +2366,30 @@ impl Sources {
                 this.write_busy.remove(&id);
                 this.write_starting.remove(&id);
                 match opened {
+                    // The journal device left while the pair was opened.
+                    Ok((fs, _, unmounted))
+                        if journaled
+                            && (this.picked(id) != picked || this.journal_target(id).is_none()) =>
+                    {
+                        cx.background_executor()
+                            .spawn(async move {
+                                if let Some(writer) = PortableWriter::hfs(Arc::clone(&fs))
+                                    && let Err(error) = writer.close()
+                                {
+                                    tracing::warn!(%error, "closing a volume without its journal failed");
+                                }
+                                drop(fs);
+                                remount(&unmounted);
+                            })
+                            .detach();
+                        cx.emit(SourcesEvent::Notice {
+                            text: format!(
+                                "Could not enable writing to \u{201c}{label}\u{201d}: its journal device is gone."
+                            ),
+                            failed: true,
+                        });
+                        cx.notify();
+                    }
                     Ok((fs, content, unmounted)) => {
                         this.finish_enable(id, fs, content, unmounted, cx)
                     }
@@ -3199,6 +3331,19 @@ impl Sources {
         taken
     }
 
+    /// Takes the writer of `id` alone, with the host volumes to mount again once it has closed:
+    /// its journal device left, and the volume itself stays.
+    pub(super) fn take_writer_with_mounts(
+        &mut self,
+        id: SourceId,
+    ) -> Option<(Closer, Vec<PathBuf>)> {
+        let writing = self.writing.remove(&id)?;
+        let closer = writing.closer();
+        let remount = writing.remount;
+        self.prune_containers();
+        Some((closer, remount))
+    }
+
     /// Closes every writer on the background executor when the app quits. The returned future
     /// ends when they have closed; GPUI waits for it only for its short shutdown time.
     pub(super) fn close_on_quit(
@@ -3890,6 +4035,7 @@ macOS will unmount the disk.",
             format: "HFS+",
             system: None,
             set: None,
+            journal: None,
         };
         let found = preflight(&target(raw.clone(), 4096), None);
         assert_eq!(found.refused, None);
@@ -3981,6 +4127,7 @@ macOS will unmount the disk.",
                 system: None,
                 encryption: Some(Encryption::BitLocker),
                 set: None,
+                journal: None,
             };
             let found = preflight(&target, None);
             assert!(
@@ -4182,6 +4329,7 @@ macOS will unmount the disk.",
                 system: None,
                 encryption: Some(Encryption::VeraCrypt),
                 set: None,
+                journal: None,
             };
             let found = preflight(&target, None);
             assert!(
@@ -4399,6 +4547,7 @@ macOS will unmount the disk.",
                 system: None,
                 encryption: Some(encryption),
                 set: None,
+                journal: None,
             };
             let found = preflight(&target, None);
             assert!(
@@ -4562,6 +4711,7 @@ macOS will unmount the disk.",
                 system: None,
                 encryption: Some(Encryption::BitLocker),
                 set: None,
+                journal: None,
             };
             let found = preflight(&target, None);
             assert!(
@@ -4718,6 +4868,7 @@ macOS will unmount the disk.",
             system: None,
             encryption: Some(Encryption::Apfs),
             set: None,
+            journal: None,
         };
         let looked = preflight(&target, None);
         assert!(
@@ -4832,6 +4983,7 @@ macOS will unmount the disk.",
             system: None,
             encryption: Some(Encryption::VeraCryptSystem),
             set: None,
+            journal: None,
         };
         let found = preflight(&target, None);
         assert!(
@@ -4962,6 +5114,7 @@ macOS will unmount the disk.",
             system: None,
             encryption: Some(Encryption::VeraCryptSystem),
             set: None,
+            journal: None,
         };
         assert!(target.proven_container());
     }
@@ -4981,6 +5134,7 @@ macOS will unmount the disk.",
             system: None,
             encryption,
             set: None,
+            journal: None,
         };
         assert_eq!(
             Encryption::of_container("VeraCrypt"),
@@ -5010,6 +5164,7 @@ macOS will unmount the disk.",
             system: None,
             encryption: None,
             set: None,
+            journal: None,
         };
         let result = reopen_apfs_read_only(&target, None, &cache, false);
         std::fs::remove_file(&path).ok();
@@ -5036,6 +5191,7 @@ macOS will unmount the disk.",
                     system: None,
                     encryption: None,
                     set: None,
+                    journal: None,
                 },
                 container,
             };

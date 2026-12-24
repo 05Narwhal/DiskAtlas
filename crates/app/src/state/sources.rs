@@ -64,9 +64,9 @@ use std::sync::{Mutex, OnceLock};
 
 mod disc;
 pub use disc::{BurnView, DiscOption, DiscOptions, Phase as BurnPhase};
-mod realtime;
 mod rebuild;
-pub use realtime::RealtimeOffer;
+mod second_device;
+pub use second_device::{DeviceOffer, DeviceRole};
 mod sets;
 pub use rebuild::PendingState;
 mod writing;
@@ -819,7 +819,7 @@ pub enum SourcesEvent {
     /// Writing was turned off for this volume: what its search index holds may no longer match
     /// the disk, so the index is built again.
     VolumeWritten(SourceId),
-    /// This volume's files read differently now (another realtime device): what was made from
+    /// This volume's files read differently now (another second device): what was made from
     /// their content is stale.
     Reread(SourceId),
     /// Writing was turned on or off for a volume: what may be done in its folders changed.
@@ -1069,8 +1069,10 @@ struct PreparedVolume {
     locked: Option<Arc<dyn LockedVolume>>,
     /// Set when the host's own reader serves the volume ([`read_through`]).
     through: Option<Through>,
-    /// For XFS with a realtime section: the bytes its realtime device holds ([`realtime`]).
-    realtime: Option<u64>,
+    /// What the volume needs from a second device ([`second_device`]).
+    need: Option<second_device::Need>,
+    /// For an ext journal device: the UUID its volume names it by.
+    journal_of: Option<[u8; 16]>,
 }
 
 /// What reads a volume.
@@ -1129,7 +1131,8 @@ fn mount_volume(source: &Arc<dyn BlockSource>, mut plan: VolumePlan) -> Vec<Prep
             role: None,
             locked: None,
             through: None,
-            realtime: None,
+            need: None,
+            journal_of: None,
         }];
     }
     let volume = if plan.start == 0 && plan.len == source.len() {
@@ -1138,15 +1141,34 @@ fn mount_volume(source: &Arc<dyn BlockSource>, mut plan: VolumePlan) -> Vec<Prep
         Slice::new(Arc::clone(source), plan.start, plan.len)
             .map(|slice| Arc::new(slice) as Arc<dyn BlockSource>)
     };
-    let mut realtime = None;
-    let mounted = volume.and_then(|volume| {
-        if plan.content != Content::Xfs {
-            return mount_content(volume, plan.content);
-        }
+    let mut need = None;
+    let mut journal_of = None;
+    let mounted = volume.and_then(|volume| match plan.content {
         // The concrete reader says how large a realtime device the volume needs.
-        let fs = disk_atlas_lib::fs::xfs::mount(volume)?;
-        realtime = fs.realtime_bytes();
-        Ok(Some(Mount::Volume(Arc::new(fs))))
+        Content::Xfs => {
+            let fs = disk_atlas_lib::fs::xfs::mount(volume)?;
+            need = fs
+                .realtime_bytes()
+                .map(|bytes| second_device::Need::Realtime { bytes });
+            Ok(Some(Mount::Volume(Arc::new(fs))))
+        }
+        // An ext volume may keep its journal on another device, and that device reads as ext
+        // with no files: both say so in their superblocks.
+        Content::Ext => match mount_content(Arc::clone(&volume), plan.content) {
+            Ok(mounted) => {
+                if let Ok(Some(uuid)) = disk_atlas_lib::fs::ext::external_journal(&*volume) {
+                    need = Some(second_device::Need::Journal { uuid });
+                }
+                Ok(mounted)
+            }
+            Err(error) => {
+                journal_of = disk_atlas_lib::fs::ext::journal_device(&*volume)
+                    .ok()
+                    .flatten();
+                Err(error)
+            }
+        },
+        content => mount_content(volume, content),
     });
     let one = match mounted {
         Ok(Some(Mount::Volume(fs))) => {
@@ -1168,7 +1190,8 @@ fn mount_volume(source: &Arc<dyn BlockSource>, mut plan: VolumePlan) -> Vec<Prep
                 role: None,
                 locked: None,
                 through: None,
-                realtime,
+                need,
+                journal_of: None,
             }
         }
         Ok(Some(Mount::Container(volumes))) => return container_volumes(&plan, volumes),
@@ -1183,17 +1206,23 @@ fn mount_volume(source: &Arc<dyn BlockSource>, mut plan: VolumePlan) -> Vec<Prep
             role: None,
             locked: None,
             through: None,
-            realtime: None,
+            need: None,
+            journal_of: None,
         },
         Err(error) => PreparedVolume {
-            availability: mount_failure(&error),
+            availability: if journal_of.is_some() {
+                Availability::Failed(second_device::JOURNAL_DEVICE_TEXT.into())
+            } else {
+                mount_failure(&error)
+            },
             plan,
             fs: None,
             trash: Vec::new(),
             role: None,
             locked: None,
             through: None,
-            realtime: None,
+            need: None,
+            journal_of,
         },
     };
     vec![one]
@@ -1212,7 +1241,8 @@ fn container_volumes(plan: &VolumePlan, volumes: Vec<ContainerVolume>) -> Vec<Pr
             role: None,
             locked: None,
             through: None,
-            realtime: None,
+            need: None,
+            journal_of: None,
         }];
     }
     let mut prepared: Vec<PreparedVolume> = volumes
@@ -1250,7 +1280,8 @@ fn container_volumes(plan: &VolumePlan, volumes: Vec<ContainerVolume>) -> Vec<Pr
                 role: volume.role,
                 locked,
                 through: None,
-                realtime: None,
+                need: None,
+                journal_of: None,
             }
         })
         .collect();
@@ -2098,8 +2129,10 @@ pub struct Sources {
     password_asks: VecDeque<PasswordAsk>,
     /// What unlocks each encrypted volume that is listed locked.
     locked: Vec<(SourceId, Arc<dyn LockedVolume>)>,
-    /// The volumes with a realtime section, and the device picked for each ([`realtime`]).
-    realtime: Vec<realtime::Realtime>,
+    /// The volumes that need a second device, and the one picked for each ([`second_device`]).
+    seconds: Vec<second_device::SecondDevice>,
+    /// The ext journal devices listed, each with the UUID its volume names it by.
+    journal_devices: Vec<(SourceId, [u8; 16])>,
     /// What unlocked each volume this app unlocked, kept (it holds no secret) so that "Lock" and
     /// a volume that cannot keep reading after writing is turned off can ask for the password again.
     unlocked_keep: Vec<(SourceId, Arc<dyn LockedVolume>)>,
@@ -2294,7 +2327,7 @@ impl Sources {
                         };
                         let applied = this.update(cx, |this, cx| {
                             if changed {
-                                let old = this.remove_disk(&prepared.found.path);
+                                let old = this.remove_disk(&prepared.found.path, cx);
                                 let new = this.add_disk(prepared, cx);
                                 cx.emit(SourcesEvent::Replaced { old, new });
                             } else {
@@ -2460,7 +2493,8 @@ impl Sources {
             archive_cache,
             password_asks: VecDeque::new(),
             locked: Vec::new(),
-            realtime: Vec::new(),
+            seconds: Vec::new(),
+            journal_devices: Vec::new(),
             unlocked_keep: Vec::new(),
             stale_unlockers: Default::default(),
             unlocked_encrypted: Default::default(),
@@ -2522,7 +2556,7 @@ impl Sources {
         };
         let mut gone: Vec<SourceId> = Vec::new();
         for id in &removed {
-            gone.extend(self.remove_disk(Path::new(id)));
+            gone.extend(self.remove_disk(Path::new(id), cx));
         }
         if !gone.is_empty() {
             cx.emit(SourcesEvent::Removed(gone));
@@ -2548,7 +2582,7 @@ impl Sources {
                 crate::platform::wpd::WpdKind::Camera => PortableKind::Camera,
                 crate::platform::wpd::WpdKind::Other => PortableKind::Other,
             };
-            let old = replaces.then(|| self.remove_disk(Path::new(&id)));
+            let old = replaces.then(|| self.remove_disk(Path::new(&id), cx));
             let new = self.add_portable(
                 PortableDisk {
                     path: PathBuf::from(&id),
@@ -2638,7 +2672,7 @@ impl Sources {
                 self.forget_wpd_twins(&udids);
                 let gone: Vec<SourceId> = lost
                     .iter()
-                    .flat_map(|device| self.remove_disk(&ios_path(&device.udid)))
+                    .flat_map(|device| self.remove_disk(&ios_path(&device.udid), cx))
                     .collect();
                 if !gone.is_empty() {
                     cx.emit(SourcesEvent::Removed(gone));
@@ -2664,7 +2698,7 @@ impl Sources {
         self.forget_wpd_twins(&unplugged);
         let mut gone: Vec<SourceId> = Vec::new();
         for udid in &removed {
-            gone.extend(self.remove_disk(&ios_path(udid)));
+            gone.extend(self.remove_disk(&ios_path(udid), cx));
         }
         if !gone.is_empty() {
             cx.emit(SourcesEvent::Removed(gone));
@@ -2674,7 +2708,7 @@ impl Sources {
         for (device, volumes, replaces) in opened {
             let path = ios_path(&device.udid);
             let (title, detail) = ios_wait_text(device.state, &device.name);
-            let old = replaces.then(|| self.remove_disk(&path));
+            let old = replaces.then(|| self.remove_disk(&path, cx));
             let new = self.add_portable(
                 PortableDisk {
                     path,
@@ -2719,7 +2753,7 @@ impl Sources {
                     .or(ready.first())
                     .copied()
                     .unwrap_or_default();
-                let old = self.remove_disk(&path);
+                let old = self.remove_disk(&path, cx);
                 let new = self
                     .disks
                     .iter()
@@ -3385,7 +3419,7 @@ impl Sources {
                         continue;
                     }
                     let path = prepared.found.path.clone();
-                    let old = this.remove_disk(&path);
+                    let old = this.remove_disk(&path, cx);
                     let new = this.add_disk(prepared, cx);
                     cx.emit(SourcesEvent::Replaced { old, new });
                 }
@@ -3469,7 +3503,7 @@ impl Sources {
                 let keys: Vec<DeviceKey> = now.iter().map(DeviceKey::of).collect();
                 let diff = diff_devices(&known, &keys);
                 for path in &diff.removed {
-                    gone.extend(self.remove_disk(path));
+                    gone.extend(self.remove_disk(path, cx));
                 }
                 for info in now {
                     if diff.added.contains(&info.path) {
@@ -3512,6 +3546,17 @@ impl Sources {
             cx.notify();
             return;
         }
+        // A volume elsewhere is being written with its journal on this disk.
+        if let Some(other) = self.journal_held_on(id) {
+            cx.emit(SourcesEvent::Notice {
+                text: format!(
+                    "Turn writing off for \u{201c}{other}\u{201d} first: its journal is on this disk."
+                ),
+                failed: true,
+            });
+            cx.notify();
+            return;
+        }
         let now = Instant::now();
         if is_quiet(&self.ejected, &path, media_present, now) {
             // Already on its way out.
@@ -3528,7 +3573,7 @@ impl Sources {
         // background executor ahead of the eject.
         let writers = self.take_writers_of(&volumes);
         if close_first {
-            let gone = self.remove_disk(&path);
+            let gone = self.remove_disk(&path, cx);
             if !gone.is_empty() {
                 cx.emit(SourcesEvent::Removed(gone));
             }
@@ -3655,7 +3700,7 @@ impl Sources {
     }
 
     /// Removes the physical disk at `path` and its sources. Returns the removed source ids.
-    fn remove_disk(&mut self, path: &Path) -> Vec<SourceId> {
+    fn remove_disk(&mut self, path: &Path, cx: &mut Context<Self>) -> Vec<SourceId> {
         let Some(at) = self
             .disks
             .iter()
@@ -3663,11 +3708,11 @@ impl Sources {
         else {
             return Vec::new();
         };
-        self.remove_disk_at(at)
+        self.remove_disk_at(at, cx)
     }
 
     /// Removes the disk at index `at` of [`Sources::disks`] and its sources.
-    fn remove_disk_at(&mut self, at: usize) -> Vec<SourceId> {
+    fn remove_disk_at(&mut self, at: usize, cx: &mut Context<Self>) -> Vec<SourceId> {
         if at >= self.disks.len() {
             return Vec::new();
         }
@@ -3695,12 +3740,14 @@ impl Sources {
         self.unlocked_keep.retain(|(id, _)| !ids.contains(id));
         self.unlocked_encrypted.retain(|id, _| !ids.contains(id));
         self.locked.retain(|(id, _)| !ids.contains(id));
-        self.realtime.retain(|need| !ids.contains(&need.volume));
+        self.seconds.retain(|second| !ids.contains(&second.volume));
+        self.journal_devices.retain(|(id, _)| !ids.contains(id));
         self.through.retain(|(id, _)| !ids.contains(id));
         self.snapshots.retain(|id, _| !ids.contains(id));
         writing::forget(&mut self.writing, &ids);
         // A container whose volumes all went with the disk is forgotten with them.
         self.prune_containers();
+        self.detach_devices(&ids, cx);
         ids
     }
 
@@ -3908,7 +3955,8 @@ impl Sources {
         self.unlocked_encrypted.remove(&id);
         self.trash.retain(|(have, _)| *have != id);
         // It holds the decrypted bytes, and with them the key.
-        self.realtime.retain(|need| need.volume != id);
+        self.seconds.retain(|second| second.volume != id);
+        self.detach_devices(&[id], cx);
         cx.emit(SourcesEvent::Changed);
         cx.emit(SourcesEvent::Replaced {
             old: vec![id],
@@ -4247,7 +4295,8 @@ impl Sources {
                 }
                 if let Some((data, bytes)) = realtime {
                     let label = self.source(id).map(|source| source.label.clone());
-                    self.need_realtime(id, Some(data), bytes, label.unwrap_or_default(), cx);
+                    let need = second_device::Need::Realtime { bytes };
+                    self.need_device(id, Some(data), need, label.unwrap_or_default(), cx);
                 }
                 cx.emit(SourcesEvent::Changed);
                 // The root of the unlocked volume is not the locked row's: a window showing the
@@ -4582,7 +4631,8 @@ impl Sources {
             role,
             locked,
             through,
-            realtime,
+            need,
+            journal_of,
         } in volumes
         {
             let id = self.next_source_id();
@@ -4596,8 +4646,11 @@ impl Sources {
             if !trash.is_empty() {
                 self.trash.push((id, trash));
             }
-            if let Some(bytes) = realtime {
-                self.need_realtime(id, None, bytes, plan.label.clone().into(), cx);
+            if let Some(need) = need {
+                self.need_device(id, None, need, plan.label.clone().into(), cx);
+            }
+            if let Some(uuid) = journal_of {
+                self.journal_devices.push((id, uuid));
             }
             self.items.push(Source {
                 id,
@@ -5654,7 +5707,8 @@ mod tests {
             role: None,
             locked: None,
             through: None,
-            realtime: None,
+            need: None,
+            journal_of: None,
         };
         let volume = read_through(volume, &root, &mounts, label);
         (volume, TempTree(root))
@@ -5947,7 +6001,8 @@ mod tests {
                             role: Some(VolumeRole::Data),
                             locked: None,
                             through: None,
-                            realtime: None,
+                            need: None,
+                            journal_of: None,
                         }],
                         whole: None,
                         members: Vec::new(),

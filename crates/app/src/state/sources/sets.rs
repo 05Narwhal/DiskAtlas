@@ -184,6 +184,18 @@ pub(super) fn opens_an_image_twice((disk, volume): Writer<'_>, theirs: Writer<'_
     images(disk).iter().any(|path| others.contains(path))
 }
 
+/// Whether two writers would write one and the same volume, on an image or a physical disk: two
+/// ext volumes that name one journal device (a cloned disk) would both write that device. The
+/// volumes of one APFS container go through one writer.
+pub(super) fn writes_one_place((disk, volume): Writer<'_>, (other, theirs): Writer<'_>) -> bool {
+    disk.id == other.id
+        && matches!(
+            (volume, theirs),
+            (Some((start, apfs)), Some((their_start, their_apfs)))
+                if start == their_start && !(apfs && their_apfs)
+        )
+}
+
 /// What the user reads for a set that can be written.
 fn group_word(kind: LayerKind) -> &'static str {
     match kind {
@@ -818,7 +830,8 @@ fn unmounted(kind: LayerKind, volume: &SetVolume, availability: Availability) ->
         role: None,
         locked: None,
         through: None,
-        realtime: None,
+        need: None,
+        journal_of: None,
     }
 }
 
@@ -861,7 +874,7 @@ impl Sources {
                 self.set_requests.remove(&set.key);
             }
             self.close_writers_at(at, cx);
-            removed.extend(self.remove_disk_at(at));
+            removed.extend(self.remove_disk_at(at, cx));
         };
         self.set_requests
             .retain(|key, _| wanted.iter().any(|w| w.key == *key));
@@ -940,7 +953,7 @@ impl Sources {
             .position(|disk| disk.set.as_ref().is_some_and(|have| have.key == set.key));
         let old = at.map(|at| {
             self.close_writers_at(at, cx);
-            self.remove_disk_at(at)
+            self.remove_disk_at(at, cx)
         });
         let new = self.add_disk_as(prepared, Some(set), cx);
         if let Some(old) = old {

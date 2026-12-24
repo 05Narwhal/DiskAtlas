@@ -280,6 +280,18 @@ fn ext_options(opts: atlas_ext::WriteOptions) -> atlas_ext::WriteOptions {
     }
 }
 
+/// [`mount_writable`] for an ext volume whose journal is on a device of its own, `journal`,
+/// which is written too: the same writer, over both. Refuses a device that is not this volume's.
+pub fn mount_ext_writable_with_journal(
+    target: Arc<dyn BlockTarget>,
+    journal: Arc<dyn BlockTarget>,
+) -> Result<Arc<dyn FileSystem>> {
+    let opts = ext_options(atlas_ext::WriteOptions::default());
+    Ok(Arc::new(atlas_ext::mount_writable_with_journal(
+        target, journal, opts,
+    )?))
+}
+
 fn open_udf(target: Arc<dyn BlockTarget>, _: i32) -> Result<Arc<dyn FileSystem>> {
     Ok(Arc::new(atlas_udf::mount_writable(target)?))
 }
@@ -1150,6 +1162,14 @@ pub fn xfs_write_check(source: Arc<dyn crate::io::block::BlockSource>) -> Result
 /// writes.
 pub fn ext_write_check(source: Arc<dyn crate::io::block::BlockSource>) -> Result<()> {
     atlas_ext::write_check(source)
+}
+
+/// [`ext_write_check`] for a volume whose journal is on the device in `journal`.
+pub fn ext_write_check_with_journal(
+    source: Arc<dyn crate::io::block::BlockSource>,
+    journal: Arc<dyn crate::io::block::BlockSource>,
+) -> Result<()> {
+    atlas_ext::write_check_with_journal(source, journal)
 }
 
 /// Why the UDF volume in `source` cannot be written (write-once media, an unknown
