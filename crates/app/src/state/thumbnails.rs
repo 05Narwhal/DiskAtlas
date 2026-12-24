@@ -776,6 +776,7 @@ type TypeIcons = std::collections::HashMap<(String, u32), Option<image::RgbaImag
 /// True for a web shortcut whose own icon file no longer exists (a game Steam removed): the
 /// shell draws a blank page for it, so the type's icon is shown instead.
 fn url_icon_is_gone(name: &str, path: &std::path::Path) -> bool {
+    use crate::platform::guarded;
     use std::io::Read as _;
     let is_url = name
         .rsplit_once('.')
@@ -783,9 +784,17 @@ fn url_icon_is_gone(name: &str, path: &std::path::Path) -> bool {
     if !is_url {
         return false;
     }
-    let mut head = Vec::new();
-    let read = std::fs::File::open(path).and_then(|f| f.take(8 * 1024).read_to_end(&mut head));
-    read.is_ok() && url_icon_file(&head).is_some_and(|icon| matches!(icon.try_exists(), Ok(false)))
+    // Guarded like the shell's own icon calls: the file chooses the path, and it may name a
+    // server that no longer answers.
+    let path = path.to_path_buf();
+    guarded::run(guarded::Class::Shell, guarded::SHELL_LIMIT, move || {
+        let mut head = Vec::new();
+        let read = std::fs::File::open(path).and_then(|f| f.take(8 * 1024).read_to_end(&mut head));
+        read.is_ok()
+            && url_icon_file(&head).is_some_and(|icon| matches!(icon.try_exists(), Ok(false)))
+    })
+    .done()
+    .unwrap_or(false)
 }
 
 /// The `IconFile` a web shortcut names, when it is a full path written plainly. Anything else
