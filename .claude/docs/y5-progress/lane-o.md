@@ -3,7 +3,8 @@
 ## BG1 (row B1 of `.claude/docs/y6/lane-b.md`): DONE 2026-12-24
 
 Branch `y6-b-bugs`, worktree `.worktrees/y5-o`. Gates: fmt, clippy (app, all targets and features) clean;
-`cargo test -p disk-atlas --features test-driver` 1643 passed, 28 ignored.
+`cargo test -p disk-atlas --features test-driver` 1643 passed, 28 ignored (before the last test-only
+commit; the 78 keymap tests pass with it).
 
 **Causes.** (a) no shared key handler for text fields, and Quick Look's panel keys took typed letters.
 (b) the hit-test canvas sat below its row (fixed with `top_0().left_0()`), and a text line (19 to 21 px)
@@ -17,16 +18,18 @@ in both views. Dark and light screenshots.
 
 **Text fields, copy / cut / paste / select all.**
 - Driven live: rename, main search, path, command palette, settings search, log find, byte view Find and
-  Go to, side pane (copy, select all), Quick Look (copy). Byte view Find also takes `space k m i p s 0 - = + . ,`.
-- Not driven (same `field_key` / `field_line`, unit tests only): compress name and password (right-click
-  menu, the pipe has none), picker, sidebar rename, permissions account, properties comment, settings
-  label / hex / hop / EFS, PDF Find and password, archive password, unlock sheet. Password fields never copy.
+  Go to, Properties comment, compress name and password (paste works; copy and cut leave the clipboard
+  alone), side pane (copy, select all), Quick Look (copy). Byte view Find also takes `space k m i p s 0 - = + . ,`.
+- Keymap test only (`every_field_keeps_the_clipboard_keys`, contexts not driven): permissions account,
+  sidebar rename, settings label / hex / hop / EFS, PDF Find and password, archive password, unlock sheet.
+  The picker's field has no context of its own and was neither driven nor listed in the test.
 - **Not covered:** the Filter and Select-by-pattern bar above the list. There Ctrl+A/C/X/V act on the files.
   Asked as `e12241105376cd` (creative, not blocking).
 
 **Test pipe notes.** A drag cannot be sent: the hidden window gets a buttonless move right after the press
 (drag mapping was checked with a temporary build that ignored it). Changing `dpi` back mid-run skews later
-clicks: use a fresh instance. A test script that owns the clipboard stalls the app's copy for 5 s.
+clicks: use a fresh instance. The pipe's `properties` command showed the volume with a file selected;
+Alt+Enter shows the file, so this is the pipe, not the app. A test script that owns the clipboard stalls the app's copy for 5 s.
 Drive script: `X:\disk-atlas-testing\profiles\y5-o-drive.ps1`. `Cargo.lock` has one uncommitted `md-5`
 line from the sibling repo, not from BG1.
 

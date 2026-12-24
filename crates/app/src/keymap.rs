@@ -64,7 +64,7 @@ pub const QUICK_LOOK_BUTTON: &str = "QuickLookButton";
 /// Key context of the bytes grid of the Quick Look panel (`views/bytes.rs`): the arrow keys move
 /// its selection instead of the file list's.
 pub const BYTES_GRID: &str = "BytesGrid";
-/// The side pane while it shows text, which can be selected there too.
+/// The side pane: its text preview can be selected and copied like Quick Look's.
 pub const DETAILS_TEXT: &str = "DetailsText";
 
 /// Key context of the bytes view's "Go to byte" field. Space, the arrows and the other keys the
@@ -1246,6 +1246,42 @@ mod tests {
                 let typed = Keystroke::parse(key).unwrap_or_else(|error| panic!("{key}: {error}"));
                 let (bound, _) = keymap.bindings_for_input(&[typed], &contexts);
                 assert!(bound.is_empty(), "{key} in {field}: {bound:?}");
+            }
+        }
+    }
+
+    /// The same for the clipboard keys in the other fields, each under the contexts around it.
+    /// A field with no context of its own is listed by the window it is in.
+    #[gpui::test]
+    fn every_field_keeps_the_clipboard_keys(cx: &mut TestAppContext) {
+        cx.update(init);
+        let keymap = cx.update(|cx| cx.key_bindings());
+        let keymap = keymap.borrow();
+        let fields: &[&[&str]] = &[
+            &[COMPRESS_SHEET, RENAMING],
+            &[COMPRESS_SHEET, PDF_INPUT],
+            &[PDF_INPUT],
+            &[UNLOCK_SHEET, UNLOCK_INPUT],
+            &[PROPERTIES, RENAMING],
+            &[SIDEBAR, RENAMING],
+            &[SETTINGS_WINDOW],
+        ];
+        for field in fields {
+            let contexts: Vec<_> = field
+                .iter()
+                .map(|name| {
+                    KeyContext::parse(name).unwrap_or_else(|error| panic!("{name}: {error}"))
+                })
+                .collect();
+            for key in ["secondary-a", "secondary-c", "secondary-x", "secondary-v"] {
+                let typed = Keystroke::parse(key).unwrap_or_else(|error| panic!("{key}: {error}"));
+                let (bound, _) = keymap.bindings_for_input(&[typed], &contexts);
+                // A renaming field's own edit actions are fine; anything else takes the key.
+                let others: Vec<_> = bound
+                    .iter()
+                    .filter(|b| !b.action().name().starts_with("host_ops::Edit"))
+                    .collect();
+                assert!(others.is_empty(), "{key} in {field:?}: {others:?}");
             }
         }
     }
