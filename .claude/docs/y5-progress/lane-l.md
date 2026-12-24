@@ -521,3 +521,30 @@ The fresh session finishes "Left to do" below, then writes the real `## L9` entr
 - missing: the ext writer does not give new items their folder's default ACL (found this session; F2FS and XFS do) -> L10
 - missing: the app mounts one Btrfs device only (degraded or stale sets not shown; a stale device's data with no checksum is read only when nothing newer can be, without a warning); the Realtime device inside an unlocked encrypted volume; the F2FS, ext and XFS repairs not seen through the app's journal -> L11
 - unverified: the F2FS walk is not timed on a real device; RAID6 with two devices missing proven on 4-device kernel images only -> Z
+
+## L9 (2026-12-24, session 2): write and read gaps; two more bugs fixed; unit done
+
+`main` of `atlas-btrfs` is at `9464580`, `atlas-f2fs` at `3069eeb`, `atlas-xfs` at `ceb08b8` (nothing pushed). App: `docs/capabilities.md` regenerated (two rows: Btrfs Multi-device, XFS ACLs). Session 1's work is in the entry above; its "Left to do" is done.
+
+**Done**
+- **Fixed after the commit-time advisor review (both before the merge):**
+  - **F2FS, a damaged folder size kept the writer busy**: removing a folder, `shown_name` (rename or remove by name) and the volume check went block by block up to `i_size`. They now walk the folder's nodes (`write/tree.rs` `dir_blocks`), limited by the nodes and blocks that exist, and refuse a node held twice. Test `a_folder_with_a_damaged_size_is_walked_by_its_blocks`.
+  - **XFS, default ACL with no mode named**: `make` cut the list to the umasked 0644/0755, so a list with `rw` for the group or a named user gave `r`. It now asks 0666/0777, as F2FS, `touch` and `mkdir` do. The session 1 kernel oracle named its modes, so this path is proven by `new_items_inherit_the_default_list` only. The `xfs_write` harness now starts with a default list on a folder.
+- **Gates**: `atlas-f2fs` 69 tests (7 ignored), `atlas-xfs` 83 (13 ignored); fmt and both clippy forms in each; capability tests 7. Btrfs as in session 1.
+- **Fuzz** on the final code (601 s or more each, no finding): `f2fs_patched` 1 555 runs, `f2fs_write` 1 628, `f2fs_mount` 33.8 million, `xfs_write` 6 425. `f2fs_mount` stays at `cov: 53` (a 1 MiB input never reaches a checkpoint), so it tests the superblock parser only; `f2fs_patched` and `f2fs_write` are the real coverage. Summaries in `X:\disk-atlas-testing\y5-l\fuzz\`.
+- **Outside checkers**: `xfs_repair -n` on the ACL oracle image (session 1). No `fsck.f2fs` run for this unit's F2FS changes: they change how names are found and folders are walked, not what is written.
+
+**Test data**: this unit's images, fuzz corpora, fuzz and build folders (WSL, the crate worktrees and the app worktree) are deleted, and with them L1's `~/y5l-fuzz/ext` (5.2 GB) and L2's `y5-l\btrfs\img` (4.1 GB). **L11 needs multi-device Btrfs sets**: `y5-l\btrfs\gen.sh` makes them again (WSL as root: `wsl -u root`). Scripts and reports kept. Earlier units' outputs in `y5-l\ext\rerun` and `xfs\out` (about 1.3 GB) are still there -> Z step 5.
+
+**Open.**
+
+- missing: F2FS writing over `fsync`'d files (notes in the session 1 entry) -> L12
+- missing: the F2FS volume check walks a compressed file's clusters up to `i_size` (`write/check.rs` `check_clusters`), so a damaged size keeps the check busy (it ends only at the largest F2FS file size) -> L12
+- missing: XFS attribute node form; ext `ea_inode` values; ext writing with a fast-commit journal or an external journal -> L10
+- missing: the ext writer does not give new items their folder's default ACL (F2FS and XFS do; when it does, ask 0666/0777 where no mode is named) -> L10
+- missing: the app mounts one Btrfs device only (degraded or stale sets not shown) and the Realtime device inside an unlocked encrypted volume is not offered -> L11
+- unverified: a stale Btrfs device holding an older valid block of data with no checksum is read only when nothing newer can be, without a warning; the F2FS, ext and XFS repairs are not seen through the app's journal -> L11
+- unverified: the F2FS walk is not timed on a real device; RAID6 with two devices missing proven on 4-device kernel images only -> Z
+
+NEXT: L12
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
