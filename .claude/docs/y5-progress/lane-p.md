@@ -91,7 +91,9 @@ Row I3 of `.claude/docs/y6/lane-i.md`. Engine only: no file under `crates/app` c
 
 **Done-when.** Cut at every byte after the base: each cut loads the state of the last whole record (`a_write_cut_anywhere_loads_the_last_whole_record`). Zeros appended and a damaged byte too. Crafted records with right checks, a base out of pre-order, 200,000 nested inserted folders and 3,000 random bodies: errors, no panic.
 
-**Fuzz.** `search_index_load` had not compiled since `08b32f97` (`order_hits` gained an argument); fixed. With a new seed that carries a log it ran about 2.5 million executions (coverage 2,243) with no crash, until the harness stopped it for low memory after about 340 of 420 s. A replay of the corpus shows `journal::replay` and `Edits::emit` reached. Under `cfg(fuzzing)` any record check passes. It ran from a WSL copy with the `X:/` crate paths rewritten (`X:\disk-atlas-testing\y5-p\fuzz-wsl.sh`).
+**Fuzz.** `search_index_load` had not compiled since `08b32f97` (`order_hits` gained an argument); fixed. With a new seed that carries a log it ran about 2.5 million executions (coverage 2,243) with no crash, until the harness stopped it for low memory after about 340 of 420 s. A replay of the corpus shows `journal::replay` and `Edits::emit` reached. Under `cfg(fuzzing)` any record check passes. It ran from a WSL copy with the `X:/` crate paths rewritten (`X:\disk-atlas-testing\y5-p\fuzz-wsl.sh`; its seeds were deleted, so write them again with `write_fuzz_seeds` first).
+
+**Left on disk.** The WSL fuzz folder and the seeds are deleted. The worktree's `target` (14 GB) stays for IX4 (a first build here takes over 12 minutes).
 
 **Measured** (release, `change_log_timings`, 2,000,000 entries, 116 MiB base, other lanes running):
 
@@ -102,12 +104,13 @@ Row I3 of `.claude/docs/y6/lane-i.md`. Engine only: no file under `crates/app` c
 | `push` (one thread, walks the whole index) | 0.33 to 0.48 s |
 | load without a log / with three records | 0.34 s / 0.54 s |
 
-**Gates** (at `14015279`): `cargo test -p disk-atlas-lib --lib search::` 161 passed, 11 ignored; clippy `-p disk-atlas-lib` with `--all-targets --all-features -D warnings` and `--lib` with no features clean; `cargo fmt --all` applied. `disk-atlas` (the app) was not built: the functions it calls are unchanged.
+**Gates** (at `14015279`): `cargo test -p disk-atlas-lib --lib search::` 161 passed, 11 ignored; clippy `-p disk-atlas-lib` with `--all-targets --all-features -D warnings` and `--lib` with no features clean; `cargo fmt --all --check` passes. The app, with no file of its own changed: `cargo test -p disk-atlas state::search::` 27 passed.
 
 **For IX4.**
 - `push` needs the old index, so call it when a refresh installs the new one (both are in hand); holding the old one until the next save would keep a second index in memory. `append_to` at the save cadence. On any error, do a full save.
 - One journal per file, saves in turn: `save_now`'s tasks are detached.
-- `.dict` is rewritten on every save today (`save_dicts`); write it only with a new base.
+- `.dict` is rewritten on every save today (`save_dicts`); write it only with a new base. It holds value strings and counts, no entry numbers, so a log does not break it; its counts lag until the next base.
+- Carry the `Journal` with the index from `load_by_id_journaled` on: `with_identity` keeps the arrays, so the journal still matches. Host identities have a fixed `change`, so `push` accepts a refreshed index.
 - A merge rewrites the whole base (609 MB for C:), which alone passes 100 MB in the hour it runs. When to merge needs a rule; `wants_merge` is only the size test.
 - `save_to_cache` does not sync before its rename.
 - The folder-size table (`state/saved_sizes.rs`) is still rewritten whole.
