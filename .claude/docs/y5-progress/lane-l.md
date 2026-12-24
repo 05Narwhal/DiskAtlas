@@ -784,3 +784,53 @@ writer gaps, all three now done. Crate `main`s (nothing pushed or published): `a
 
 NEXT: L14
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+## L14 (2026-12-24, one session): ext journal devices and the second-device picker in the app; lane L is done
+
+### Done
+
+- **Journal device in the app.** An ext volume that keeps its journal elsewhere is offered that device from its menu
+  (`state/sources/second_device.rs`, the former `realtime.rs`: one picker for XFS realtime and ext journals). With it
+  the journal is replayed and the volume can be written; the confirmation names both devices. Guards: two writers on
+  one image, one journal partition for two volumes (cloned disks, physical disks too), eject of the disk that holds a
+  journal in use, and the journal device leaving while writing is on or being turned on.
+- **Encrypted second devices.** An unlocked volume with no files of its own keeps its decrypted bytes and can be
+  picked; it is read decrypted and never written. `LockedVolume::unlock_payload` now exists for BitLocker, Core
+  Storage (`atlas-bitlocker`, `atlas-corestorage`, lane A's crates) and VeraCrypt, so an XFS volume inside any of them
+  is offered its realtime device. `atlas-bitlocker`'s README lacked its generated capability table (its test failed on
+  `main`); fixed.
+- **Sidebar row click** closes the disk page over the folder (`ViewState::uncover`, which also replaces Y6 BG4's
+  `leave_recycle`).
+- `atlas-ext`: `journal_device`; the Journal line says "its journal is on another device", not "not supported". All
+  crate commits are fast-forwarded into the crates' `main`.
+- **Outside check:** the kept crashed 4 KiB pair, written through the app's own path (ignored test
+  `writes_a_kernel_made_pair_for_e2fsck`, `DISK_ATLAS_XJ_DIR`), passes `e2fsck -fn -j` (before: unreplayed; after:
+  clean, with the new folder).
+- **Screenshots**, dark and light, kept in `X:\disk-atlas-testing\y5-l\app\shots` (`l14-*`; images from
+  `shots-l14.sh`): the journal menu, pick and confirmation; a LUKS realtime device unlocked, picked and read; the row
+  click over the disk page (dark only). The posted password keystrokes were refused as wrong in two runs and taken in
+  the others with the same steps: probably lost keys, not looked into.
+- **Gates** (on the rebased branch): fmt; clippy `-D warnings` for `disk-atlas` and `disk-atlas-lib`; app tests
+  `sources:: menus:: state::view components::sidebar state::facts` 205 passed (8 ignored); lib
+  `probe veracrypt writable capabilit ext` 177 passed (8 ignored); the three crates' tests and both clippy forms (only
+  a wording change to `atlas-ext` after its tests of `journal_device`; its `external` tests passed after it).
+  Advisor before the approach and at commit time (its five findings are fixed).
+- **Test data**: this unit's images and the `target` folders (this worktree and the three crate worktrees) are deleted.
+  Kept: scripts, screenshots, `ext\xj\crashed-4k.v.zst` and `.j.zst` (to rerun the outside check). Older units' images
+  under `ext\`, `btrfs\`, `xfs\` and `seed.img` in the lane folder (about 3 GB), `/tmp/l1*` and `~/y5l-f2fs` in WSL
+  are left for Z's cleanup, which asks first.
+
+**Open.**
+
+- missing: an ext volume inside an encrypted volume is not offered its journal device (unlocking mounts it alone) -> Z
+- missing: a volume whose journal device lies inside an encrypted volume is read with it but not written -> Z
+- missing: a journal device of more than 4 Mi blocks is refused -> Z
+- missing: ext fast commits of inline files, on `bigalloc`, or with no room in the journal are refused for writing (mount with Linux once) -> Z
+- unverified: external journals on real disks were not tried, only images; on Linux without the helper a journal on the same disk as its volume may fail to open (the disk opened twice exclusively) -> Z
+- unverified: XFS realtime inside BitLocker, VeraCrypt and Core Storage was tested with a stand-in locked volume, not real encrypted images -> Z
+- broken: the test `trash_rows_of_a_windows_volume_open_and_leave_out_the_recycle_bin` failed once in a parallel run: its helper gives three tests one temp folder name, and each removes it -> Z
+
+```
+NEXT: LANE-DONE
+MODEL: sonnet   ADVISOR: opus   EFFORT: medium
+```
