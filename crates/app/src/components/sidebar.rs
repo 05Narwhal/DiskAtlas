@@ -3226,10 +3226,13 @@ impl Render for Sidebar {
             window.request_animation_frame();
             crate::frame_trace::note(cx, "sidebar-group");
         }
+        // While the Recycle Bin stands in place of the folder, its row is the only current one.
+        let bin_open = self.view.read(cx).recycle();
         let current: Option<SourceId> = self
             .navigation
             .read(cx)
             .current()
+            .filter(|_| !bin_open)
             .map(|location| location.source());
         self.ask_host_sizes(cx);
         let sources = self.sources.clone();
@@ -3416,6 +3419,7 @@ impl Render for Sidebar {
             .navigation
             .read(cx)
             .current()
+            .filter(|_| !bin_open)
             .and_then(|location| sources.host_path_of(location));
         let pinned = Settings::get(cx).list_of("pinned").to_vec();
         if !pinned.is_empty() || lay.editing {

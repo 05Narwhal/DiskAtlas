@@ -39,6 +39,7 @@ use crate::state::search::{IndexState, Search, SearchEvent};
 use crate::state::sources::Sources;
 use crate::state::thumbnails::Thumbnails;
 use crate::state::transfers::{Notice, NoticeKind, Transfers};
+use crate::state::view::ViewState;
 use crate::state::visibility::HIDDEN_TIP;
 use crate::theme::{
     Colors, Theme, metrics,
@@ -57,6 +58,8 @@ const OPTIONS_TIP: &str = "What a copy to this computer includes";
 /// The footer line under the file list.
 pub struct StatusBar {
     listing: Entity<Listing>,
+    /// The footer counts nothing while the Recycle Bin stands in place of the folder.
+    view: Entity<ViewState>,
     search: Entity<Search>,
     transfers: Entity<Transfers>,
     /// For "Generating thumbnails… 12 of 40".
@@ -94,6 +97,7 @@ impl StatusBar {
     /// on the copies `transfers` runs.
     pub fn new(
         listing: Entity<Listing>,
+        view: Entity<ViewState>,
         search: Entity<Search>,
         transfers: Entity<Transfers>,
         thumbnails: Entity<Thumbnails>,
@@ -104,6 +108,7 @@ impl StatusBar {
         let subscriptions = vec![
             cx.observe(&sources, |_, _, cx| cx.notify()),
             cx.observe(&listing, |_, _, cx| cx.notify()),
+            cx.observe(&view, |_, _, cx| cx.notify()),
             cx.subscribe(&search, |_, _, _: &SearchEvent, cx| cx.notify()),
             cx.observe(&transfers, |_, _, cx| cx.notify()),
             cx.observe(&thumbnails, |_, _, cx| cx.notify()),
@@ -117,6 +122,7 @@ impl StatusBar {
             cx.new(|cx| DetailsPanel::new(transfers.clone(), Rc::clone(&details_at), window, cx));
         Self {
             listing,
+            view,
             search,
             transfers,
             thumbnails,
@@ -585,7 +591,11 @@ impl Render for StatusBar {
             && listing.source_facts(cx).is_some_and(|facts| !facts.host);
         let hidden = listing.hidden_count();
         let revealed = listing.revealed();
-        let parts = if listing.location().is_some() {
+        // The bin's header has its own count; the folder's would be about rows not on screen.
+        let bin_open = self.view.read(cx).recycle();
+        let hidden = if bin_open { 0 } else { hidden };
+        let copy_offered = copy_offered && !bin_open;
+        let parts = if listing.location().is_some() && !bin_open {
             let search = self.search.read(cx);
             let (saved, catching_up) = (search.loading_saved(cx), search.catching_up(cx));
             let note = search

@@ -359,6 +359,7 @@ impl Workspace {
         let statusbar = cx.new(|cx| {
             StatusBar::new(
                 listing.clone(),
+                view_state.clone(),
                 search.clone(),
                 transfers.clone(),
                 thumbnails.clone(),
