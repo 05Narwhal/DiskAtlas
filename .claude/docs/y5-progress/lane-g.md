@@ -17,7 +17,9 @@ and random bytes, truncated files, a 1 EiB qcow2). No crash, no hang, each under
   opened wherever it led. A downloaded image naming `\\server\share\x` made Windows send the
   user's credentials to that server on opening; `\\.\PhysicalDrive0` reached a raw disk. Network
   shares other than the image's own, and device paths, are now refused before the path is touched
-  (`src/link.rs` in both, with tests).
+  (`src/link.rs` in both, with tests). On Linux and macOS the same goes for paths into another
+  host's automounted folder (`/net/<host>`, `/Network/Servers/<host>`), tested on Linux too. A
+  network share already mounted somewhere else is an ordinary folder and is followed.
 - `atlas-archive`: a damaged CAB underflowed a subtraction in the LZX tree reader (a panic in
   debug builds, a silent wrap in release). Found by the 7z, zip and rar targets; test
   `a_repeated_run_code_is_refused`.
@@ -25,12 +27,6 @@ and random bytes, truncated files, a 1 EiB qcow2). No crash, no hang, each under
 No finding in the NTFS, HFS, APFS, ext, XFS, Btrfs or F2FS engines, so no report for N or L.
 
 **Open.**
-
-- Unverified: archives inside the running app, since the test pipe cannot enter one. Owner: manager
-  (a tester unit once the pipe can).
-- Unverified: unlock paths behind a password; the VeraCrypt targets stay shallow without a real
-  header. Owner: manager (lane A's crates).
-- Unverified: `app.probe` had no filesystem seeds, so it only exercised detection. Owner: manager.
-- Missing: on Linux and macOS only device files and `//` paths are refused as parent paths; an
-  automounted network folder (`/net`, a mount point) is still followed. Owner: manager (lane A's
-  image crates).
+- unverified: archives inside the running app (the test pipe cannot enter one) -> Z
+- unverified: unlock paths behind a password; the VeraCrypt fuzz targets stay shallow without a real header -> Z
+- unverified: the `app.probe` fuzz target had no filesystem seeds, so it only exercised detection -> Z
