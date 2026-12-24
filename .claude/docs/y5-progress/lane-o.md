@@ -21,9 +21,9 @@ The worktree and branch exist; do not add them again.
 
 ### Next
 1. `cargo build -j 4 -p disk-atlas --features test-driver --bin disk-atlas`. The last code commit
-   (`9e1a3624`) moved the `mouse` / `dpi` sends into `cx.spawn` and **was not confirmed to
-   compile**. (`cx.defer` ran them while GPUI held the app borrowed, so sent clicks did nothing.
-   Keys work by another path.)
+   (`9e1a3624`, `mouse` / `dpi` sends moved into `cx.spawn`) **builds**, but a sent click has not yet
+   been seen to arrive (`cx.defer` ran them while GPUI held the app borrowed, so they did nothing;
+   keys work by another path). Check first: click another row, read `state`.
 2. Drive script: `X:\disk-atlas-testing\profiles\y5-o-drive.ps1` (dot-source; `Start-Bg1`,
    `Stop-Bg1`, `k`, `cmd`, `m`, `shot`). Scratch files are in `...\profiles\y5-o\files`
    (`note.txt`, `long.txt` with wrapped lines, `sub`). The window shot is offset from client
