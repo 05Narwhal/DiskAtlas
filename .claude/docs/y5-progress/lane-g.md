@@ -24,10 +24,13 @@ and random bytes, truncated files, a 1 EiB qcow2). No crash, no hang, each under
 
 No finding in the NTFS, HFS, APFS, ext, XFS, Btrfs or F2FS engines, so no report for N or L.
 
-## Open
+**Open.**
 
-- Not covered: archives inside the running app (the test pipe cannot enter one), and unlock paths
-  behind a password (the VeraCrypt targets stay shallow without a real header).
-- `app.probe` had no filesystem seeds, so it only exercised detection.
-- Parent paths on Linux and macOS: only device files and `//` paths are refused; an automounted
-  network folder (`/net`, a mount point) is still followed.
+- Unverified: archives inside the running app, since the test pipe cannot enter one. Owner: manager
+  (a tester unit once the pipe can).
+- Unverified: unlock paths behind a password; the VeraCrypt targets stay shallow without a real
+  header. Owner: manager (lane A's crates).
+- Unverified: `app.probe` had no filesystem seeds, so it only exercised detection. Owner: manager.
+- Missing: on Linux and macOS only device files and `//` paths are refused as parent paths; an
+  automounted network folder (`/net`, a mount point) is still followed. Owner: manager (lane A's
+  image crates).
