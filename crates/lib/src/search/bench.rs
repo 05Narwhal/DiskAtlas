@@ -61,12 +61,13 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use crate::error::{Error, Result};
+use crate::fs::native::FIRST_SCAN_ID;
 use crate::fs::{
     DirStream, EntryFlags, FileSystem, Metadata, NodeId, NodeKind, ScanEntry, ScanSummary,
     Timestamp, VolumeIdentity, VolumeInfo,
 };
 use crate::search::build::build;
-use crate::search::index::Index;
+use crate::search::index::{Index, IndexParts};
 use crate::search::persist;
 use crate::search::query::{Hits, Query};
 
@@ -977,6 +978,183 @@ fn saved_index(n: usize, seed: u64, identity: VolumeIdentity) -> Vec<u8> {
     file
 }
 
+/// `index` with the scan-local node ids a host folder's index holds, which is what a change
+/// log can be made for.
+fn with_scan_ids(index: &Index, identity: VolumeIdentity) -> Index {
+    let nodes: Vec<u64> = (0..u64::from(index.len()))
+        .map(|i| if i == 0 { 1 } else { FIRST_SCAN_ID.0 + i })
+        .collect();
+    Index::from_parts(IndexParts {
+        names: std::str::from_utf8(index.names_bytes()).unwrap().into(),
+        offsets: index.offsets().into(),
+        parent: index.parents().into(),
+        node: nodes.into(),
+        size: index.sizes().into(),
+        modified: index.modified_times().into(),
+        rsize: index.rsizes().into(),
+        flags: index.flag_words().into(),
+        identity: Some(identity),
+        summary: index.summary(),
+    })
+}
+
+/// `index` after a little work in its folder: `changes` files grown, `changes / 4` files
+/// deleted and `changes / 4` made, spread over the tree.
+fn edited(index: &Index, changes: usize) -> Index {
+    let n = index.len();
+    let step = (n as usize / changes.max(1)).max(1);
+    let (mut names, mut offsets) = (String::new(), vec![0u32]);
+    let (mut parent, mut node, mut size) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut modified, mut rsize, mut flags) = (Vec::new(), Vec::new(), Vec::new());
+    let mut moved = vec![0u32; n as usize];
+    let mut spare = FIRST_SCAN_ID.0 + u64::from(n);
+    let mut seen = 0usize;
+    for i in 0..n {
+        let k = i as usize;
+        let is_folder = index.flags(i).unwrap().is_folder();
+        let chosen = !is_folder && i % step as u32 == 0;
+        seen += usize::from(chosen);
+        // Every fourth chosen file goes, the next one gets a new neighbour.
+        if chosen && seen.is_multiple_of(6) {
+            continue;
+        }
+        moved[k] = parent.len() as u32;
+        let above = if i == 0 {
+            0
+        } else {
+            moved[index.parents()[k] as usize]
+        };
+        let mut push = |name: &str, parent_at: u32, id: u64, bytes: u64, flag: u16| {
+            names.push_str(name);
+            names.push('\0');
+            offsets.push(names.len() as u32);
+            parent.push(parent_at);
+            node.push(id);
+            size.push(bytes);
+            modified.push(index.modified_times()[k]);
+            rsize.push(index.rsizes()[k]);
+            flags.push(flag);
+        };
+        push(
+            index.name(i),
+            above,
+            index.nodes()[k],
+            index.sizes()[k].wrapping_add(u64::from(chosen)),
+            index.flag_words()[k],
+        );
+        if chosen && seen % 6 == 1 {
+            spare += 1;
+            push(
+                &format!("new-{seen}.tmp"),
+                above,
+                spare,
+                1,
+                index.flag_words()[k],
+            );
+        }
+    }
+    let entries = parent.len() as u64 - 1;
+    Index::from_parts(IndexParts {
+        names: names.into(),
+        offsets: offsets.into(),
+        parent: parent.into(),
+        node: node.into(),
+        size: size.into(),
+        modified: modified.into(),
+        rsize: rsize.into(),
+        flags: flags.into(),
+        identity: index.identity(),
+        summary: ScanSummary {
+            entries,
+            skipped: 0,
+        },
+    })
+}
+
+/// What the change log costs on a large index. Run it in release:
+/// `cargo test --release -p disk-atlas-lib --lib change_log_timings -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement"]
+#[allow(clippy::print_stdout)]
+fn change_log_timings() {
+    let identity = VolumeIdentity {
+        id: *b"disk-atlas-bench",
+        change: *b"change-marker-01",
+    };
+    let old = with_scan_ids(&synthetic(2_000_000, 7), identity);
+    let mut base = Vec::new();
+    let t = Instant::now();
+    let mut journal = persist::save_journaled(&old, &mut base).unwrap();
+    println!(
+        "change_log_: base {} entries, {:.1} MiB, saved to memory in {:?}",
+        old.len(),
+        mib(base.len() as u64),
+        t.elapsed()
+    );
+    let t = Instant::now();
+    persist::load(&mut &base[..], base.len() as u64, identity)
+        .unwrap()
+        .unwrap();
+    println!("change_log_: load without a log {:?}", t.elapsed());
+
+    let path = std::env::temp_dir().join(format!("disk-atlas-bench-{}.idx", std::process::id()));
+    std::fs::write(&path, &base).unwrap();
+    let mut current = old;
+    for changes in [100, 1_000, 10_000] {
+        let next = edited(&current, changes);
+        let t = Instant::now();
+        journal.push(&current, &next).unwrap();
+        let pushed = t.elapsed();
+        let bytes = journal.pending_len();
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let t = Instant::now();
+        journal.append_to(&mut file).unwrap();
+        println!(
+            "change_log_: ~{changes} files touched: push {pushed:?}, record {bytes} bytes, append {:?}",
+            t.elapsed()
+        );
+        current = next;
+    }
+    let written = std::fs::read(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let t = Instant::now();
+    let loaded = persist::load(&mut &written[..], written.len() as u64, identity)
+        .unwrap()
+        .unwrap();
+    println!(
+        "change_log_: load with the log {:?}, {} entries",
+        t.elapsed(),
+        loaded.len()
+    );
+    assert_eq!(loaded.len(), current.len());
+}
+
+/// A saved-index file of one generated tree followed by the change log that turns it into
+/// another: deletes, changes and inserts, folders among them.
+fn saved_index_with_log(identity: VolumeIdentity, path: &std::path::Path) -> Vec<u8> {
+    let tree = |n, seed| {
+        let built = build(&generate(n, seed), &AtomicBool::new(false), &mut |_| {});
+        with_scan_ids(&built.unwrap().unwrap(), identity)
+    };
+    let (first, second, third) = (tree(50, 7), tree(40, 7), tree(45, 8));
+    let mut file = std::fs::File::create(path).unwrap();
+    let mut journal = persist::save_journaled(&first, &mut file).unwrap();
+    journal.push(&first, &second).unwrap();
+    journal.push(&second, &third).unwrap();
+    drop(file);
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    journal.append_to(&mut file).unwrap();
+    std::fs::read(path).unwrap()
+}
+
 /// Writes seed files for the `search_index_load` fuzz target into the
 /// directory named by `DISK_ATLAS_FUZZ_SEEDS`, in a subfolder of that name.
 /// Does nothing when the variable is unset. Run it with
@@ -1002,4 +1180,7 @@ fn write_fuzz_seeds() {
         let index = loaded.unwrap_or_else(|| panic!("{name} does not load under its identity"));
         assert_eq!(index.len() as usize, n + 1, "{name}");
     }
+    let written = saved_index_with_log(identity, &dir.join("saved_log.idx"));
+    let loaded = persist::load(&mut &written[..], written.len() as u64, identity).unwrap();
+    assert_eq!(loaded.unwrap().len(), 46, "saved_log.idx");
 }

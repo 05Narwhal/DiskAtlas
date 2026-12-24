@@ -31,7 +31,7 @@
 
 use std::fmt;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use rayon::prelude::*;
 
@@ -269,6 +269,7 @@ pub(crate) struct IndexParts {
 }
 
 /// The arrays of an [`Index`], shared by the index and every view of it.
+#[derive(Debug)]
 struct IndexData {
     /// Every name, each followed by one 0 byte. A `str`, so a name is a
     /// slice with no validation; separators are valid UTF-8.
@@ -302,6 +303,19 @@ pub struct Index {
     base: Option<Base>,
     identity: Option<VolumeIdentity>,
     summary: ScanSummary,
+}
+
+/// Names one set of arrays without keeping it in memory: how the change log of a saved index
+/// ([`journal`](crate::search::journal)) knows that a difference starts from the state it
+/// describes. The weak reference keeps the address from being handed out again.
+#[derive(Debug)]
+pub(crate) struct ArraysToken(Weak<IndexData>);
+
+impl ArraysToken {
+    /// True when `index` holds these arrays.
+    pub(crate) fn is(&self, index: &Index) -> bool {
+        std::ptr::eq(self.0.as_ptr(), Arc::as_ptr(&index.data))
+    }
 }
 
 /// What a view's top is: entry `at` of the shared arrays, presented under
@@ -711,6 +725,11 @@ impl Index {
     /// The entry a view is rooted at; 0 on an index that is not a view.
     pub fn view_root(&self) -> u32 {
         self.base.as_ref().map_or(0, |b| b.at)
+    }
+
+    /// The token of these arrays.
+    pub(crate) fn token(&self) -> ArraysToken {
+        ArraysToken(Arc::downgrade(&self.data))
     }
 
     /// True when both share the same arrays (a view and its index, or two

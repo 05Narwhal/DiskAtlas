@@ -32,6 +32,7 @@ pub mod build;
 pub mod dict;
 pub mod fold;
 pub mod index;
+pub mod journal;
 pub mod kind;
 pub mod meta;
 pub mod order;

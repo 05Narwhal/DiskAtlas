@@ -22,8 +22,9 @@
 //!
 //! # Format
 //!
-//! One 80-byte header, then the sections in this fixed order, with no
-//! padding. `n` is the number of entries, the root included.
+//! One 88-byte header, then the base sections in this fixed order, with no
+//! padding, then the change log. `n` is the number of entries of the base,
+//! the root included.
 //!
 //! | offset | bytes | field |
 //! |-------:|------:|-------|
@@ -35,8 +36,9 @@
 //! | 40     | 16    | identity `change` |
 //! | 56     | 8     | summary `entries` |
 //! | 64     | 8     | summary `skipped` |
-//! | 72     | 8     | `file_len`, the length of the whole file |
-//! | 80     | `names_len` | names, each followed by one 0 byte |
+//! | 72     | 8     | `base_len`, the length of the header and the sections |
+//! | 80     | 8     | `generation`, random per base: the log's records continue from it |
+//! | 88     | `names_len` | names, each followed by one 0 byte |
 //! |        | (n + 1) × 4 | offsets (u32) |
 //! |        | n × 4 | parent (u32) |
 //! |        | n × 8 | node (u64) |
@@ -44,8 +46,9 @@
 //! |        | n × 8 | modified (i64) |
 //! |        | n × 4 | rsize (u32) |
 //! |        | n × 2 | flags (u16, [`IndexFlags`](crate::search::IndexFlags)) |
+//! | `base_len` | rest | the change log ([`journal`](crate::search::journal)) |
 //!
-//! So `file_len = 80 + names_len + n × 38 + 4`.
+//! So `base_len = 88 + names_len + n × 38 + 4`.
 //!
 //! # Loading a hostile file
 //!
@@ -55,15 +58,15 @@
 //! `Err(Error::Corrupt)` with structure [`STRUCTURE`] and the byte offset of
 //! the offending field. The rules, in the order they are checked:
 //!
-//! - The header is complete (80 bytes), and its `file_len` equals the real
-//!   length the caller passes.
+//! - The header is complete (88 bytes), and its `base_len` is at most the
+//!   real length the caller passes.
 //! - `1 <= n <= MAX_ENTRIES` and `names_len <= u32::MAX` (offsets are u32).
-//! - The real length equals the formula above, computed with checked
-//!   arithmetic, before anything is allocated. Allocation is therefore
-//!   bounded by the real file size, which the caller must take from the file
-//!   system, not from the file.
+//! - `base_len` equals the formula above, computed with checked arithmetic,
+//!   before anything is allocated. Allocation is therefore bounded by the
+//!   real file size, which the caller must take from the file system, not
+//!   from the file.
 //! - Every section is read in full; a short read is `Truncated` (the input
-//!   was shorter than `file_len`), any other read failure is `Error::Io`.
+//!   was shorter than `base_len`), any other read failure is `Error::Io`.
 //! - `offsets[0] == 0`, offsets strictly ascending (an empty name still has
 //!   its separator), `offsets[n] == names_len`.
 //! - The 0 bytes of `names` are exactly the bytes before each offset but the
@@ -76,36 +79,45 @@
 //!   is a folder, and when the parent has the housekeeping bit (6) the entry
 //!   has it too.
 //!
-//! Version 1 (before the housekeeping, package and label bits) is another
-//! version: `Ok(None)`, and the caller rebuilds once.
+//! Then the log is applied, by the rules of [`journal`](crate::search::journal),
+//! and the flag and parent rules are checked again on the result. A log cut
+//! short ends at its last complete record: that is not an error.
+//!
+//! An older version (1: before the housekeeping, package and label bits; 2:
+//! before the change log) is `Ok(None)`, and the caller rebuilds once.
 //!
 //! `node`, `size`, `modified` and `rsize` may hold any value (the sentinels
 //! are valid). `folded` is not stored; [`Index::from_parts`] recomputes it in
 //! parallel. Last, [`Index::verify`] runs in every build as a final check.
 //!
-//! Peak memory while loading is the index plus one section's bytes.
+//! Peak memory while loading is the index plus one section's bytes; with a
+//! log, the base arrays, the log and the index.
 //!
 //! # Replacing a saved file
 //!
 //! This module writes to any [`Write`] and never touches paths. The app
-//! writes to `<name>.tmp` and renames it over `<name>`, so a crash never
-//! leaves a half-written file under the real name.
+//! writes a base to `<name>.tmp` and renames it over `<name>`, so a crash
+//! never leaves half a base under the real name; base and log are replaced
+//! together. Records are added in place ([`Journal::append_to`]).
 
+use std::hash::{BuildHasher, RandomState};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 
 use crate::error::{CorruptKind, Corruption, Error, IoContext, Location, Result};
 use crate::fs::{ScanSummary, VolumeIdentity};
 use crate::search::index::{Index, IndexFlags, IndexParts, MAX_ENTRIES};
+use crate::search::journal::{self, Journal, Start};
 use crate::search::kind::KindClass;
 
 /// The first 8 bytes of a saved index.
 pub const MAGIC: [u8; 8] = *b"DATLSIDX";
 /// The format version this module writes and reads. 2 gave bits 6, 7 and
-/// 12–14 of the flag words their meanings; no array changed.
-pub const VERSION: u32 = 2;
+/// 12–14 of the flag words their meanings; 3 added the generation and the
+/// change log.
+pub const VERSION: u32 = 3;
 /// Length of the header in bytes.
-pub const HEADER_LEN: u64 = 80;
+pub const HEADER_LEN: u64 = 88;
 /// The `structure` of every [`Corruption`] this module returns.
 pub const STRUCTURE: &str = "saved search index";
 
@@ -121,7 +133,8 @@ const WRITE_CHUNK: usize = 64 * 1024;
 const AT_VERSION: u64 = 8;
 const AT_ENTRIES: u64 = 12;
 const AT_NAMES_LEN: u64 = 16;
-const AT_FILE_LEN: u64 = 72;
+const AT_BASE_LEN: u64 = 72;
+const AT_GENERATION: u64 = 80;
 
 /// Byte offsets of every section, from the two header counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,7 +147,7 @@ pub(crate) struct Layout {
     pub(crate) modified: u64,
     pub(crate) rsize: u64,
     pub(crate) flags: u64,
-    /// The file length.
+    /// The length of the header and the sections.
     pub(crate) end: u64,
 }
 
@@ -179,10 +192,31 @@ impl Layout {
 /// volume identity: it could never be matched to its volume again. Write
 /// failures are `Error::Io`.
 pub fn save(index: &Index, out: &mut dyn Write) -> Result<()> {
+    write_base(index, out).map(drop)
+}
+
+/// [`save`] for a caller that will add records to the file: also returns the
+/// journal of what was written.
+pub fn save_journaled(index: &Index, out: &mut dyn Write) -> Result<Journal> {
+    let (base_len, generation) = write_base(index, out)?;
+    let start = Start::base(index.len(), base_len, AT_GENERATION, generation);
+    Journal::new(index, start).ok_or_else(no_identity)
+}
+
+fn no_identity() -> Error {
+    Error::unsupported("saving a search index without a volume identity")
+}
+
+/// A number no two bases share by chance: the standard library's hasher is
+/// seeded from the operating system.
+fn new_generation() -> u64 {
+    RandomState::new().hash_one(0_u8)
+}
+
+/// Writes the header and the sections; returns their length and the generation.
+fn write_base(index: &Index, out: &mut dyn Write) -> Result<(u64, u64)> {
     let Some(identity) = index.identity() else {
-        return Err(Error::unsupported(
-            "saving a search index without a volume identity",
-        ));
+        return Err(no_identity());
     };
     let names = index.names_bytes();
     let entries = index.len();
@@ -191,7 +225,8 @@ pub fn save(index: &Index, out: &mut dyn Write) -> Result<()> {
         .ok_or_else(|| Error::unsupported("search index too large to save"))?;
     let summary = index.summary();
 
-    let mut header = Vec::with_capacity(80);
+    let generation = new_generation();
+    let mut header = Vec::with_capacity(88);
     header.extend_from_slice(&MAGIC);
     header.extend_from_slice(&VERSION.to_le_bytes());
     header.extend_from_slice(&entries.to_le_bytes());
@@ -201,7 +236,8 @@ pub fn save(index: &Index, out: &mut dyn Write) -> Result<()> {
     header.extend_from_slice(&summary.entries.to_le_bytes());
     header.extend_from_slice(&summary.skipped.to_le_bytes());
     header.extend_from_slice(&layout.end.to_le_bytes());
-    debug_assert_eq!(header.len(), 80);
+    header.extend_from_slice(&generation.to_le_bytes());
+    debug_assert_eq!(header.len(), 88);
 
     write_all(out, &header)?;
     write_all(out, names)?;
@@ -213,7 +249,8 @@ pub fn save(index: &Index, out: &mut dyn Write) -> Result<()> {
     write_section(out, &mut buf, index.modified_times(), i64::to_le_bytes)?;
     write_section(out, &mut buf, index.rsizes(), u32::to_le_bytes)?;
     write_section(out, &mut buf, index.flag_words(), u16::to_le_bytes)?;
-    out.flush().map_err(write_error)
+    out.flush().map_err(write_error)?;
+    Ok((layout.end, generation))
 }
 
 /// Reads a saved index of `file_len` bytes (the real length, from the file
@@ -223,6 +260,15 @@ pub fn save(index: &Index, out: &mut dyn Write) -> Result<()> {
 /// version, volume or volume state than `expect`. `Err(Error::Corrupt)` when
 /// it claims to match and is malformed; `Err(Error::Io)` when reading fails.
 pub fn load(input: &mut dyn Read, file_len: u64, expect: VolumeIdentity) -> Result<Option<Index>> {
+    Ok(load_journaled(input, file_len, expect)?.map(|(index, _)| index))
+}
+
+/// [`load`], with the journal to add records to the file with.
+pub fn load_journaled(
+    input: &mut dyn Read,
+    file_len: u64,
+    expect: VolumeIdentity,
+) -> Result<Option<(Index, Journal)>> {
     load_matching(input, file_len, &|found| *found == expect)
 }
 
@@ -230,25 +276,35 @@ pub fn load(input: &mut dyn Read, file_len: u64, expect: VolumeIdentity) -> Resu
 /// brings the index up to date itself (a host folder has no change marker, so its saved
 /// index is refreshed against the disk instead).
 pub fn load_by_id(input: &mut dyn Read, file_len: u64, id: [u8; 16]) -> Result<Option<Index>> {
+    Ok(load_by_id_journaled(input, file_len, id)?.map(|(index, _)| index))
+}
+
+/// [`load_by_id`], with the journal to add records to the file with.
+pub fn load_by_id_journaled(
+    input: &mut dyn Read,
+    file_len: u64,
+    id: [u8; 16],
+) -> Result<Option<(Index, Journal)>> {
     load_matching(input, file_len, &|found| found.id == id)
 }
 
-/// How many entries the saved index of the volume `id` holds, from its 80-byte header alone
-/// (nothing else is read). `None` for a file that is not ours, is of another volume or version,
-/// or whose header is damaged. Used as the expected total of the next build's progress.
+/// How many entries the base of the saved index of the volume `id` holds, from its 88-byte
+/// header alone (nothing else is read). `None` for a file that is not ours, is of another
+/// volume or version, or whose header is damaged. Used as the expected total of the next
+/// build's progress, which the log's changes do not move much.
 pub fn saved_entries(input: &mut dyn Read, file_len: u64, id: [u8; 16]) -> Option<u64> {
     if file_len < HEADER_LEN {
         return None;
     }
     let header = read_section(input, 0, HEADER_LEN).ok()?;
-    let header = header.first_chunk::<80>()?;
+    let header = header.first_chunk::<88>()?;
     if header.get(..8) != Some(&MAGIC[..]) {
         return None;
     }
     let field = Header(header);
     if field.u32(AT_VERSION) != VERSION
         || field.bytes16(24) != id
-        || field.u64(AT_FILE_LEN) != file_len
+        || field.u64(AT_BASE_LEN) > file_len
     {
         return None;
     }
@@ -259,13 +315,19 @@ fn load_matching(
     input: &mut dyn Read,
     file_len: u64,
     accept: &dyn Fn(&VolumeIdentity) -> bool,
-) -> Result<Option<Index>> {
+) -> Result<Option<(Index, Journal)>> {
     // Header, and whether the file is ours.
     if file_len < 8 {
         return Ok(None);
     }
     let header = read_section(input, 0, file_len.min(HEADER_LEN))?;
     if header.get(..8) != Some(&MAGIC[..]) {
+        return Ok(None);
+    }
+    // Another version before the header's length: an older one had a shorter header.
+    if let Some(version) = header.get(8..12)
+        && version != VERSION.to_le_bytes()
+    {
         return Ok(None);
     }
     if file_len < HEADER_LEN {
@@ -277,13 +339,10 @@ fn load_matching(
             },
         ));
     }
-    let Some(header) = header.first_chunk::<80>() else {
+    let Some(header) = header.first_chunk::<88>() else {
         return Err(corrupt(0, CorruptKind::Other("header")));
     };
     let field = Header(header);
-    if field.u32(AT_VERSION) != VERSION {
-        return Ok(None);
-    }
     let identity = VolumeIdentity {
         id: field.bytes16(24),
         change: field.bytes16(40),
@@ -295,24 +354,19 @@ fn load_matching(
     // Lengths, before anything is allocated.
     let entries = field.u32(AT_ENTRIES);
     let names_len = field.u64(AT_NAMES_LEN);
-    let claimed_len = field.u64(AT_FILE_LEN);
+    let claimed_len = field.u64(AT_BASE_LEN);
     let summary = ScanSummary {
         entries: field.u64(56),
         skipped: field.u64(64),
     };
-    if claimed_len != file_len {
-        let kind = if claimed_len > file_len {
+    if claimed_len > file_len {
+        return Err(corrupt(
+            AT_BASE_LEN,
             CorruptKind::Truncated {
                 needed: claimed_len,
                 available: file_len,
-            }
-        } else {
-            CorruptKind::InvalidValue {
-                field: "file_len",
-                value: claimed_len,
-            }
-        };
-        return Err(corrupt(AT_FILE_LEN, kind));
+            },
+        ));
     }
     if entries == 0 {
         return Err(corrupt(
@@ -353,7 +407,17 @@ fn load_matching(
             },
         ));
     };
-    if layout.end != file_len {
+    if layout.end != claimed_len {
+        // Counts that describe the whole file leave only the claimed length wrong.
+        if layout.end == file_len {
+            return Err(corrupt(
+                AT_BASE_LEN,
+                CorruptKind::InvalidValue {
+                    field: "base_len",
+                    value: claimed_len,
+                },
+            ));
+        }
         let kind = if layout.end > file_len {
             CorruptKind::Truncated {
                 needed: layout.end,
@@ -361,8 +425,8 @@ fn load_matching(
             }
         } else {
             CorruptKind::OutOfRange {
-                field: "file length",
-                value: file_len,
+                field: "base length",
+                value: claimed_len,
                 limit_name: "length from entries and names_len",
                 limit: layout.end,
             }
@@ -406,7 +470,7 @@ fn load_matching(
     check_flags(&flags, layout.flags)?;
     check_parents(&parent, &flags, layout.parent, layout.flags)?;
 
-    let index = Index::from_parts(IndexParts {
+    let base = IndexParts {
         names,
         offsets,
         parent,
@@ -417,7 +481,29 @@ fn load_matching(
         flags,
         identity: Some(identity),
         summary,
-    });
+    };
+
+    // The change log: whatever follows the base. Not reserved from `file_len`, which a
+    // caller could overstate.
+    let mut log = Vec::new();
+    Read::take(&mut *input, file_len.saturating_sub(layout.end))
+        .read_to_end(&mut log)
+        .map_err(read_error)?;
+    let generation = field.u64(AT_GENERATION);
+    let start = Start::base(entries, layout.end, AT_GENERATION, generation);
+    let replayed = journal::replay(&base, &log, start)?;
+    drop(log);
+    let parts = match replayed.parts {
+        Some(parts) => {
+            drop(base);
+            check_flags(&parts.flags, layout.end)?;
+            check_parents(&parts.parent, &parts.flags, layout.end, layout.end)?;
+            parts
+        }
+        None => base,
+    };
+
+    let index = Index::from_parts(parts);
     index.verify().map_err(|what| {
         Error::Corrupt(Corruption::new(
             STRUCTURE,
@@ -425,11 +511,11 @@ fn load_matching(
             CorruptKind::Other(what),
         ))
     })?;
-    Ok(Some(index))
+    Ok(Journal::new(&index, replayed.start).map(|journal| (index, journal)))
 }
 
 /// The fixed-size header, read through little-endian field views.
-struct Header<'a>(&'a [u8; 80]);
+struct Header<'a>(&'a [u8; 88]);
 
 impl Header<'_> {
     fn array<const N: usize>(&self, at: u64) -> [u8; N] {
@@ -651,15 +737,7 @@ fn read_section(input: &mut dyn Read, at: u64, len: u64) -> Result<Vec<u8>> {
     let mut buf = Vec::with_capacity(capacity);
     let got = Read::take(&mut *input, len)
         .read_to_end(&mut buf)
-        .map_err(|source| {
-            Error::io(
-                IoContext::Path {
-                    op: "reading the saved search index",
-                    path: PathBuf::new(),
-                },
-                source,
-            )
-        })?;
+        .map_err(read_error)?;
     if got != capacity {
         let got = u64::try_from(got).unwrap_or(u64::MAX);
         let end = at.saturating_add(got);
@@ -719,6 +797,16 @@ fn write_section<T: Copy, const N: usize>(
 
 fn write_all(out: &mut dyn Write, bytes: &[u8]) -> Result<()> {
     out.write_all(bytes).map_err(write_error)
+}
+
+fn read_error(source: std::io::Error) -> Error {
+    Error::io(
+        IoContext::Path {
+            op: "reading the saved search index",
+            path: PathBuf::new(),
+        },
+        source,
+    )
 }
 
 fn write_error(source: std::io::Error) -> Error {
@@ -951,8 +1039,11 @@ mod tests {
         assert_eq!(loaded.rsizes()[3], NO_RSIZE);
         assert_eq!(loaded.identity(), Some(ID));
         assert_eq!(loaded.summary(), SUMMARY);
-        // Saving the loaded index gives the same bytes.
-        assert_eq!(saved(&loaded), bytes);
+        // Saving the loaded index gives the same bytes, but for the generation.
+        let mut again = saved(&loaded);
+        assert_ne!(again[80..88], bytes[80..88]);
+        again[80..88].copy_from_slice(&bytes[80..88]);
+        assert_eq!(again, bytes);
     }
 
     /// FAT and exFAT volumes have an identity (Y5 M4), so their index is saved and loaded
@@ -1064,7 +1155,7 @@ mod tests {
     fn root_only_round_trip() {
         let index = with_identity(&fixtures::index(&[root("")]));
         let bytes = saved(&index);
-        assert_eq!(bytes.len(), 80 + 1 + 38 + 4);
+        assert_eq!(bytes.len(), 88 + 1 + 38 + 4);
         let loaded = load_bytes(&bytes).unwrap().unwrap();
         assert_same(&index, &loaded);
     }
@@ -1075,8 +1166,8 @@ mod tests {
         let mut magic = bytes.clone();
         magic[7] = b'Y';
         assert!(load_bytes(&magic).unwrap().is_none());
-        assert_eq!(get_u32(&bytes, AT_VERSION), 2);
-        for version in [0, 1, 3, u32::MAX] {
+        assert_eq!(get_u32(&bytes, AT_VERSION), 3);
+        for version in [0, 1, 2, 4, u32::MAX] {
             let mut b = bytes.clone();
             set_u32(&mut b, AT_VERSION, version);
             assert!(load_bytes(&b).unwrap().is_none());
@@ -1106,9 +1197,9 @@ mod tests {
     #[test]
     fn header_cut_after_magic() {
         let bytes = saved(&small_index());
-        for len in 8..80 {
+        for len in 8..88 {
             let kind = assert_corrupt_at(load_bytes(&bytes[..len]), len as u64);
-            assert!(matches!(kind, CorruptKind::Truncated { needed: 80, .. }));
+            assert!(matches!(kind, CorruptKind::Truncated { needed: 88, .. }));
         }
     }
 
@@ -1118,11 +1209,16 @@ mod tests {
         let real = bytes.len() as u64;
         for claimed in [real + 1, real - 1, 0, u64::MAX] {
             let mut b = bytes.clone();
-            set_u64(&mut b, AT_FILE_LEN, claimed);
-            assert_corrupt_at(load_bytes(&b), AT_FILE_LEN);
+            set_u64(&mut b, AT_BASE_LEN, claimed);
+            assert_corrupt_at(load_bytes(&b), AT_BASE_LEN);
         }
-        // A caller length that disagrees, however large, allocates nothing.
-        assert_corrupt_at(load(&mut Cursor::new(&bytes), u64::MAX, ID), AT_FILE_LEN);
+        // A caller length past the end, however large, allocates nothing: what is past
+        // the base is the log, and there is none.
+        assert!(
+            load(&mut Cursor::new(&bytes), u64::MAX, ID)
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]
@@ -1132,13 +1228,13 @@ mod tests {
         // An extra trailing byte, with the header agreeing.
         let mut longer = bytes.clone();
         longer.push(0);
-        set_u64(&mut longer, AT_FILE_LEN, real + 1);
+        set_u64(&mut longer, AT_BASE_LEN, real + 1);
         let kind = assert_corrupt_at(load_bytes(&longer), real);
         assert!(matches!(kind, CorruptKind::OutOfRange { .. }), "{kind:?}");
         // A missing byte.
         let mut shorter = bytes.clone();
         shorter.pop();
-        set_u64(&mut shorter, AT_FILE_LEN, real - 1);
+        set_u64(&mut shorter, AT_BASE_LEN, real - 1);
         let kind = assert_corrupt_at(load_bytes(&shorter), real - 1);
         assert!(matches!(kind, CorruptKind::Truncated { .. }), "{kind:?}");
     }
@@ -1166,7 +1262,7 @@ mod tests {
     fn names_len_rules() {
         let bytes = saved(&small_index());
         let real = bytes.len() as u64;
-        let names_len = layout_of(&bytes).offsets - 80;
+        let names_len = layout_of(&bytes).offsets - 88;
         let mut longer = bytes.clone();
         set_u64(&mut longer, AT_NAMES_LEN, names_len + 1);
         assert_corrupt_at(load_bytes(&longer), real);
@@ -1193,11 +1289,11 @@ mod tests {
         // Header lengths agreeing with the formula still disagree with the
         // real length.
         let formula = Layout::new(MAX_ENTRIES, u64::from(u32::MAX)).unwrap().end;
-        set_u64(&mut b, AT_FILE_LEN, formula);
-        assert_corrupt_at(load_bytes(&b), AT_FILE_LEN);
+        set_u64(&mut b, AT_BASE_LEN, formula);
+        assert_corrupt_at(load_bytes(&b), AT_BASE_LEN);
         set_u32(&mut b, AT_ENTRIES, u32::MAX);
         set_u64(&mut b, AT_NAMES_LEN, u64::MAX);
-        set_u64(&mut b, AT_FILE_LEN, real);
+        set_u64(&mut b, AT_BASE_LEN, real);
         assert_corrupt_at(load_bytes(&b), AT_ENTRIES);
         // The layout itself refuses to overflow.
         assert!(Layout::new(u32::MAX, u64::MAX).is_none());
@@ -1208,7 +1304,7 @@ mod tests {
     fn offset_rules() {
         let bytes = saved(&small_index());
         let layout = layout_of(&bytes);
-        let names_len = layout.offsets - 80;
+        let names_len = layout.offsets - 88;
         let at = |k: u64| layout.offsets + 4 * k;
         let o1 = get_u32(&bytes, at(1));
 
@@ -1242,12 +1338,12 @@ mod tests {
         let o2 = u64::from(get_u32(&bytes, layout.offsets + 8));
 
         let mut no_separator = bytes.clone();
-        no_separator[(80 + o1 - 1) as usize] = b'x';
-        assert_corrupt_at(load_bytes(&no_separator), 80 + o1 - 1);
+        no_separator[(88 + o1 - 1) as usize] = b'x';
+        assert_corrupt_at(load_bytes(&no_separator), 88 + o1 - 1);
 
         let mut zero_inside = bytes.clone();
-        zero_inside[(80 + o1 + 3) as usize] = 0;
-        assert_corrupt_at(load_bytes(&zero_inside), 80 + o1 + 3);
+        zero_inside[(88 + o1 + 3) as usize] = 0;
+        assert_corrupt_at(load_bytes(&zero_inside), 88 + o1 + 3);
 
         // A zero inside the last name, past every separator but its own.
         let mut zero_last = bytes.clone();
@@ -1257,8 +1353,8 @@ mod tests {
 
         for bad in [0xFF, 0x80, 0xC3] {
             let mut not_utf8 = bytes.clone();
-            not_utf8[(80 + o2 - 2) as usize] = bad;
-            let kind = assert_corrupt_at(load_bytes(&not_utf8), 80 + o2 - 2);
+            not_utf8[(88 + o2 - 2) as usize] = bad;
+            let kind = assert_corrupt_at(load_bytes(&not_utf8), 88 + o2 - 2);
             assert!(matches!(kind, CorruptKind::InvalidValue { .. }));
         }
     }
