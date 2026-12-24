@@ -597,9 +597,9 @@ Crate `main`s (nothing pushed or published): `atlas-xfs` `a945223`, `atlas-ext` 
 
 **Open.**
 
-- missing (in L10's row, not done): ext writing with an external journal (the writer needs the second device handed to it, and the app a way to pick it) -> L11, unless the manager makes a new unit (asked, e1224070720694: new L13 recommended)
-- missing: ext volumes with pending fast commits are read but refused for writing until Linux has mounted them -> L11, same question
-- missing: F2FS volumes whose checkpoint lists orphan inodes (files removed while open when power went) stay read-only -> L11, same question
+- missing (in L10's row, not done): ext writing with an external journal (the writer needs the second device handed to it, and the app a way to pick it) -> L13 (manager decision e1224070720694: a new unit after L11; its row is in y5-lanes.md, and L11's hand-off names it)
+- missing: ext volumes with pending fast commits are read but refused for writing until Linux has mounted them -> L13
+- missing: F2FS volumes whose checkpoint lists orphan inodes (files removed while open when power went) stay read-only -> L13
 - unverified: a crashed F2FS volume with nothing saved is now checked whole in `mount_writable`, so `f2fs_write_check` is too; the time on a large volume is not measured, and whether the app calls it off the UI thread is to be confirmed -> L11
 - unverified: reserved slots in compressed F2FS files (`fallocate`d, unwritten clusters): `free_tree` gives back `i_compr_blocks` only while `check()` counts every reserved slot, so the count or the report may be wrong (older than this unit; the CHANGELOG line claims uncompressed files only) -> Z
 - unverified: no crashed F2FS image with unmarked node blocks past the checkpoint (three tries in QEMU produced none); data blocks past it were covered -> Z
