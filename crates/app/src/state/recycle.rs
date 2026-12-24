@@ -114,6 +114,50 @@ pub fn size_text(size: BinSize) -> String {
     }
 }
 
+/// A file's length, or a folder's number of direct children; `None` when `path` cannot be read.
+/// A link is not followed: the bin holds the link itself.
+#[cfg(windows)]
+fn size_on_disk(path: &std::path::Path) -> Option<BinSize> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    Some(if meta.is_dir() {
+        BinSize::Entries(std::fs::read_dir(path).ok()?.count())
+    } else {
+        BinSize::Bytes(meta.len())
+    })
+}
+
+/// The host's listing while it runs. Disk events arrive while a big bin is still being read;
+/// the running listing is never thrown away for them, it runs once more afterwards.
+#[derive(Debug, Default)]
+pub struct HostListing {
+    running: bool,
+    again: bool,
+}
+
+impl HostListing {
+    /// Asks for a listing. True when the caller has to start one now.
+    pub fn request(&mut self) -> bool {
+        if self.running {
+            self.again = true;
+            false
+        } else {
+            self.running = true;
+            true
+        }
+    }
+
+    /// The listing came in. True when it was asked for again meanwhile: start another.
+    pub fn finished(&mut self) -> bool {
+        self.running = std::mem::take(&mut self.again);
+        self.running
+    }
+
+    /// A listing is still running.
+    pub fn running(&self) -> bool {
+        self.running
+    }
+}
+
 /// Newest deletion first, then by name, so the order is the same every time.
 pub fn sort_newest(rows: &mut [BinRow]) {
     rows.sort_by(|a, b| {
@@ -156,19 +200,31 @@ mod system {
     }
 
     pub fn load() -> Result<Vec<BinRow>, String> {
-        run(|_| load_inner())
+        run(load_inner)
     }
 
-    fn load_inner() -> Result<Vec<BinRow>, String> {
+    /// The size of one item. On Windows the item's id is its `$R` file or folder, so the
+    /// filesystem answers in microseconds; asking the shell takes milliseconds an item, which
+    /// left a big bin blank for tens of seconds (Y6 BG2).
+    fn size_of(item: &trash::TrashItem) -> BinSize {
+        #[cfg(windows)]
+        if let Some(size) = super::size_on_disk(std::path::Path::new(&item.id)) {
+            return size;
+        }
+        match trash::os_limited::metadata(item).map(|meta| meta.size) {
+            Ok(trash::TrashItemSize::Bytes(bytes)) => BinSize::Bytes(bytes),
+            Ok(trash::TrashItemSize::Entries(count)) => BinSize::Entries(count),
+            Err(_) => BinSize::Unknown,
+        }
+    }
+
+    fn load_inner(progress: &Progress) -> Result<Vec<BinRow>, String> {
         let items = trash::os_limited::list().map_err(|error| error.to_string())?;
         let mut rows: Vec<BinRow> = items
             .into_iter()
             .map(|item| {
-                let size = match trash::os_limited::metadata(&item).map(|meta| meta.size) {
-                    Ok(trash::TrashItemSize::Bytes(bytes)) => BinSize::Bytes(bytes),
-                    Ok(trash::TrashItemSize::Entries(count)) => BinSize::Entries(count),
-                    Err(_) => BinSize::Unknown,
-                };
+                let size = size_of(&item);
+                progress.tick();
                 BinRow {
                     name: item.name.to_string_lossy().into_owned(),
                     parent: item.original_parent.clone(),
@@ -555,6 +611,35 @@ mod tests {
         assert_eq!(volume.place_text(), "Unknown");
         volume.parent = PathBuf::from("/Docs/Deep");
         assert_eq!(volume.place_text(), "/Docs/Deep");
+    }
+
+    #[test]
+    fn a_running_host_listing_is_kept_and_runs_once_more() {
+        let mut host = HostListing::default();
+        assert!(host.request(), "the first one starts");
+        assert!(
+            !host.request() && !host.request(),
+            "no second one beside it"
+        );
+        assert!(
+            host.finished(),
+            "asked again meanwhile: once more, not twice"
+        );
+        assert!(host.running());
+        assert!(!host.finished());
+        assert!(!host.running());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sizes_come_from_the_item_on_disk() {
+        let dir = std::env::temp_dir().join(format!("disk-atlas-bin-size-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        std::fs::write(dir.join("five"), b"12345").expect("write");
+        assert_eq!(size_on_disk(&dir.join("five")), Some(BinSize::Bytes(5)));
+        assert_eq!(size_on_disk(&dir), Some(BinSize::Entries(1)));
+        assert_eq!(size_on_disk(&dir.join("gone")), None);
+        std::fs::remove_dir_all(&dir).expect("clean up");
     }
 
     fn row(name: &str, deleted: i64) -> BinRow {

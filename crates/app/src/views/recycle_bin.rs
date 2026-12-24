@@ -60,8 +60,10 @@ pub struct RecycleBinView {
     parts: Vec<(Origin, Result<Vec<BinRow>, String>)>,
     /// The volumes listed at the last load, for the actions.
     volumes: Vec<VolumeBin>,
-    /// Bins still being listed.
-    pending: usize,
+    /// Volume bins of the current load still being listed.
+    pending_volumes: usize,
+    /// The host's listing, which outlives a load.
+    host: recycle::HostListing,
     /// Bumped by every load: a bin that answers for an older load is dropped.
     generation: u64,
     phase: Phase,
@@ -121,7 +123,8 @@ impl RecycleBinView {
             rows: Vec::new(),
             parts: Vec::new(),
             volumes: Vec::new(),
-            pending: 0,
+            pending_volumes: 0,
+            host: recycle::HostListing::default(),
             generation: 0,
             phase: Phase::Loading,
             sort: (SortColumn::Date, false),
@@ -149,19 +152,11 @@ impl RecycleBinView {
                     .any(|bin| *origin == Origin::Volume(bin.source))
         });
         self.volumes = volumes.clone();
-        self.pending = volumes.len().saturating_add(1);
+        self.pending_volumes = volumes.len();
         self.rebuild();
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async { recycle::load_host() })
-                .await;
-            this.update(cx, |this, cx| {
-                this.arrived(generation, Origin::Host, result, cx)
-            })
-            .ok();
-        })
-        .detach();
+        if self.host.request() {
+            self.list_host(cx);
+        }
         for bin in volumes {
             cx.spawn(async move |this, cx| {
                 let source = bin.source;
@@ -170,7 +165,10 @@ impl RecycleBinView {
                     .spawn(async move { recycle::load_volume(&bin) })
                     .await;
                 this.update(cx, |this, cx| {
-                    this.arrived(generation, Origin::Volume(source), result, cx)
+                    if generation == this.generation {
+                        this.pending_volumes = this.pending_volumes.saturating_sub(1);
+                        this.arrived(Origin::Volume(source), result, cx);
+                    }
                 })
                 .ok();
             })
@@ -179,24 +177,37 @@ impl RecycleBinView {
         cx.notify();
     }
 
+    /// Lists the host's bin; `self.host` has said that none is running.
+    fn list_host(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async { recycle::load_host() })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.host.finished() {
+                    this.list_host(cx);
+                }
+                this.arrived(Origin::Host, result, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// One bin's rows came in.
     fn arrived(
         &mut self,
-        generation: u64,
         origin: Origin,
         result: Result<Vec<BinRow>, String>,
         cx: &mut Context<Self>,
     ) {
-        if generation != self.generation {
-            return;
-        }
         match self.parts.iter_mut().find(|(known, _)| *known == origin) {
             Some(part) => part.1 = result,
             None => self.parts.push((origin, result)),
         }
-        self.pending = self.pending.saturating_sub(1);
         self.rebuild();
-        if self.pending == 0 {
+        if self.pending_volumes == 0 && !self.host.running() {
             let errors = self.errors();
             self.phase = if self.rows.is_empty() && !errors.is_empty() {
                 Phase::Failed(errors.join(" ").into())
@@ -769,14 +780,19 @@ impl Render for RecycleBinView {
         let any_selected = !self.selected_rows().is_empty();
         let has_rows = self.rows.iter().any(|row| row.locked.is_none());
         let disk = self.selected_volume_origin().is_some();
-        let title = format!("{} \u{b7} {}", bin_name(), format::items(self.rows.len()));
+        let loading = matches!(self.phase, Phase::Loading) && self.rows.is_empty();
+        let title = if loading {
+            bin_name().to_string()
+        } else {
+            format!("{} \u{b7} {}", bin_name(), format::items(self.rows.len()))
+        };
         let empty_text: SharedString = if recycle::HOST_SUPPORTED {
             format!("The {} is empty", bin_name()).into()
         } else {
             "The Mac's own Trash is in Finder. No open disk has anything in its bin.".into()
         };
         let message: Option<SharedString> = match &self.phase {
-            Phase::Loading => None,
+            Phase::Loading => loading.then(|| format!("Reading the {}\u{2026}", bin_name()).into()),
             Phase::Failed(error) => Some(error.clone()),
             Phase::Ready if self.rows.is_empty() => Some(empty_text),
             Phase::Ready => None,
