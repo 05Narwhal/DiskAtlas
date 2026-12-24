@@ -1,0 +1,148 @@
+# Y5's unverified items, sorted (K10, 2026-12-24)
+
+Every distinct `unverified:` line of `y5-progress/` owned by `hand-check` or `Z`, once, with one outcome. The number is its place in that list; the letter is the lane that wrote it. "K2" to "K7" name the unit of `lane-k.md` the script belongs to; without one, the tester (T1, T2) can do it now. The hand checks in Julian's words are in `hand-check.md`.
+
+Script it: 56, Hand check: 38, Not worth it: 40 (of 134 lines).
+
+## Script it
+
+- **2** (A) Windows host `chkdsk` and the real-device claims (NTFS) are Julian's hand-check, not re-run. *`chkdsk` on VHD images through the admin runner (K3 sample). The real-device claims are on the hand list (devices).*
+- **3** (A) the `release.md`-only write cells of the small filesystems and the encryption layers, and SquashFS Xattrs and its compressors beyond gzip and zstd, were not upgraded (no outside tool run for them today). *Run the outside tools for those formats in WSL (K5 for the small writers and encryption layers).*
+- **6** (C) "Calculate size" was run through a temporary keyboard command, not picked from the row menu (the test pipe opens no menus), and not on a network or removable drive. *`menu` + `menu_pick` "Calculate size". The network and removable drive part is on the hand list (devices).*
+- **10** (D) the archive strip, and anything with a second window, rest on unit tests: the pipe cannot open an archive row or drive a second window. *`enter`, `password`, `new_window` and `main`.*
+- **12** (E) copy, move, replace and rename through the running app (the test pipe cannot paste). *`copy`, `paste`, `paste_into`, `answer`, `name_edit` in a confined instance with writes.*
+- **14** (F) Windows `chkdsk` on a repaired FAT image (the matrix row says no chkdsk run). *`chkdsk` on a repaired FAT or exFAT VHD through the admin runner (K2 sample).*
+- **15** (F) Windows `chkdsk` on a repaired FAT or exFAT image (the matrix rows say no chkdsk run). *As 14.*
+- **16** (F) Windows `chkdsk` on a repaired FAT or exFAT image. *As 14.*
+- **19** (F) the sampled branch of the FAT change marker (a FAT over 64 MiB) and a large exFAT bitmap have no test. *An engine test on an image with a FAT over 64 MiB and a large exFAT volume (K2).*
+- **20** (F) `identity` for a UDF volume in the app (saved index round trip); only the crate's tests. *Engine test or pipe: open a UDF image twice and check the saved index is found again.*
+- **21** (F) the preflight's cost on a large volume, and that `read_check` runs off the UI thread. *A timed run on a large image (K7).*
+- **24** (F) `identity` for a UDF volume in the app (saved index round trip). *As 20.*
+- **27** (G) archives inside the running app (the test pipe cannot enter one). *`enter` goes into an archive.*
+- **28** (G) unlock paths behind a password; the VeraCrypt fuzz targets stay shallow without a real header. *`password` for the unlock paths; a real VeraCrypt header as fuzz seed in `check.ps1` (K6).*
+- **29** (G) the `app.probe` fuzz target had no filesystem seeds, so it only exercised detection. *Filesystem seeds for the `app.probe` fuzz target (K6).*
+- **36** (I) trailing-dot names on a network share, and on a volume written by Disk Atlas itself. *A written volume in an engine test; a share over `\\localhost` through the admin runner.*
+- **37** (I) the storage page (no command opens it through the pipe), hover, drag and drop, IME. *The storage page: `settings` `storage`, then `shot` of `settings`. Hover, drag and IME are on the hand list (app).*
+- **39** (I) a HEIF over 4,096 px now shows no pixel size (not driven: no large HEIF sample). *Make a HEIF over 4,096 px in WSL and read its properties.*
+- **40** (J) the unlock of such a volume in the running window (the test pipe cannot type a password). *`password`.*
+- **41** (J) DMG, sparse image and sparse bundle writing had no outside tool here. *Read back DMG and sparse images with 7-Zip or `dmg2img` in WSL (K5). Sparse bundles have no outside tool: no Mac list.*
+- **42** (L) `docs/capabilities.md` on this branch lags the merged APFS, exFAT, NTFS encryption and Core Storage crate rows (only the Btrfs rows were regenerated here). *Regenerate `docs/capabilities.md` and compare in `check.ps1` (K6).*
+- **43** (L) `docs/capabilities.md` on this branch may lag other lanes' crate rows (only this lane's rows are regenerated here). *As 42.*
+- **44** (L) `docs/capabilities.md` may lag other lanes' crate rows after their merges. *As 42.*
+- **45** (L) kernel `getfacl` on an ACL image our writer made (WSL root blocked). *`getfacl` as root on a copy of the image (K4).*
+- **46** (L) kernel `getfacl` on an ACL image our writer made (WSL root blocked; make a plain copy of `x_attr5` with `src/fixtures/make_attr_fixtures.sh`, root in WSL, then `XFS_ACL_IMAGE=<copy> cargo test --lib acls_on_an_image -- --ignored`). *As 45.*
+- **50** (L) XFS: no regression test for trimming a half-written record that starts at log block 0 (it needs a wrapped log fixture; before the fix such a volume read as `NotReplayed`, no wrong data). *The missing regression test with a wrapped-log fixture (K4).*
+- **51** (L) ext fast commits on casefold folders, `bigalloc` and volumes above 2^32 blocks (no kernel image of those); replay on a real device. *Casefold and `bigalloc` fast-commit images from WSL (K4). Over 2^32 blocks is not worth an image of that size.*
+- **52** (L) XFS replay paths no kernel image reached (L7's list: unfinished attribute or exchange intent, a folder block logged twice, `xfs_fsr` owner changes, a record split over the log's end, two transactions in one record); no regression test for trimming a half-written record at log block 0; replay on a real device. *The regression test of 50 (K4); the unreached replay paths as 49.*
+- **53** (L) the F2FS walk is not timed on a real device; RAID6 with two devices missing proven on 4-device kernel images only. *RAID6 with two members missing on wider sets (K5). Timing on a real device is on the hand list (devices).*
+- **55** (L) first-change time on a large crashed volume is not measured; no crashed casefold volume was made. *A timed run on a large crashed image (K7); a crashed casefold volume from WSL.*
+- **56** (L) reserved slots in compressed F2FS files (`fallocate`d, unwritten clusters): `free_tree` gives back `i_compr_blocks` only while `check()` counts every reserved slot, so the count or the report may be wrong (older than this unit; the CHANGELOG line claims uncompressed files only). *Possible wrong count in `check()`: a model or engine test on compressed F2FS with reserved slots (K4).*
+- **58** (L) F2FS writer fuzz coverage is thin at 2 runs a second (each run mounts and reads a whole volume). *A longer fuzz run in the full mode of `check.ps1` (K6).*
+- **71** (N) a stream opened from the plain read-only mount before writing was turned on is unknown to the writer, so it can read reused blocks. *An engine test can show it; if it does, it is a bug to fix, not to check.*
+- **72** (N) only APFS guards streams in its engine; a preview of a file on another writable volume that is removed or overwritten meanwhile is not guarded. *As 71, for the other writable formats.*
+- **77** (R) tar.xz memory and speed on a large tree (no benchmark run; no speed claim made). *Memory and time on a large tree (K7).*
+- **78** (R) WIM on a real Windows `install.wim` (made by DISM; only wimlib-made files were read). *`dism /capture-image` of a test folder through the admin runner makes a real DISM WIM.*
+- **80** (R) split-set reading in the running app (engine-tested only, no screenshot). *`open_image` on a split set, `enter`, `shot`.*
+- **81** (R) the fuzz target of `atlas-wim` was not run (Linux or macOS, nightly). *`check.ps1` runs the `atlas-wim` fuzz target in WSL (K6).*
+- **85** (S) a full `cargo test` pass with the two live `state::sizes` timing tests, which miss their 5 s limit when run alongside the rest of the module. *`check.ps1` runs the two timing tests alone (K6).*
+- **90** (S) the Properties "Read by" row on screen, dark and light, and a real ReFS or other host-only volume read through Windows (no screenshot taken; no ReFS volume here). *`menu_pick` "Properties", then `shot` of `properties`; a ReFS VHD through the admin runner if Windows will make one.*
+- **95** (U) the legend with more than 3 columns' worth of kinds (from U3). *A folder with many kinds, `show_space_map`, `shot`.*
+- **98** (V) a physical disk or real device is never written (decision); a VHDX/qcow2 member write through a group has not been tried (the one-volume-at-a-time rule is why that is safe, but no such image was written). *An engine test writing through a group with a VHDX or qcow2 member (K5).*
+- **101** (V) writing through a group whose members are DMG, sparse image or sparse bundle files has not been run. *An engine test writing through a group whose members are DMG or sparse images (K5).*
+- **102** (V) writing a RAID set whose members are DMG, sparse image, qcow2 or VHDX files, and any RAID on a real disk or device (physical members stay read only by decision). *As 101 for RAID sets. Real disks are never written.*
+- **105** (V) writing a set whose members are DMG, sparse image or sparse bundle files. *As 101.*
+- **116** (W) no dynamic disk made by Windows 10 or 11 has been read (the images are Server 2003 R2 and 2008 R2). *`diskpart` `convert dynamic` on VHDs through the admin runner makes Windows 11 dynamic disks.*
+- **118** (W) no dynamic disk made by Windows 10 or 11 has been read. *As 116.*
+- **119** (W) no dynamic disk made by Windows 10 or 11 has been read; write-through has only been run on copies of the Server 2003 R2 and 2008 R2 images, never on a real disk. *As 116.*
+- **120** (W) only pool version 29 made by Windows 11 26300 on virtual disks with 10 GB members; the data area offset (partition length minus the disk record's capacity) was seen at one disk size. *Pools on VHDs of other sizes through the admin runner. Other pool versions need older Windows.*
+- **123** (W) a pool on real (not virtual) disks, a pool with a disk added after spaces were made, and a space that was resized. *Add a disk after making spaces and resize a space, on VHDs through the admin runner. Real disks: hand list (devices).*
+- **124** (W) a pool member older than the newest database is treated as absent, tested on built images only. *Detach a member, write, attach it again, on VHDs through the admin runner.*
+- **125** (W) other widths than those measured (single parity with 6 or more columns, dual parity with 8 or more, a three-way mirror with 3 or more columns), tiers that differ in columns or copies, and tiers on a pool with SSD tiers of more than one column are refused as "not measured", not tried. *Measure the refused widths on VHDs through the admin runner.*
+- **126** (W) the open path was tested on generated and built images only; no real Fusion Drive or Windows dynamic disk was opened in the running app. *`open_image` on a Windows dynamic disk VHD (116). A real Fusion Drive: no Mac list.*
+- **131** (W) a space made with no write-back cache (no pool-owned record) was never measured; it is read from its slabs. *A space with `-WriteCacheSize 0` on VHDs through the admin runner.*
+- **133** (W) pool version 29 on virtual disks only; a pool on real disks, with a disk added after spaces were made, a resized space, and a member older than the newest database are untried. *As 123.*
+- **134** (W) other widths than those measured (single parity with 6 or more columns, three-way mirror with 3 or more, tiers that differ in columns or copies) are refused. *As 125.*
+
+## Hand check
+
+- **4** (A) the read-back of the rebuilt image in the running app (engine and `state/sources/rebuild.rs` tests only; no screenshot, no UI change). *The pipe does not rebuild an image (unjudged menu item). Hand list: app.*
+- **5** (C) the name editor following its item was driven in the list of a host folder only, not the grid, search results or a written volume. *Icon view can be scripted (`show_icons`, `rename`, `name_edit`). The pipe writes neither in search results nor on an opened volume. Hand list: app.*
+- **7** (C) the space map measuring its folder where sizes are off was tried with the setting off on a fixed drive only, not on a network or removable drive. *Needs a network or removable drive. Hand list: devices.*
+- **9** (D) leaving was driven by the pipe (`open`, `open_image`, `go_back`), not by a real sidebar click; the sidebar's "Unlock…" asked from another place was not driven. *A real sidebar click. Hand list: app.*
+- **18** (F) UDF `RepairInWrite` stays not supported (carried from M1 and M2; the cell note says what is refused instead), whether that is acceptable to Julian. *A decision, not a test. Hand list: decide.*
+- **23** (F) UDF `RepairInWrite` stays not supported, whether that is acceptable to Julian. *As 18.*
+- **31** (H) LAN throughput against iperf3 and robocopy to a share (90 % of the link; needs two machines and iperf3). *Needs two machines. Hand list: Hop.*
+- **32** (H) mDNS across two machines, and a send between two app instances on different profiles. *Needs two machines. Hand list: Hop.*
+- **33** (H) macOS, sleep of the laptop, a real pulled cable. *Sleep and a pulled cable. Hand list: Hop. macOS: no Mac list.*
+- **34** (I) in a narrow window Preview goes into "..." with the other rightmost buttons (before, it was drawn cut off); whether it should stay on the bar is a design choice. *A design choice. Hand list: look.*
+- **35** (I) "Open in app", "Show in folder" and drag out of a `\\?\` path (the shell may refuse it; it no longer reaches the neighbour). *Starts other programs or needs a real drag. Hand list: app.*
+- **38** (I) the HTML preview's rendered page is a separate popup that a window shot cannot see. *A separate popup that a window shot cannot see. Hand list: look.*
+- **47** (L) F2FS on a real device (a phone or SD card volume). *Real device. Hand list: devices.*
+- **59** (L) Btrfs sets over real disks (`\\.\PhysicalDrive`) were not tried, only images. *Real disks. Hand list: devices.*
+- **61** (N) the ACL `icacls` wording against our rows. *Wording to judge. Hand list: look.*
+- **62** (N) the ACL `icacls` wording against our rows. *As 61.*
+- **63** (N) the Windows-store provider has not run on this PC (it needs a certificate import that raises a trust dialog). *Raises a Windows trust dialog. Hand list: app.*
+- **64** (N) the Windows-store provider has not run on this PC. *As 63.*
+- **65** (N) the `icacls` wording against our rows. *As 61.*
+- **66** (N) a drag from another program onto a volume row or tab header was not driven (a drag of this computer's files from our own listing was). *A real drag from another program. Hand list: app.*
+- **67** (N) a drop onto a phone or camera row, which takes files of this computer only, needs a device. *Needs a phone or camera. Hand list: devices.*
+- **73** (N) the repair scan's time on a raw disk, cold; only an image file was timed. *Cold timing needs a real disk. Hand list: devices.*
+- **76** (R) the 4 GB (FAT32) volume size against a real FAT32 stick (no device testing in Y5). *Real FAT32 stick. Hand list: devices.*
+- **79** (R) Android sparse image of a real `system.img` (only generated images). *Needs a real `system.img`. Hand list: files only Julian has.*
+- **82** (R) WIM on a real DISM-made `install.wim` and an EROFS or Android sparse image of a real `system.img` (only generated files; needs an image only Julian has). *The DISM WIM is 78. A real `system.img` is on the hand list (files only Julian has).*
+- **84** (S) what Explorer's own window shows for .7z, .rar, .tar and .gz on this machine (only the shell calls were compared). *Explorer's own window. Hand list: app.*
+- **87** (S) AutoPlay with a real phone or USB stick (registry round trip checked; no device plugged in). *Real phone or stick. Hand list: devices.*
+- **88** (S) the uninstaller's `--undo-integrations` end to end (unit test of the call order only; an uninstall of a real install was not run). *An uninstall changes the real registry. Hand list: app.*
+- **91** (S) which formats the matrix calls finished decides what leaves the engine on a Windows-mounted disk (e.g. FAT/exFAT on a USB stick go through Windows if their write cells are below `GeneratedImages`); A1/Y4 owners should check the list on a real stick. *Real stick. Hand list: devices.*
+- **92** (T) real key presses and Quick Look's own picture, T1's follow-ups that the test pipe cannot drive. *Real key presses. Hand list: app. Quick Look's picture can be shot with `shot` of `quick_look`.*
+- **93** (U) the drag feedback in flight (the gap, the section tint, the "New section" box, dropping on the box, dragging a heading) and dropping a folder from the list on a section: the shot tool cannot capture or hold a drag. *A drag held in flight. Hand list: look.*
+- **94** (U) keyboard use of the headings (Tab to one, Enter to close). *Real key presses. Hand list: app.*
+- **96** (U) Alt-drag resizing every column (from U3; the shot tool cannot hold a modifier). *A held modifier during a drag. Hand list: app.*
+- **97** (V) physical disks, real devices and a `gptpv` write have not been tried. *Real devices. Hand list: devices.*
+- **99** (V) the reason tooltip on a greyed Enable writing item has not been seen with a real mouse. *Real mouse hover. Hand list: app.*
+- **100** (V) a volume group on a physical disk or real device has not been tried on real hardware. *As 97.*
+- **106** (V) the reason tooltip on a greyed Enable writing item needs a real mouse. *As 99.*
+- **108** (V) the pool row on a physical disk (only images were opened). *A physical disk. Hand list: devices.*
+
+## Not worth it
+
+- **1** (A) the website's capability page (fed from `docs/capabilities.md`) is not built or published; nothing is pushed by rule. *Publishing, not a check: the release step publishes the page, after Julian says so.*
+- **8** (C) the removable-drive check was tried against this computer's drives only (two internal NVMe, a USB card reader), not on Linux or macOS. *No Mac, and no Linux desktop here. The check is per platform and holds on the two Windows drive kinds tried.*
+- **11** (D) two drives scanning at once, and a second build while the index service serves the first (a failed connect falls back to a scan, by the code). *Y6 lane P replaces this part of the index; test it there.*
+- **13** (E) APFS writes by an outside checker (no Linux tool makes an APFS image). *No Linux tool makes or checks APFS and there is no Mac. K3's model test is the check we have.*
+- **17** (F) no UDF disc written by macOS or by real Nero or ImgBurn tried (for the no-Mac list). *Needs macOS or Nero. No Mac list.*
+- **22** (F) a sparable UDF volume whose packets are not whole sectors of the target is `Allowed` by `health()` and refused `Unsupported` by the mount (the target's sector size is not known to a read mount). *The mount refuses, so nothing wrong is read. Only the message differs from `health()`.*
+- **25** (F) a sparable UDF volume whose packets are not whole sectors of the target is `Allowed` by `health()` and refused by the mount. *As 22.*
+- **26** (F) no UDF disc written by macOS or by real Nero or ImgBurn tried (no-Mac list). *As 17.*
+- **30** (H) nothing pushed or published, by rule. *A rule, not a check.*
+- **48** (L) Btrfs log replay of older kernels' logs (reported, not replayed); replay on a real device. *Reported as not replayed, so nothing wrong is read. Replay on a real device is on the hand list (devices).*
+- **49** (L) XFS replay paths no kernel image reached: an unfinished attribute or exchange intent, a folder block logged in two places, `xfs_fsr` owner changes (each reads as `Partial`), a record split over the end of the log, a second transaction starting in one record (crafted test only); the sequence-number skip is proven by crafted tests only; replay on a real device. *No kernel image reached these paths in L7's tries; each reads as `Partial` and crafted tests cover the skip.*
+- **54** (L) release notes of the next version: `CHANGELOG.md` keeps `## [Unreleased]` with the F2FS data bug; `bump.ps1` and the release workflow look for `[<version>]`, so Julian's release step renames it (no version bumped or tagged here). *The release step renames the section.*
+- **57** (L) no crashed F2FS image with unmarked node blocks past the checkpoint (three tries in QEMU produced none); data blocks past it were covered. *Three tries in QEMU made none. Data blocks past the checkpoint are covered.*
+- **60** (L) a crashed F2FS volume pays the check at the preflight and again when writing is enabled (about 7 s for 200,000 files); the first result is not kept. *A known cost (about 7 s on 200,000 files), not a correctness gap. A speed fix for later.*
+- **68** (N) HFS+ journal replay, journal initialisation and names above U+FFFF have no outside judge without a Mac (Linux's driver only confirms what it can read). *No Mac list.*
+- **69** (N) HFS+ journal replay, journal initialisation and names above U+FFFF have no outside judge without a Mac. *No Mac list.*
+- **70** (N) no repaired volume was judged by a Mac's First Aid, and `fsck.hfsplus` does not replay a journal (journaled cuts are judged by our reader). *No Mac list.*
+- **74** (N) HFS+ resource forks have no judge outside our own code; no Linux tool writes them, so it needs a Mac. *No Mac list.*
+- **75** (N) HFS+ resource forks have no judge outside our own code; it needs a Mac. *No Mac list.*
+- **83** (S) a PDF or video thumbnail whose shell call times out is asked for again (reasoned from the code; no hung thumbnail handler to drive it). *Needs a hung thumbnail handler; reasoned from the code.*
+- **86** (S) an `explorer.exe /select,<path>` command from a program starts Explorer by name and no registry entry or window list reaches it; the Folders row's Settings help says so (not fixable). *Not fixable: no registry entry reaches it, and the Settings help says so.*
+- **89** (S) the macOS default viewer (what the Settings row claims for macOS: this program as the file viewer other programs reveal items in). *No Mac list.*
+- **103** (V) Linux booting from or mounting an array Disk Atlas wrote on real hardware; the kernel oracle ran on loop devices over images in WSL only. *Real disks are never written by decision; the kernel on loop devices is the check.*
+- **104** (V) an array Disk Atlas wrote has not been booted or mounted on real hardware; physical members stay read only by decision. *As 103.*
+- **107** (V) a pool on a real disk, a pool made by FreeBSD or illumos, and a big-endian pool have not been read. *No source of big-endian or illumos pools here. A real-disk pool is on the hand list (devices).*
+- **109** (W) no real Fusion Drive and no Mac oracle: every Fusion cell is *generated images*, built from Apple's *Apple File System Reference* (2020-06-22) and the FVDE specification; a real Fusion disk (a later hand-check) must confirm all items below. *No Fusion Drive and no Mac. No Mac list.*
+- **110** (W) which byte holds the "highest bit" of `nx_fusion_uuid` (both ends accepted, the verifying checkpoint decides). *As 109.*
+- **111** (W) `fmv_length` is read as a count of blocks (the reference gives no unit) and `fmv_lba` and the key as block numbers (the key with or without the marker); entries with neither DIRTY nor TENANT are ignored (a clean cached copy equals the hard drive). *As 109.*
+- **112** (W) the write-back cache state: "nothing pending" is `fwp_stableHeadOffset == fwp_stableTailOffset` (bytes 56 and 64 of `fusion_wbc_phys_t`); a cache that differs, or whose object the checkpoint does not map, is refused. It may refuse clean real drives; `FusionOptions::allow_unflushed_cache` reads anyway (stale blocks possible). The WBC list entries (`fwle_*`) are not read. *As 109.*
+- **113** (W) Core Storage Fusion: the order of `lvg.physicalVolumes` is the physical volume index order (the spec says "0 is the first physical volume"); each member's metadata is encrypted with its own header key and UUID; per-member entries in the `0x0405` table and the `check_areas` cross-check are skipped for groups. *As 109.*
+- **114** (W) every image has a clean database: the transaction log and in-between record states are read from the documentation only. *A dirty database needs Windows to crash mid-change.*
+- **115** (W) sector sizes other than 512 are refused; no image to measure. *Refused, so nothing wrong is read.*
+- **117** (W) clean database only; transaction log and in-between record states from documentation. *As 114.*
+- **121** (W) a space with data only in its write-back cache or journal may read stale. *A crashed space needs Windows itself to crash mid-write.*
+- **122** (W) a space with data only in its write-back cache or journal may read stale (every hash here matched Windows' own, but the spaces were filled and flushed, then snapshot); a pool member older than the newest database is treated as absent, tested on built images only. *As 121 for the cache. The older-member part is 124.*
+- **127** (W) a live cache entry with bit 63 in its space byte was never seen; it refuses the space. *Never produced; the space is refused.*
+- **128** (W) a partial slot over a live one, and a partial slot on 4 KiB sectors, were never seen; both refuse the space. *Never produced; both are refused.*
+- **129** (W) a cache log whose newest page is lost looks like a shorter log and cannot be told apart. *Cannot be told from a shorter log by anyone reading the disk.*
+- **130** (W) the parity log (`SPVDT`) and the mirror's dirty-region table (`SPACEDRT`) are not read; a pool copied in the middle of a write may have parity or a second copy that disagrees. *A copy taken mid-write; needs a crash of Windows. Known limit.*
+- **132** (W) two disks missing from dual parity on 4 KiB sectors, and dual parity of 11 or more columns, are refused. *Refused, so nothing wrong is read.*
