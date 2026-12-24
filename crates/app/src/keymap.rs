@@ -64,6 +64,8 @@ pub const QUICK_LOOK_BUTTON: &str = "QuickLookButton";
 /// Key context of the bytes grid of the Quick Look panel (`views/bytes.rs`): the arrow keys move
 /// its selection instead of the file list's.
 pub const BYTES_GRID: &str = "BytesGrid";
+/// The side pane while it shows text, which can be selected there too.
+pub const DETAILS_TEXT: &str = "DetailsText";
 
 /// Key context of the bytes view's "Go to byte" field. Space, the arrows and the other keys the
 /// panel binds are bound to nothing here, so the field can take typing.
@@ -1051,6 +1053,11 @@ pub fn init(cx: &mut App) {
         // The text preview's selection (Y4 U4); the bytes grid and the text fields are deeper.
         KeyBinding::new("secondary-c", quick_look::CopyText, panel),
         KeyBinding::new("secondary-a", quick_look::SelectAllText, panel),
+    ]);
+    let side_text = Some(DETAILS_TEXT);
+    cx.bind_keys([
+        KeyBinding::new("secondary-c", quick_look::CopyText, side_text),
+        KeyBinding::new("secondary-a", quick_look::SelectAllText, side_text),
     ]);
     cx.bind_keys([KeyBinding::new("escape", pdf::Close, Some(COMPRESS_SHEET))]);
     cx.bind_keys([KeyBinding::new("escape", pdf::Close, Some(UNLOCK_SHEET))]);

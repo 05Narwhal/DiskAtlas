@@ -39,7 +39,7 @@ use crate::components::menu::{CloseReason, MenuItem, MenuSlot};
 use crate::components::selectable_text::TextSelect;
 use crate::components::sidebar::tooltip;
 use crate::format;
-use crate::keymap::{BUTTON, controls, quick_look as actions};
+use crate::keymap::{BUTTON, DETAILS_TEXT, controls, quick_look as actions};
 use crate::preview::highlight::{Span, Token};
 use crate::preview::{Preview, TextPreview};
 use crate::state::efs_keys::{Encryption, KeysChanged};
@@ -645,6 +645,9 @@ impl Details {
                                 .flex_none()
                                 .w_full()
                                 .h(metrics::PEEK_LINE_HEIGHT)
+                                // The text's own line is taller than the row, and a press in
+                                // the overlap would land on the row above (Y6 B1).
+                                .line_height(metrics::PEEK_LINE_HEIGHT)
                                 .truncate()
                                 .child(line),
                         )
@@ -789,6 +792,7 @@ impl Render for Details {
         div()
             .size_full()
             .track_focus(&self.peek_focus)
+            .key_context(DETAILS_TEXT)
             .on_action(cx.listener(|this, _: &actions::CopyText, _, cx| {
                 if let Some(text) = this.peek_text(cx) {
                     this.select.copy(&text, cx);

@@ -1168,6 +1168,9 @@ impl QuickLookPanel {
                 Some(
                     div()
                         .h(metrics::QUICK_LOOK_LINE_HEIGHT)
+                        // As in the side pane: a text line taller than its row would take the
+                        // presses at the top of the next one (Y6 B1).
+                        .line_height(metrics::QUICK_LOOK_LINE_HEIGHT)
                         .px(space::S16)
                         .whitespace_nowrap()
                         .text_size(text::BODY.size)
