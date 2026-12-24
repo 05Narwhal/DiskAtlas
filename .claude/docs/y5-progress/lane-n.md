@@ -536,7 +536,7 @@ Scripts, logs and screenshots: `X:\disk-atlas-testing\y5-n\n5f\`.
 **Plain HFS resource forks.** Debian's `hfsutils` 3.2.6, unpacked without installing, wrote six files with known forks (up to 4 MB) onto an HFS volume; our engine read all 12 forks back byte for byte. (`hfsutils\make.py`; `fsck.hfs` rejects `hformat`'s volume, so it was no judge.)
 
 **Open.**
-- missing: no EFS image with a recovery agent, and DESX and 3DES not tried; both need machine-wide changes (local group policy, `HKLM` EFS `AlgorithmID`, an EFS service restart), refused (e1224045705460) until Julian decides -> Julian
+- missing: known gap, not to be tested (Julian, 2026-12-24): no EFS image with a recovery agent, and DESX and 3DES not tried; both need machine-wide changes -> Z
 - missing: 26.1.0-beta very likely has the unwritten `$MFT` list bug; release the fixes right after Y5 finishes (Julian, 2026-12-24, e1224072254eed) -> Z
 - missing: a cut during an index split of a folder with thousands of entries leaves that index damaged ("sub-node outside the allocation", or a block no entry reaches); seen with and without an `$MFT` growth, data at risk on a crash, not looked into -> N6
 - missing: past its zone `$MFT` grows 16 clusters at a time, so about 2,300 runs fill all 8 extension records and the writer stops with "MFT full" on a 2 GiB volume 77% free (between 340,000 and 500,000 files) -> N6
