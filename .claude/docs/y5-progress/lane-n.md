@@ -656,3 +656,9 @@ Next, in order:
 NEXT: RL1
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
 ```
+
+## RL1 (2026-12-24): release of the data-loss fixes and the permission fix
+
+**Pins** (manager, e1224123534e4e: pin now; L13 is unfinished). App: `dev` `d0ef29d2`. Permission fix on `dev` as `b4226398`, `fbe62667`, `b1c5a7db` (rebased ids of the EJ1 commits). Crates, each a worktree on branch `release-26.2.0-a` under `X:\disk-atlas-testing\y5-n\rl1\crates\` (`rl1\pins.txt`): `atlas-f2fs` `a43c222` (its `main` `c999732` is L13, not handed off), every other crate its `main` of 12:35: `atlas-affs` d48f9210, `atlas-apfs` 27b4c1bd, `atlas-archive` 1115097c, `atlas-bitlocker` bae35be8, `atlas-btrfs` 70a45d62, `atlas-casefold` 818543eb, `atlas-corestorage` b4605ef9, `atlas-cramfs` f1b66e38, `atlas-dc42` 9168177a, `atlas-dmg` 6ef85398, `atlas-dsstore` 8682b175, `atlas-erofs` fa5dad58, `atlas-exfat` 25625459, `atlas-ext` 8132dff2, `atlas-fat` 60ddf79c, `atlas-fs-core` 3efb78f0, `atlas-hfs` 6d50d1ac, `atlas-hfsplus` a54a3204, `atlas-hop` b36e3429, `atlas-iso9660` 2241a542, `atlas-ldm` 5a311933, `atlas-littlefs` 0b59d94c, `atlas-luks` 5f798040, `atlas-lvm` ea71be5f, `atlas-ntfs` 76dbb2df, `atlas-optical` b88f2a48, `atlas-partition` 59740f1d, `atlas-picker` b1e5b2b4, `atlas-qcow2` 85a23715, `atlas-raid` 6640161b, `atlas-simg` 9a62251c, `atlas-spaces` 15714fae, `atlas-sparsebundle` 99fd533e, `atlas-squashfs` a37d4e27, `atlas-udf` 6259e8ef, `atlas-vdi` 224dc3dc, `atlas-veracrypt` afd94a1c, `atlas-vhd` a4811158, `atlas-vmdk` 62b8c2b0, `atlas-wim` e8dd4648, `atlas-xfs` a945223b, `atlas-zfs` 8edc4af7.
+
+`atlas-wim`'s `main` checkout has uncommitted LZMS work; not touched, the committed head is pinned.
