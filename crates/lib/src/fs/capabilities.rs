@@ -341,12 +341,16 @@ mod tests {
         rust_sources(&workspace().join("crates"), &mut sources);
         // The `atlas-*` crates the workspace depends on by path keep their own tests.
         let manifest = std::fs::read_to_string(workspace().join("Cargo.toml")).expect("Cargo.toml");
+        // A release takes the crates from crates.io, with no paths: their tests cannot be looked
+        // up there, so `test:` proofs are checked only where the crates are local.
+        let mut local = false;
         for line in manifest.lines().filter(|l| l.starts_with("atlas-")) {
             if let Some(path) = line
                 .split("path = \"")
                 .nth(1)
                 .and_then(|rest| rest.split('"').next())
             {
+                local = true;
                 rust_sources(Path::new(path), &mut sources);
             }
         }
@@ -363,7 +367,7 @@ mod tests {
                         );
                     } else if let Some(name) = proof.strip_prefix("test:") {
                         assert!(
-                            sources.contains(&format!("fn {name}(")),
+                            !local || sources.contains(&format!("fn {name}(")),
                             "{}: no test {name}",
                             caps.id
                         );
