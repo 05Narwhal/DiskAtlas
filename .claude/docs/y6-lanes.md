@@ -17,7 +17,7 @@ Stage 1 is lane I to unit I6 and the early release. After that three lanes run. 
 
 ## Running inside Y5's run (from 2026-12-24)
 
-Julian, 2026-12-24: Y6 starts now, and what is left of Y5 is finished inside it. **Status: prepared, not started.** The lanes below are added to the running Y5 supervisor with `ctl.ps1 -Do add-lane`. `tools/y6/plan.psd1` is not started: a second supervisor would share the panes, accounts and admin runner. Where this section and the rest of this file differ, this section counts.
+Julian, 2026-12-24: Y6 starts now, and what is left of Y5 is finished inside it. **Status: started 2026-12-24, 08:33** (lanes P, O, K and Y; N got N6b, RL1 and N7; L6 left lane L). The lanes below were added to the running Y5 supervisor with `ctl.ps1 -Do add-lane`. `tools/y6/plan.psd1` is not started: a second supervisor would share the panes, accounts and admin runner. Where this section and the rest of this file differ, this section counts.
 
 **New names.** Y5 already used the ids I1, B1, E1, S1 to S5, T1 and T2, and most lane letters. The lane files keep their own numbers; the run uses these:
 
@@ -35,7 +35,7 @@ Julian, 2026-12-24: Y6 starts now, and what is left of Y5 is finished inside it.
 | When | Units |
 |---|---|
 | Now, beside L and N | IX1 to IX6; BG1, BG2, BG4, BG6, BG5, BG3 in this order; K1, K10; EJ1 |
-| N has finished N6 | RL1 (below), then N takes L6 as **N7**, since it is the same work as N6 for other formats. L keeps L11 and L13 |
+| N has finished N6b (the index-split fix, split off N6) | RL1 (below), then N takes L6 as **N7**, since it is the same work as N6 for other formats. L keeps L11 and L13 |
 | K2 to K5, one format group at a time | when no lane of Y5 still edits that group's crates: HFS, NTFS and APFS after RL1; ext, XFS, Btrfs and F2FS after L13 and N7 |
 | K7 | after K1, with the other lanes paused for the measurement |
 | EJ2 to EJ6 | after EJ1; EJ4 to EJ6 also after IX6 |

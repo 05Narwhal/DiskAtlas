@@ -15,7 +15,7 @@ $cmds = @(
     @{ Do = 'add-lane'; Lane = 'K'; Units = 'K1,K10'; Branch = 'y6-k-proof'; Effort = 'high'; Profile = 'main'; Note = (Get-Note 'lane-k.md' 'K' 'K') }
     @{ Do = 'add-lane'; Lane = 'Y'; Units = 'EJ1'; Branch = 'y6-e-eject'; Effort = 'high'; Profile = 'alt'; Note = (Get-Note 'lane-e.md' 'EJ' 'E') }
     # N takes L6 as N7 and prepares the release in between; L keeps L11 and L13.
-    @{ Do = 'add-unit'; Lane = 'N'; Unit = 'RL1'; After = 'N6'; Effort = 'high'; Note = "Release the data-loss fixes: do the paragraph 'RL1' in the section 'Running inside Y5''s run' of .claude/docs/y6-lanes.md. Nothing is pushed or published before Julian answers (category irreversible)." }
+    @{ Do = 'add-unit'; Lane = 'N'; Unit = 'RL1'; After = 'N6b'; Effort = 'high'; Note = "Release the data-loss fixes: do the paragraph 'RL1' (where it says N6, the index-split fix is in N6b) in the section 'Running inside Y5''s run' of .claude/docs/y6-lanes.md. Nothing is pushed or published before Julian answers (category irreversible)." }
     @{ Do = 'add-unit'; Lane = 'N'; Unit = 'N7'; After = 'RL1'; Effort = 'high'; Note = "Do row L6 of .claude/docs/y5-lanes.md (ext, Btrfs, XFS, F2FS), the same work you did in N6 for your formats. Read the items other hand-offs left for L6 in .claude/docs/y5-progress/lane-l.md and lane-a.md. Lane L may still edit ext and F2FS for L13: rebase first and keep to the trait methods." }
     @{ Do = 'remove-unit'; Unit = 'L6' }
 )
