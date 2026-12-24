@@ -50,6 +50,7 @@ use disk_atlas_lib::sizes::{
     ClassBytes, HostDir, HostSizes, IndexSizes, Priority, SizeState as HostState, Totals,
     is_network_drive,
 };
+use disk_atlas_lib::sys::Background;
 use gpui::{App, Context, Entity, EntityId, EventEmitter, SharedString, Subscription, Task};
 
 use super::listing::Listing;
@@ -879,6 +880,9 @@ pub struct HostTrees {
     watcher_serial: u64,
     /// Host sources whose numbers changed since they were last saved (x1 3.11).
     unsaved: HashSet<SourceId>,
+    /// Sources whose saved file is too young to be written again, with the moment it is not
+    /// ([`saved_sizes::gap`], Y6 IX4).
+    not_before: HashMap<SourceId, Instant>,
     /// The wait before the next save of `unsaved`, when one is pending.
     save_timer: Option<Task<()>>,
     /// When the last save was made, or the app started: saves are at least
@@ -962,6 +966,7 @@ impl HostTrees {
             switches: Switches::current(cx),
             watcher_serial: 0,
             unsaved: HashSet::new(),
+            not_before: HashMap::new(),
             save_timer: None,
             last_save: Instant::now(),
             first_change: Instant::now(),
@@ -1472,55 +1477,85 @@ impl HostTrees {
             self.first_change = now;
         }
         self.last_change = now;
-        self.unsaved.insert(source);
-        if self.save_timer.is_some() {
-            return;
+        if self.unsaved.insert(source) || self.save_timer.is_none() {
+            self.arm_save_timer(cx);
         }
+    }
+
+    /// When the sizes of `source` are to be saved next.
+    fn save_due(&self, source: SourceId) -> Instant {
+        let due = saved_sizes::save_at(self.last_save, self.first_change, self.last_change);
+        self.not_before.get(&source).map_or(due, |&at| due.max(at))
+    }
+
+    /// Waits for the first of `unsaved` that is due, saves what is, and goes on while any is
+    /// left. Replaces a timer that may be waiting for a later one.
+    fn arm_save_timer(&mut self, cx: &mut Context<Self>) {
         self.save_timer = Some(cx.spawn(async move |this, cx| {
             loop {
                 let Ok(due) = this.update(cx, |this, _| {
-                    saved_sizes::save_at(this.last_save, this.first_change, this.last_change)
+                    let due = this.unsaved.iter().map(|&s| this.save_due(s)).min();
+                    if due.is_none() {
+                        this.save_timer = None;
+                    }
+                    due
                 }) else {
                     return;
                 };
+                let Some(due) = due else {
+                    return;
+                };
                 let now = Instant::now();
-                if due <= now {
-                    break;
+                if due > now {
+                    cx.background_executor().timer(due - now).await;
+                } else if this.update(cx, |this, cx| this.save_ready(cx)).is_err() {
+                    return;
                 }
-                cx.background_executor().timer(due - now).await;
             }
-            this.update(cx, |this, cx| {
-                this.save_timer = None;
-                this.last_save = Instant::now();
-                let saving = this.save_unsaved(cx);
-                cx.background_executor().spawn(saving).detach();
-            })
-            .ok();
         }));
     }
 
-    /// Takes the changed trees and returns the future that waits for their snapshots and writes,
-    /// which run on the background executor. Nothing here touches a disk on the calling thread.
-    fn save_unsaved(&mut self, cx: &mut Context<Self>) -> impl Future<Output = ()> + use<> {
-        let jobs: Vec<_> = std::mem::take(&mut self.unsaved)
-            .into_iter()
-            .filter_map(|source| match self.hosts.get(&source) {
-                Some(HostSlot::Ready(table)) => {
-                    Some((Arc::clone(&table.sizes), table.root.clone(), table.serial?))
-                }
-                _ => None,
-            })
-            .map(|(sizes, root, serial)| {
-                cx.background_executor().spawn(async move {
-                    saved_sizes::save(&root, serial, &sizes.snapshot());
-                })
-            })
+    /// Writes, on the background executor, the trees that are due; one whose file is too young
+    /// is kept for later. Nothing here touches a disk on the calling thread.
+    fn save_ready(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let ready: Vec<SourceId> = self
+            .unsaved
+            .iter()
+            .copied()
+            .filter(|&source| self.save_due(source) <= now)
             .collect();
-        async move {
-            for job in jobs {
-                job.await;
-            }
+        self.last_save = now;
+        self.first_change = now;
+        for source in ready {
+            self.unsaved.remove(&source);
+            self.not_before.remove(&source);
+            let Some(HostSlot::Ready(table)) = self.hosts.get(&source) else {
+                continue;
+            };
+            let Some(serial) = table.serial else {
+                continue;
+            };
+            let (sizes, root) = (Arc::clone(&table.sizes), table.root.clone());
+            let job = cx.background_executor().spawn(async move {
+                let _background = Background::enter();
+                saved_sizes::save(&root, serial, || sizes.snapshot())
+            });
+            cx.spawn(async move |this, cx| {
+                if let Some(wait) = job.await {
+                    this.update(cx, |this, cx| this.keep_unsaved(source, wait, cx))
+                        .ok();
+                }
+            })
+            .detach();
         }
+    }
+
+    /// The saved file of `source` was too young to be written: it is written `wait` from now.
+    fn keep_unsaved(&mut self, source: SourceId, wait: Duration, cx: &mut Context<Self>) {
+        self.not_before.insert(source, Instant::now() + wait);
+        self.unsaved.insert(source);
+        self.arm_save_timer(cx);
     }
 
     /// Stops the watcher and workers of a host source that is no longer listed.

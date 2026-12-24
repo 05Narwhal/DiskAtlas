@@ -31,12 +31,13 @@ use disk_atlas_lib::sizes::watch::Watcher;
 use disk_atlas_lib::sys::Background;
 use gpui::{Context, Entity, EntityId, EventEmitter, SharedString, Subscription, Task};
 
+use super::index_save::SavedIndex;
 use super::index_service::{self, Failure, Mirror, Refreshed};
 use super::index_trace;
 use super::index_watch::{self, Live, POLL, Plan, REFRESH_EVERY, RefreshJob};
 use super::search::{
     HostMeta, INDEX_BUDGET, META_FILE, PROGRESS_INTERVAL, cache_sibling, failure_text,
-    find_by_names, index_on_open, indexable, indexed_on_open, load_meta, run_job, save_live_index,
+    find_by_names, index_on_open, indexable, indexed_on_open, load_meta, run_job, saved_index_dir,
 };
 use super::settings::Settings;
 use super::sources::{Source, SourceGroup, SourceId, SourceKind, Sources, SourcesEvent};
@@ -126,6 +127,8 @@ pub struct IndexStore {
     indexes: HashMap<SourceId, IndexState>,
     /// The values each ready index holds, for suggestions.
     dicts: HashMap<SourceId, Arc<Dictionaries>>,
+    /// The saved file of each index built or loaded here, with its change log (Y6 IX4).
+    saved: HashMap<SourceId, Arc<SavedIndex>>,
     /// The camera and lens values of the picture files of each ready index, read from the
     /// metadata cache (X4 S3). Each index has its own: a value read on another volume is not
     /// here.
@@ -234,13 +237,14 @@ impl IndexStore {
             ),
             // "Read disks when opened" turned on queues the volumes that are listed.
             cx.observe_global::<Settings>(|this, cx| this.sync_sources(cx)),
-            // A refreshed index not saved yet is saved on the way out (X4 S2).
-            cx.on_app_quit(|this, cx| this.save_dirty_on_quit(cx)),
+            // Changes not written yet are written on the way out (X4 S2).
+            cx.on_app_quit(|this, cx| this.save_on_quit(cx)),
         ];
         let mut store = Self {
             sources,
             indexes: HashMap::new(),
             dicts: HashMap::new(),
+            saved: HashMap::new(),
             pictures: HashMap::new(),
             picture_tasks: HashMap::new(),
             meta_cache: Arc::default(),
@@ -272,33 +276,21 @@ impl IndexStore {
         store
     }
 
-    /// Saves, on the background executor, the live indexes that changed since their last save.
-    /// The returned future ends when the saves have; the app waits for it only for GPUI's short
-    /// shutdown time, and a save cut short leaves its temporary file, never a torn cache file
-    /// (the cache is written beside itself and renamed).
-    fn save_dirty_on_quit(
+    /// Writes, on the background executor, the changes the logs hold that are not on disk yet.
+    /// Never a whole index: the app waits only for GPUI's short shutdown time, and a log cut
+    /// short loads as far as its last whole record.
+    fn save_on_quit(
         &mut self,
         cx: &mut Context<Self>,
     ) -> impl std::future::Future<Output = ()> + use<> {
-        let mut saves = Vec::new();
-        for (source, live) in &mut self.live {
-            if !live.unsaved || live.job.is_some() {
-                continue;
-            }
-            if let (Some(IndexState::Ready(index)), Some(dicts)) =
-                (self.indexes.get(source), self.dicts.get(source))
-            {
-                live.unsaved = false;
-                let (index, dicts) = (Arc::clone(index), Arc::clone(dicts));
-                index_trace::line(|| {
-                    format!("source {source:?}: saving the changed index on quit")
-                });
-                saves.push(
-                    cx.background_executor()
-                        .spawn(async move { save_live_index(&index, &dicts) }),
-                );
-            }
-        }
+        let saves: Vec<_> = self
+            .saved
+            .values()
+            .map(|saved| {
+                let saved = Arc::clone(saved);
+                cx.background_executor().spawn(async move { saved.flush() })
+            })
+            .collect();
         async move {
             for save in saves {
                 save.await;
@@ -705,6 +697,7 @@ impl IndexStore {
             self.stop_live(victim, cx);
             self.indexes.insert(victim, IndexState::Absent);
             self.dicts.remove(&victim);
+            self.saved.remove(&victim);
             self.pictures.remove(&victim);
             self.picture_tasks.remove(&victim);
             self.used.remove(&victim);
@@ -771,6 +764,7 @@ impl IndexStore {
             self.stop_live(id, cx);
             self.sizeless.remove(&id);
             self.dicts.remove(&id);
+            self.saved.remove(&id);
             self.pictures.remove(&id);
             self.picture_tasks.remove(&id);
             self.kinds.remove(&id);
@@ -1114,6 +1108,8 @@ impl IndexStore {
         let stale = Arc::new(AtomicBool::new(false));
         self.next_serial += 1;
         let serial = self.next_serial;
+        let saved: Arc<SavedIndex> = Arc::default();
+        self.saved.insert(id, Arc::clone(&saved));
 
         let build_task = {
             let cancel = Arc::clone(&cancel);
@@ -1143,6 +1139,7 @@ impl IndexStore {
                                     &progress,
                                     &expected,
                                     defer.then_some(&*flag),
+                                    &saved,
                                 )
                             },
                         )
@@ -1363,14 +1360,18 @@ impl IndexStore {
         };
         live.unsaved = false;
         live.last_save = std::time::Instant::now();
-        if let (Some(IndexState::Ready(index)), Some(dicts)) =
-            (self.indexes.get(&source), self.dicts.get(&source))
-        {
+        if let (Some(IndexState::Ready(index)), Some(dicts), Some(saved), Some(dir)) = (
+            self.indexes.get(&source),
+            self.dicts.get(&source),
+            self.saved.get(&source),
+            saved_index_dir(),
+        ) {
             let (index, dicts) = (Arc::clone(index), Arc::clone(dicts));
+            let saved = Arc::clone(saved);
             cx.background_executor()
                 .spawn(async move {
                     let _background = Background::enter();
-                    save_live_index(&index, &dicts);
+                    saved.save(&dir, &index, &dicts);
                 })
                 .detach();
         }
@@ -1388,6 +1389,7 @@ impl IndexStore {
             return;
         };
         let old = Arc::clone(old);
+        let saved = self.saved.get(&source).map(Arc::clone);
         let Some(live) = self.live.get_mut(&source) else {
             return;
         };
@@ -1398,7 +1400,15 @@ impl IndexStore {
         let task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { index_watch::run_refresh(&root, &name, &old, &plan, &flag) })
+                .spawn(async move {
+                    let done = index_watch::run_refresh(&root, &name, &old, &plan, &flag);
+                    // Logged here, where the index before and after are both in hand.
+                    if let (Ok(Some((new, _))), Some(saved)) = (&done, saved) {
+                        let _background = Background::enter();
+                        saved.push(&old, new);
+                    }
+                    done
+                })
                 .await;
             this.update(cx, |this, cx| {
                 this.finish_live_refresh(source, token, result, cx);

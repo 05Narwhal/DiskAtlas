@@ -38,6 +38,10 @@ pub const SAVE_EVERY: Duration = Duration::from_secs(5 * 60);
 pub const QUIET: Duration = Duration::from_secs(5);
 /// Saves are at least this far apart, so a trickle of changes does not rewrite a big file.
 pub const MIN_GAP: Duration = Duration::from_secs(60);
+/// What one drive's saved sizes may write in an hour (Y6 IX4). The table is rewritten whole, so a
+/// large one is saved that much less often (33 MB: every two hours). The saved numbers only fill
+/// the columns until the walk after the start has corrected them, so an older file costs little.
+pub const BYTES_PER_HOUR: u64 = 16 * 1024 * 1024;
 
 /// The folder the saved sizes live in, a sibling of the saved search indexes.
 pub fn dir() -> Option<PathBuf> {
@@ -123,20 +127,46 @@ fn load_from(path: &Path, identity: [u8; 16], now: u64) -> Option<SavedTree> {
     }
 }
 
-/// Writes `tree` as the saved file of the drive at `root`, then prunes old files. Failures are
-/// logged, never shown: saving is a convenience.
-pub fn save(root: &Path, serial: u64, tree: &SavedTree) {
-    let _job = disk_atlas_lib::jobs::running(disk_atlas_lib::jobs::Job::SizeSave);
-    let Some(dir) = dir() else {
-        return;
+/// The shortest time between two writes of a saved file of `len` bytes: [`MIN_GAP`], and longer
+/// for a table so large that this would pass [`BYTES_PER_HOUR`].
+pub fn gap(len: u64) -> Duration {
+    Duration::from_secs(len.saturating_mul(3600) / BYTES_PER_HOUR).max(MIN_GAP)
+}
+
+/// How long from `now` until the saved file at `path` may be written again, by its age. Zero for
+/// a file that is not there, and for one dated in the future (the clock was set back).
+fn wait_for(path: &Path, now: SystemTime) -> Duration {
+    let Ok(metadata) = fs::metadata(path) else {
+        return Duration::ZERO;
     };
+    metadata
+        .modified()
+        .ok()
+        .and_then(|at| now.duration_since(at).ok())
+        .map_or(Duration::ZERO, |age| {
+            gap(metadata.len()).saturating_sub(age)
+        })
+}
+
+/// Writes `tree()` as the saved file of the drive at `root`, then prunes old files. Failures are
+/// logged, never shown: saving is a convenience. When the file is too young to be written again
+/// (Y6 IX4, [`gap`]) nothing is done, `tree` is not asked, and the time still to wait is
+/// returned.
+pub fn save(root: &Path, serial: u64, tree: impl FnOnce() -> SavedTree) -> Option<Duration> {
+    let dir = dir()?;
     let name = file_name(root);
-    match save_to(&dir, &name, identity(root, serial), tree, now_secs()) {
+    let wait = wait_for(&dir.join(&name), SystemTime::now());
+    if !wait.is_zero() {
+        return Some(wait);
+    }
+    let _job = disk_atlas_lib::jobs::running(disk_atlas_lib::jobs::Job::SizeSave);
+    match save_to(&dir, &name, identity(root, serial), &tree(), now_secs()) {
         Ok(path) => prune(&dir, &path, SystemTime::now()),
         Err(error) => {
             tracing::warn!(%error, root = %root.display(), "folder sizes could not be saved");
         }
     }
+    None
 }
 
 /// Writes `tree` to `<dir>/<name>` through `<name>.tmp` and a rename, so a crash never leaves
@@ -292,6 +322,26 @@ mod tests {
         assert_eq!(doomed.len(), 31 - (MAX_FILES - 1));
         let stale = prune_plan(vec![(name(5), now - day * 31)], &name(9), now);
         assert_eq!(stale, vec![name(5)]);
+    }
+
+    #[test]
+    fn a_large_table_is_written_less_often() {
+        assert_eq!(gap(0), MIN_GAP);
+        assert_eq!(gap(BYTES_PER_HOUR), Duration::from_secs(3600));
+        assert_eq!(gap(2 * BYTES_PER_HOUR), Duration::from_secs(7200));
+        let dir = temp_dir("gap");
+        let path = dir.join("a.dsz");
+        let now = SystemTime::now();
+        assert_eq!(wait_for(&path, now), Duration::ZERO, "no file yet");
+        fs::write(&path, [0u8; 100]).expect("write");
+        let written = fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .expect("time");
+        assert_eq!(wait_for(&path, written), MIN_GAP);
+        assert_eq!(wait_for(&path, written + MIN_GAP), Duration::ZERO);
+        // The clock set back: written, not waited for.
+        assert_eq!(wait_for(&path, written - MIN_GAP), Duration::ZERO);
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

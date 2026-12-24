@@ -27,6 +27,7 @@ use std::time::{Duration, SystemTime};
 use disk_atlas_lib::error::Error;
 use disk_atlas_lib::fs::{FileSystem, NodeId, VolumeIdentity};
 use disk_atlas_lib::search::dict::Dictionaries;
+use disk_atlas_lib::search::journal::Journal;
 use disk_atlas_lib::search::kind::KindSet;
 use disk_atlas_lib::search::{
     BuildProgress, FileMeta, Hits, Index, MetaCache, MetaProgress, MetaQuery, MetaSource, Query,
@@ -34,6 +35,7 @@ use disk_atlas_lib::search::{
 };
 use gpui::{App, Context, Entity, EventEmitter, SharedString, Subscription, Task};
 
+use super::index_save::SavedIndex;
 pub use super::index_store::IndexState;
 use super::index_store::{IndexEvent, IndexStore};
 use super::listing::{Listing, ListingEvent, LoadState};
@@ -1445,7 +1447,7 @@ pub(crate) fn cache_sibling(name: &str) -> Option<PathBuf> {
 }
 
 /// The saved index file of a volume: its id in lowercase hex, then `.idx`.
-fn cache_file_name(id: &[u8; 16]) -> String {
+pub(super) fn cache_file_name(id: &[u8; 16]) -> String {
     use std::fmt::Write as _;
     let mut name = String::with_capacity(36);
     for byte in id {
@@ -1531,47 +1533,47 @@ fn load_saved(path: &Path, expect: VolumeIdentity) -> Option<Index> {
     }
 }
 
-/// Writes `index` to `<dir>/<name>` through `<name>.tmp` and a rename, so a crash never leaves
-/// half a file under the real name. Creates `dir`. This and [`prune`] are the only places the
-/// app writes besides copying files out, and they stay inside the cache folder.
-fn save_to_cache(dir: &Path, name: &str, index: &Index) -> io::Result<PathBuf> {
+/// Writes the base of `index` to `<dir>/<name>` through `<name>.tmp` and a rename, so a crash
+/// never leaves half a file under the real name, and returns the log to add changes with.
+/// Creates `dir`. This, [`prune`] and the change log are the only places the app writes besides
+/// copying files out, and they stay inside the cache folder.
+fn save_to_cache(dir: &Path, name: &str, index: &Index) -> io::Result<(PathBuf, Journal)> {
     let _job = disk_atlas_lib::jobs::running(disk_atlas_lib::jobs::Job::IndexSave);
     fs::create_dir_all(dir)?;
     let target = dir.join(name);
     let temp = temp_file::beside(&target);
     let written = (|| {
         let mut out = BufWriter::new(File::create(&temp)?);
-        persist::save(index, &mut out).map_err(|error| io::Error::other(error.to_string()))?;
+        let journal = persist::save_journaled(index, &mut out)
+            .map_err(|error| io::Error::other(error.to_string()))?;
         out.flush()?;
         // The file closes here, before the rename.
         drop(out);
-        fs::rename(&temp, &target)
+        fs::rename(&temp, &target)?;
+        Ok(journal)
     })();
-    if let Err(error) = written {
-        let _ = fs::remove_file(&temp);
-        return Err(error);
+    match written {
+        Ok(journal) => Ok((target, journal)),
+        Err(error) => {
+            let _ = fs::remove_file(&temp);
+            Err(error)
+        }
     }
-    Ok(target)
 }
 
-/// Saves the index of a host drive that was refreshed while the app ran (X3 S3), under the
-/// identity it carries. Blocking; the caller is on the background executor. Does nothing for
-/// an index with no identity or when there is no cache folder.
-pub(super) fn save_live_index(index: &Index, dicts: &Dictionaries) {
-    let Some(identity) = index.identity() else {
-        return;
-    };
-    let Some(dir) = cache_dir(Os::current(), |name| std::env::var_os(name)) else {
-        return;
-    };
-    let name = cache_file_name(&identity.id);
-    match save_to_cache(&dir, &name, index) {
-        Ok(saved) => {
-            save_dicts(&dir.join(dict_file_name(&name)), dicts);
-            prune(&dir, &saved);
-        }
-        Err(error) => tracing::warn!(%error, "the search index could not be saved"),
-    }
+/// A whole save of `index` as `<dir>/<name>`: the base, its dictionaries beside it, and old
+/// saved indexes pruned. The dictionaries are written only here; they lag behind the log until
+/// the next base.
+pub(super) fn write_base(
+    dir: &Path,
+    name: &str,
+    index: &Index,
+    dicts: &Dictionaries,
+) -> io::Result<Journal> {
+    let (saved, journal) = save_to_cache(dir, name, index)?;
+    save_dicts(&dir.join(dict_file_name(name)), dicts);
+    prune(dir, &saved);
+    Ok(journal)
 }
 
 /// Deletes the saved indexes in `dir` that [`prune_plan`] names. Failures are logged.
@@ -1685,45 +1687,37 @@ fn identity_of_text(text: &str) -> VolumeIdentity {
 /// The saved index of a drive from before drives were keyed by their volume: read from its old
 /// path-keyed file, written again under `identity`, and the old files removed once the new one
 /// is down. Nothing is rebuilt (rule 11). `None` when there is no old file.
-fn migrate_path_keyed(dir: &Path, root: &Path, identity: VolumeIdentity) -> Option<Index> {
+fn migrate_path_keyed(
+    dir: &Path,
+    root: &Path,
+    identity: VolumeIdentity,
+    saved_index: &SavedIndex,
+) -> Option<Index> {
     let old = path_identity(root);
     if old.id == identity.id {
         return None;
     }
     let old_name = cache_file_name(&old.id);
     let old_path = dir.join(&old_name);
-    let moved = load_saved_by_id(&old_path, old.id)?.with_identity(identity);
-    let name = cache_file_name(&identity.id);
+    let file = File::open(&old_path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let moved = match persist::load_by_id(&mut BufReader::new(file), len, old.id) {
+        Ok(index) => index?.with_identity(identity),
+        Err(error) => {
+            tracing::debug!(%error, "a saved index under the old key was not usable");
+            return None;
+        }
+    };
     let old_dicts = dir.join(dict_file_name(&old_name));
     let dicts = load_dicts(&old_dicts).unwrap_or_else(|| Dictionaries::of(&moved));
-    match save_to_cache(dir, &name, &moved) {
-        Ok(_) => {
-            save_dicts(&dir.join(dict_file_name(&name)), &dicts);
-            let _ = fs::remove_file(&old_path);
-            let _ = fs::remove_file(&old_dicts);
-            super::index_trace::line(|| {
-                format!("{}: saved index moved to its volume's key", root.display())
-            });
-            Some(moved)
-        }
-        Err(error) => {
-            tracing::warn!(%error, "a saved index could not be moved to its volume's key");
-            None
-        }
+    if saved_index.save(dir, &moved, &dicts) {
+        let _ = fs::remove_file(&old_path);
+        let _ = fs::remove_file(&old_dicts);
+        super::index_trace::line(|| {
+            format!("{}: saved index moved to its volume's key", root.display())
+        });
     }
-}
-
-/// Loads the saved index at `path` of the volume `id` in whatever state it was saved.
-fn load_saved_by_id(path: &Path, id: [u8; 16]) -> Option<Index> {
-    let file = File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    match persist::load_by_id(&mut BufReader::new(file), len, id) {
-        Ok(index) => index,
-        Err(error) => {
-            tracing::debug!(%error, path = %path.display(), "a saved host index was not usable");
-            None
-        }
-    }
+    Some(moved)
 }
 
 /// Gets the index of a filesystem. A volume with a current saved index loads it; a host folder
@@ -1732,7 +1726,9 @@ fn load_saved_by_id(path: &Path, id: [u8; 16]) -> Option<Index> {
 /// cancelled. Runs on the background executor.
 ///
 /// With `catch_up`, a saved host index is returned as soon as it is loaded and the flag is set:
-/// the caller brings it up to date while it is already searchable (X8 B3).
+/// the caller brings it up to date while it is already searchable (X8 B3). `saved_index` keeps
+/// the change log of what was loaded or saved, for the saves that follow (Y6 IX4).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn run_job(
     fs: &dyn FileSystem,
     volume: bool,
@@ -1741,6 +1737,7 @@ pub(super) fn run_job(
     progress: &AtomicU64,
     expected: &AtomicU64,
     catch_up: Option<&AtomicBool>,
+    saved_index: &SavedIndex,
 ) -> Result<Option<(Index, Dictionaries)>, Error> {
     let identity = if volume {
         fs.identity()
@@ -1782,8 +1779,9 @@ pub(super) fn run_job(
             }
             Some(root) => {
                 let loading = std::time::Instant::now();
-                let saved = load_saved_by_id(&path, identity.id)
-                    .or_else(|| migrate_path_keyed(dir, root, *identity));
+                let saved = saved_index
+                    .load(&path, identity.id)
+                    .or_else(|| migrate_path_keyed(dir, root, *identity, saved_index));
                 if let Some(saved) = saved {
                     super::index_trace::line(|| {
                         format!(
@@ -1810,7 +1808,11 @@ pub(super) fn run_job(
                     };
                     let (fresh, listed) = match done {
                         Refreshed::Unchanged => (saved, 0),
-                        Refreshed::Changed(fresh, listed) => (fresh, listed),
+                        Refreshed::Changed(fresh, listed) => {
+                            let fresh = fresh.with_identity(*identity);
+                            saved_index.push(&saved, &fresh);
+                            (fresh, listed)
+                        }
                     };
                     unchanged = listed == 0;
                     super::index_trace::line(|| {
@@ -1858,14 +1860,8 @@ pub(super) fn run_job(
     if unchanged {
         return Ok(Some((index, dicts)));
     }
-    if let Some((_, name, dir)) = target {
-        match save_to_cache(&dir, &name, &index) {
-            Ok(saved) => {
-                save_dicts(&dir.join(dict_file_name(&name)), &dicts);
-                prune(&dir, &saved);
-            }
-            Err(error) => tracing::warn!(%error, "the search index could not be saved"),
-        }
+    if let Some((_, _, dir)) = target {
+        saved_index.save(&dir, &index, &dicts);
     }
     Ok(Some((index, dicts)))
 }
@@ -2388,7 +2384,7 @@ mod tests {
         let index = built(&ScanFs::new(Some(identity(1))));
         let name = cache_file_name(&identity(1).id);
 
-        let saved = save_to_cache(&cache, &name, &index).expect("saves");
+        let (saved, _) = save_to_cache(&cache, &name, &index).expect("saves");
         assert_eq!(saved, cache.join(&name));
         let temporary = fs::read_dir(&cache)
             .expect("the folder")
@@ -2431,7 +2427,7 @@ mod tests {
         let first = built(&ScanFs::new(Some(identity(1))));
         save_to_cache(&dir.0, &name, &first).expect("saves");
         let second = built(&ScanFs::new(Some(identity(2))));
-        let saved = save_to_cache(&dir.0, &name, &second).expect("saves again");
+        let (saved, _) = save_to_cache(&dir.0, &name, &second).expect("saves again");
         assert!(load_saved(&saved, identity(2)).is_some());
         assert!(load_saved(&saved, identity(1)).is_none());
     }

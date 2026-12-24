@@ -246,6 +246,12 @@ impl Journal {
         })
     }
 
+    /// True when this journal describes `index`: [`push`](Self::push) takes it as `old`, and a
+    /// new base of it would leave a journal that goes on from the same state.
+    pub fn describes(&self, index: &Index) -> bool {
+        self.current.is(index)
+    }
+
     /// Adds the record that takes `old`, the index this journal describes, to `new`. Nothing
     /// is written; a `new` that differs in nothing adds no record.
     ///

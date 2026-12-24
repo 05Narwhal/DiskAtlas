@@ -39,6 +39,7 @@ pub mod history;
 pub mod hop;
 pub mod hop_job;
 pub mod icon_grid;
+pub mod index_save;
 pub mod index_service;
 pub mod index_store;
 pub mod index_trace;
