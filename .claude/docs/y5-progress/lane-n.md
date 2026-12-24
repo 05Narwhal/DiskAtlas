@@ -567,6 +567,8 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
 **Gates.** Crates: tests ntfs 366, apfs 204, hfs 151, hfsplus 382; fmt; clippy `-D warnings` with all features and with `--lib`; the NTFS dirty-image test passes on `snaps`, `snaps3` and `snaps4` and fails on `snaps2`, whose copies are torn and which Windows itself found corrupt (above): the log is not replayed and writing is refused, the safe outcome. A dirty, unreplayed or hibernated volume is `Error::ReadOnly` in all four gates (the only `unsupported` left in the HFS and HFS+ writers is running out of catalog node ids). App: `cargo test --workspace` passes, clippy `-D warnings`, fmt. `a_marquee_step_over_a_huge_list_is_cheap` (timing) failed once under load and passed alone and on the next full run.
 
+**Fuzzing the read mounts**, which now run the write gates on whatever they are given (10 minutes each, WSL, no crash or timeout): `ntfs_mount` 248,919 runs (cov 2621), `hfsplus_mount` 202,363 (cov 4377), and two temporary targets of `mount` plus unlock for the crates that have none, APFS 480,708 (cov 2465) and HFS 4,728,449 (cov 907). Script: `X:\disk-atlas-testing\y5-n\n6\fuzz-mounts.sh`.
+
 **For the Y6 plan** (manager, e1224083021f86): the release unit RL1 is added after N6b, not after N6, since the index-split fix is N6b's.
 
 **Open.**
