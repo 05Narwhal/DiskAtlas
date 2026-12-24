@@ -1,49 +1,51 @@
 # Lane O (Y6 lane B in Y5's run), branch `y6-b-bugs`, worktree `.worktrees/y5-o`
 
-## BG1 (row B1 of `.claude/docs/y6/lane-b.md`): IN PROGRESS, stopped for an account switch 2026-12-24
+## BG1 (row B1 of `.claude/docs/y6/lane-b.md`): IN PROGRESS, stopped for an account switch 2026-12-24 (second time)
 
-The worktree and branch exist; do not add them again. The code is committed as WIP and **has never
-been compiled** (the first `cargo check -p disk-atlas --all-targets` was cold and was stopped).
+The worktree and branch exist; do not add them again.
 
-### Done (unverified)
-- `state/rename.rs`: `RenameEdit::key` is the one key handler (select all, copy, cut, paste, caret,
-  delete, typing), with `Rules { limit, accept, secret }`, `ANY_LENGTH`, `FieldKey`, `at_end`,
-  `clear`, `take`, `insert_within`, `Default`; three unit tests. A secret field never copies.
-- `components/rename_text.rs`: `field_key` (with the clipboard) and `field_line` (a `TextLine` with
-  selection and mouse; dots for secrets).
-- Every field calls it: rename, compress name and password, path, picker, sidebar rename,
-  permissions account, properties comment, settings search / label / hex / hop / efs, log find,
-  palette, byte view Find and Go to, PDF Find and password, archive password, unlock sheet
-  (recovery key: select all then replace, no caret).
-- `keymap.rs`: `leave_to_field` binds `gpui::NoAction` in the field contexts; the old `Ignore`,
-  `unlock::{Space,Backspace,Paste}` and `bytes::FindPaste` actions are gone.
-- (b) cause found and fixed: in `components/selectable_text.rs` the hit-test canvases had no
-  `top_0().left_0()`, so each row's recorded bounds sat one line below it.
+### Done
+- Code from the first session now **compiles**, with no warnings; `cargo test -p disk-atlas
+  --features test-driver`: **1641 passed, 0 failed** (run before the last `test_pipe.rs` edit).
+  - One key handler for every field: `RenameEdit::key` (`state/rename.rs`), `field_key` /
+    `field_line` (`components/rename_text.rs`); secret fields never copy.
+  - `keymap.rs`: field contexts bind `NoAction`, so Quick Look's panel keys no longer eat typing;
+    new test `keymap::tests::fields_in_quick_look_keep_their_keys` passes.
+  - (b) hit-test canvases in `selectable_text.rs` got `top_0().left_0()`.
+  - Byte view Find / Go to show a caret only when focused.
+  - `settings/efs.rs`: the password uses `field_line` with `secret = true` (selection shows).
+- New debug-only test-pipe requests `key`, `mouse`, `dpi` (`platform/test_pipe.rs`,
+  `docs/test-pipe.md`), for checking fields and 100/125/150 % scaling in a cloaked instance.
+- Main search box (`components/search_field.rs`) has its own IME handler with select all, copy,
+  cut and paste already.
 
 ### Next
-1. `cargo check -p disk-atlas --all-targets` in the worktree (run it in the background: the cold
-   build takes more than 10 minutes). Expect **missing `use` lines** in nearly every touched file
-   (`field_key`, `field_line`, `TextLine`, `RenameEdit`, `Rules`, `Limit`, `FieldKey`,
-   `ANY_LENGTH`): none were added. Also unused imports (`ClipboardItem`, `px`, `SharedString`,
-   `actions`, `unlock`, `ink`) and constants. `render_find` / `render_go_to` in `views/bytes.rs`
-   pass `focused = true` to `field_line`, so their caret shows without focus.
-2. Fix tests that used the removed actions or `String` fields.
-3. Add a keymap test: in contexts `QuickLook > BytesFind` / `PdfInput`, `k`, `0`, `space`,
-   `ctrl-c` match no binding.
-4. (c) side preview text not selectable: `components/details.rs` already has `TextSelect` with a
-   `surface` (about line 640). Test it in the running app after the canvas fix before looking
-   further.
-5. `settings/efs.rs` still draws its own dots and a bar cursor (`dots()`, about line 82): a select
-   all is not visible there. Use `field_line` with `secret = true`, or highlight.
-6. Run the app on a scratch profile (`X:\disk-atlas-testing\profiles\y5-o`,
-   `DISK_ATLAS_INSTANCE=y5-o`): copy, cut, paste, select all in every field; Quick Look selection at
-   100, 125 and 150 % scaling with scrolling and wrapped lines; screenshots dark and light. List the
-   fields here.
-7. Confirm in the app the bug found on the way (read from the code): in Quick Look's Find, password
-   and Go to fields the panel takes `space k m i p s 0 - = + . ,`. Fixed by step "keymap.rs" above.
-8. Gates: `cargo fmt --all --check`, clippy `-D warnings` for `disk-atlas`, `graphify update .`.
+1. `cargo build -j 4 -p disk-atlas --features test-driver --bin disk-atlas`. The last code commit
+   (`9e1a3624`) moved the `mouse` / `dpi` sends into `cx.spawn` and **was not confirmed to
+   compile**. (`cx.defer` ran them while GPUI held the app borrowed, so sent clicks did nothing.
+   Keys work by another path.)
+2. Drive script: `X:\disk-atlas-testing\profiles\y5-o-drive.ps1` (dot-source; `Start-Bg1`,
+   `Stop-Bg1`, `k`, `cmd`, `m`, `shot`). Scratch files are in `...\profiles\y5-o\files`
+   (`note.txt`, `long.txt` with wrapped lines, `sub`). The window shot is offset from client
+   points by 8 px in x, 0 in y; side preview text lines are at y 203 / 218 / 233, x from 906.
+   **Save Julian's clipboard before any Ctrl+C / Ctrl+V test and put it back after.**
+3. (c) side preview selection: drag there, `k 'secondary-c'`, read the clipboard. Note that Ctrl+C
+   goes to the file list while it has the focus, and the details pane may not take focus on a
+   press; if the highlight shows but Ctrl+C does not copy the text, that is (c).
+4. Check copy / cut / paste / select all in every field and list the fields here: rename, search,
+   path, compress name and password, picker, sidebar rename, permissions account, properties
+   comment, settings search / label / hex / hop / efs, log find, palette, byte view Find and Go to,
+   PDF Find and password, archive password, unlock sheet.
+5. Quick Look selection at 100, 125, 150 % (`dpi` request), scrolled and wrapped; screenshots dark
+   and light. Confirm typing `space k m i p s 0 - = + . ,` in Quick Look's fields.
+6. Gates: `cargo fmt --all --check`, `cargo clippy -p disk-atlas --all-targets --all-features -- -D
+   warnings`, tests again, `graphify update .`.
+
+Memory was short on 2026-12-24 (two background builds were reaped): use `-j 4`, one build at a time.
+`Cargo.lock` shows one added line (`md-5` under an atlas crate) from the sibling repo, not from BG1:
+not committed.
 
 Not covered on purpose: the list's name bar (type-ahead), where Ctrl+C keeps copying the files.
 
 ## Open
-missing: BG1 is not compiled, tested or looked at; steps 1 to 8 above -> BG1
+missing: (b) and (c) not checked in the running app; per-field clipboard checks and list; screenshots; clippy -> BG1
