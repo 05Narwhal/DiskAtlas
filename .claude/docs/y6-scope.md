@@ -1,5 +1,7 @@
 # Y6 scope study: the P3 filesystems (A5, 2026-12-15)
 
+> **Order changed (Julian, 2026-12-23):** no new filesystem is in Y6. ZFS reading comes after T2. This study stays as the source for that phase.
+
 Study only; nothing is built. Julian's P3 ("new filesystems: evaluate before building") asked for ZFS, ReFS, UFS/UFS2, bcachefs, NILFS2, JFS, BeFS and HAMMER2 to be sized and ordered before any is started. The order is Julian's to pick (one question at the end).
 
 ## How this was made, and how far to trust it
