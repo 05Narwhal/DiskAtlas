@@ -12,7 +12,7 @@ the release notes.
   had written, Linux could fail to read it ("Structure needs cleaning") or could read other data once the old space
   was used again. Disk Atlas 26.1.0-beta has this fault. It no longer leaves the old cached extent behind; a volume
   already written that way is repaired by `fsck.f2fs` on Linux, and Disk Atlas's check now reports it.
-- F2FS: deleting a file Linux had reserved space for (`fallocate`) left the volume's used-space count too high until
+- F2FS: deleting an uncompressed file Linux had reserved space for (`fallocate`) left the volume's used-space count too high until
   `fsck.f2fs` repaired it (no file data affected), and the check wrongly reported such files as damaged.
 
 ### Changed

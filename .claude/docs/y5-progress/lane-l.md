@@ -580,7 +580,7 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
 ## L10 (2026-12-24): XFS attribute node form, ext `ea_inode` and fast-commit journals, F2FS crashed and `fallocate`d volumes
 
-Crate `main`s (nothing pushed or published): `atlas-xfs` `a945223`, `atlas-ext` `8132dff`, `atlas-f2fs` `e41e36f`. App: `docs/capabilities.md`, release notes, the F2FS preflight test in `fs/writable.rs`.
+Crate `main`s (nothing pushed or published): `atlas-xfs` `a945223`, `atlas-ext` `8132dff`, `atlas-f2fs` `01be88e`. App: `docs/capabilities.md`, release notes, the F2FS preflight test in `fs/writable.rs`.
 
 **Done**
 - **XFS**: attribute lists too large for one leaf block are written in the node form.
@@ -589,18 +589,20 @@ Crate `main`s (nothing pushed or published): `atlas-xfs` `a945223`, `atlas-ext` 
 - **F2FS**: a volume not unmounted cleanly with nothing `fsync`'d is written when it passes the volume check (it was refused).
 - **F2FS bug found and fixed, in the published 26.1.0-a and 26.1.1-a and in the app's beta**: removing a file with reserved, unwritten blocks (`fallocate`) left the checkpoint's block count too high (`fsck.f2fs` `valid_block_count` Fail; no file data affected), and `check()` called such files damaged. Named in both CHANGELOGs; it ships with the next publish and release.
 
-**Gates** (fmt and both clippy forms for each crate): `atlas-xfs` 85 tests; `atlas-ext` 140 (1 ignored); `atlas-f2fs` 81 (7 ignored); `disk-atlas-lib` F2FS, XFS, ext, writable and capability tests 135 (7 ignored).
-**Outside checks, Linux 6.18 and 7.2.15 (QEMU)**: XFS `xfs_repair -n` and the kernel; ext `e2fsck` and the kernel (cuts: 233 fast-commit and 698 value and ACL images, 42 refused, all a torn superblock); F2FS `fsck.f2fs` (315 first-write cut images, 0 bad), a volume Linux crashed on (6,175 files unchanged, ours readable), a `fallocate`d volume (Linux then writes into a reservation; `fsck` clean).
+**Gates** (fmt and both clippy forms for each crate): `atlas-xfs` 85 tests; `atlas-ext` 140 (1 ignored); `atlas-f2fs` 81 (7 ignored), then 3 more cut tests; `disk-atlas-lib` F2FS, XFS, ext, writable and capability tests 135 (7 ignored).
+**Outside checks, Linux 6.18 and 7.2.15 (QEMU)**: XFS `xfs_repair -n` and the kernel; ext `e2fsck` and the kernel (cuts: 233 fast-commit and 698 value and ACL images, 42 refused, all a torn superblock); F2FS `fsck.f2fs` (315 first-write cut images, made before the reserved-block fix, and 48 images of cuts in removing reserved files, made after it; 0 bad), a volume Linux crashed on (6,175 files unchanged, ours readable), a `fallocate`d volume (Linux then writes into a reservation; `fsck` clean).
 **Writer fuzz, no finding**: `xfs_write` 11,399 runs, `ext_write` 24,812, `f2fs_write` 1,339 (all about 600 s; F2FS runs about 2 a second).
 
 **Test data**: this unit's images, cut and fuzz folders and `target\` folders are deleted; scripts are kept (`f2fs\unsaved.sh`, `realcrash.sh`, `fallocate.sh`, `ext\ea\*`), and `~/y5l-f2fs/kernel`. Images of 2026-12-19 from L1 and L2 (`ext\rerun`, `btrfs\writecheck`) were left.
 
 **Open.**
 
-- missing: ext writing with an external journal (the writer needs the second device handed to it, and the app a way to pick it) -> Z
-- missing: ext volumes with pending fast commits are read but refused for writing until Linux has mounted them -> Z
-- missing: F2FS volumes whose checkpoint lists orphan inodes (files removed while open when power went) stay read-only -> Z
-- unverified: no crashed F2FS image with unmarked node blocks past the checkpoint was made (Linux checkpoints before it writes them back); data blocks past it were covered -> Z
+- missing (in L10's row, not done): ext writing with an external journal (the writer needs the second device handed to it, and the app a way to pick it) -> L11, unless the manager makes a new unit (asked, e1224070720694: new L13 recommended)
+- missing: ext volumes with pending fast commits are read but refused for writing until Linux has mounted them -> L11, same question
+- missing: F2FS volumes whose checkpoint lists orphan inodes (files removed while open when power went) stay read-only -> L11, same question
+- unverified: a crashed F2FS volume with nothing saved is now checked whole in `mount_writable`, so `f2fs_write_check` is too; the time on a large volume is not measured, and whether the app calls it off the UI thread is to be confirmed -> L11
+- unverified: reserved slots in compressed F2FS files (`fallocate`d, unwritten clusters): `free_tree` gives back `i_compr_blocks` only while `check()` counts every reserved slot, so the count or the report may be wrong (older than this unit; the CHANGELOG line claims uncompressed files only) -> Z
+- unverified: no crashed F2FS image with unmarked node blocks past the checkpoint (three tries in QEMU produced none); data blocks past it were covered -> Z
 - unverified: F2FS writer fuzz coverage is thin at 2 runs a second (each run mounts and reads a whole volume) -> Z
 
 NEXT: L11
