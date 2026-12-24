@@ -341,7 +341,7 @@ Limits and unsupported features:
 | Sparse files | generated images (`test:plain_volume_matches_the_kernel`) | - |
 | Encryption | not supported: encrypted files do not open; names list as base64 | - |
 | ACLs | generated images (`test:acls_read_as_the_kernel_shows_them`): POSIX ACLs in the form Linux hands to programs | generated images (`test:acls_are_written_as_the_kernel_writes_them`): set, removed, followed by chmod, inherited from a folder's default list |
-| Journal | generated images (`test:a_crashed_volume_reads_as_the_kernel_recovers_it`): what fsync saved after the last checkpoint is rolled forward in memory | not supported: a volume with fsync'd files not yet rolled forward is refused |
+| Journal | generated images (`test:a_crashed_volume_reads_as_the_kernel_recovers_it`): what fsync saved after the last checkpoint is rolled forward in memory | generated images (`test:the_first_change_writes_what_fsync_saved_into_a_checkpoint`): what fsync saved is written into a checkpoint of its own before the first change |
 | Create | - | generated images (`release:F2FS`): fsck.f2fs and the kernel mount |
 | Rename and move | - | generated images (`release:F2FS`) |
 | Remove | - | generated images (`release:F2FS`) |
@@ -355,7 +355,7 @@ Limits and unsupported features:
 
 Limits and unsupported features:
 
-- Volumes the kernel did not unmount or that hold fsync'd files after their checkpoint, casefold folders of another Unicode table, encrypted and released-compressed files, and zoned volumes stay read-only.
+- Volumes the kernel did not unmount and left nothing fsync'd on, or whose fsync chain cannot be taken whole, casefold folders of another Unicode table, encrypted and released-compressed files, and zoned volumes stay read-only.
 
 ### UDF
 
@@ -885,7 +885,6 @@ Cells where the format has the feature and the crate lacks it or does it in part
 - Btrfs write Snapshots: not supported: snapshots are not created, deleted or rolled back; files in a writable snapshot are written like any others
 - Btrfs write Multi-device: not supported: writing a volume of several devices is refused
 - F2FS read Encryption: not supported: encrypted files do not open; names list as base64
-- F2FS write Journal: not supported: a volume with fsync'd files not yet rolled forward is refused
 - F2FS write Multi-device: not supported: several devices stay read-only
 - UDF write Repair inside a write: not supported: nothing is repaired: a damaged or inconsistent volume is refused for writing until the disk check of the system that wrote it has run; only a volume Disk Atlas itself left open is replayed
 - ISO 9660 write Create: not supported: an ISO image is authored whole (see atlas-optical); there is no in-place writer
