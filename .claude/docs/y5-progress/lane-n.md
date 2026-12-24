@@ -625,3 +625,9 @@ Next, in order:
 - missing: the sidebar row's tooltip stays over the first item of its context menu -> U
 - missing: a long refusal in the footer is cut off (the Recycle Bin one) -> Z
 - missing: the Transfers row shows a phone-like glyph for a disk-to-disk copy -> Q
+
+### N6b, second session (2026-12-24 10:37-)
+
+- The two admin jobs of the first session had been filed with `-Command` (waits for Julian's Run); re-filed as `-Script`: e122410410436d (2 GiB base), e12241041107bf (growth-cut chkdsk). Not yet run at 11:08 (e122411072875a asks the manager to queue them).
+- Fuzz, rerun (the first died with its session): `ntfs_write` 113,059 runs in 601 s, `rc=0`, cov 7146, no crash.
+- 500,000-file test hardened (16 MiB of the base read, untouched base checked, own folder, `$MFT` runs < 100, every file read back). Preview on a `mkntfs` 2 GiB image: old growth code (a04ce20) stops at 407,000 files, "MFT full"; new code 500,000 in 3 runs, created in 15.8 s (old: 196 s for 400,000), all read back, `check` clean. The Windows-made base and `chkdsk` still to do.
