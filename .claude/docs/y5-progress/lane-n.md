@@ -672,14 +672,13 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 - Fixed on the way: a `disk-atlas` test allocated 16 GB and aborted the test binary when memory was short; `test:` capability proofs are skipped where the crates come from crates.io; an EROFS probe test read a fixture from the crate's folder; downloads and release jobs have time limits.
 - Release notes, README, the release-bar table (`release.md`; rows without full evidence are marked), the roadmap's Y5 entry, the website (branch `release-26.2.0`).
 
-**Upgrade test** (26.1.0-beta to 26.2.0-beta, `rl1-upgrade.ps1`): filed with the admin runner as e1224173948e50; log `rl1\upgrade\upgrade.log`.
+**Upgrade test** (26.1.0-beta to the built 26.2.0-beta, `rl1-upgrade.ps1`, admin job 20261224-174014-d18, log `rl1\upgrade\upgrade.log`): 0 failed steps. Installed for everyone, 26.1.0-beta leaked names to a limited account; after the update the same account saw only names it may list, and the service has a restricted SID and two privileges. Uninstall left no service, folder, account or firewall rule (the known leftover did not show on this run).
 
 **Before the push** (also in `rl1-publish.md`): four unpushed app commits carry a `Claude-Session:` line (c841f272, 97ffafe9, a580d3ab, 2d7fe9cf).
 
 **Test data.** Deleted the build folders. Kept until published: `rl1\crates`, the publish script and order, scripts, logs, both installers and the probe.
 
 **Open.**
-- unverified: updating a real 26.1.0-beta "For everyone" install applies the new service settings (from EJ1; e1224173948e50 queued) -> N7
 - missing: the permission fix and the data-loss fixes in a published release -> Julian e122415164891b
 - missing: the release lacks EJ2's firewall-rule and 0 B fixes; both are under Known problems -> Julian e122415164891b
 - missing: the macOS arm64 package cannot be built (FFmpeg host gone); the workflow needs the answer before a tag -> Julian e122415164891b
