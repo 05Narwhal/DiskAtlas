@@ -709,3 +709,38 @@ The supervisor ended the session at the account limit. No HANDOFF or LANE-DONE: 
   cut (`blank13.sh`, `head13.sh`). Fixed (L10's merged path too): the writer and plain recovery blank the fc head
   (`write/journal.rs blank_fast_commits`; one-write window after our commit remains, in README). `e2fsck`'s own fc
   replay fails on some untouched kernel images too, so the kernel is the oracle for cuts. `cuts13.sh` (`KERNEL=1`).
+
+### L13 session 2: state at the account limit (2026-12-24 about 13:30; L13 is NOT done)
+
+**Done**
+- **ext pending fast commits are written.** `atlas-ext` `main` is at `c5ea370` (fast-forwarded, nothing pushed). Gates:
+  full suite 141 passed, 2 ignored (before the last small fix), then `journal_tests` 25 passed; clippy both forms, fmt;
+  `ext_write` fuzz over 10 min with `fc1`/`fcr` seeds plus 300 s after the last fix, no finding (one libFuzzer
+  out-of-memory was its own 2 GB corpus: the input alone peaks at 55 MB; `fuzz13.sh` now allows 4000 MB).
+  Against Linux 7.2.15: 23 images written the same as its own replay (`reuse` differs by Linux's leaked attribute,
+  `inline` refused); every `Fail` cut the same in the kernel for rmdir, unlink, trunc, mkdir, frag2, orphan1, orphan3.
+  `e2fsck` differences left: the torn superblock, the one write between our commit and the blanking (README), and
+  its own fast-commit replay failing on untouched images. Both advisor reviews are done; no third is needed.
+- App `CHANGELOG.md` line, committed. This unit's test images, cut outputs and WSL build and fuzz folders are deleted
+  (scripts, logs and `~/y5l-f2fs/kernel` kept).
+
+**Next, in order**
+1. `docs/capabilities.md`: in this worktree, `DISK_ATLAS_UPDATE_CAPABILITIES=1 cargo test -q -p disk-atlas-lib
+   capabilit` (ext Journal row; check the F2FS row). Two attempts were cut off (low host memory, then the limit), so
+   use `CARGO_BUILD_JOBS=2` in the foreground; the build is incremental. Commit, then fast-forward `dev` from the
+   main checkout. The branch is already rebased on `dev` as of this session.
+2. ext external journal (session 1's design and `ext\xj\measure.sh`), with the app picker and dark and light
+   screenshots. The advisor suggests asking the manager (`ask.ps1 -Category technical`, recommend yes) whether it
+   becomes its own unit.
+3. The three carried L11 app items.
+4. At hand-off: delete the `target\` folders of `.worktrees/y5-l` and the `atlas-ext-y5l` worktree (and its `fuzz\`).
+
+**Open**
+
+- missing: ext writing with an external journal -> L13
+- unverified: `docs/capabilities.md` not regenerated for the fast-commit ext note -> L13
+- missing: a realtime device that is itself inside LUKS cannot be picked -> L13
+- missing: an XFS realtime volume inside BitLocker, VeraCrypt or Core Storage is not offered its device -> L13
+- missing: clicking the row of the volume already shown does nothing while its disk page is up -> L13
+- missing: ext fast commits of inline files, on `bigalloc`, or with no room in the journal are refused for writing
+  (mount with Linux once) -> Z
