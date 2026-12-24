@@ -209,7 +209,11 @@ fn volume_target(
         label: source.label.clone(),
         format,
         system: source.system,
-        encryption,
+        // A set on members inside LUKS is written through LUKS: the password is asked for.
+        encryption: match &set {
+            Some(set) if set.sealed() => Some(Encryption::Luks),
+            _ => encryption,
+        },
         set,
     })
 }
@@ -1412,6 +1416,9 @@ fn open_encrypted_for_writing(
     helper: Option<Arc<HelperSession>>,
     secret: &str,
 ) -> EngineResult<EncryptedOpened> {
+    if let Some(set) = target.set.as_ref().filter(|set| set.sealed()) {
+        return open_sealed_set_for_writing(target, set, secret);
+    }
     match target.encryption {
         Some(Encryption::Luks) => open_luks_for_writing(target, helper, secret),
         Some(Encryption::CoreStorage) => open_corestorage_for_writing(target, helper, secret),
@@ -1453,6 +1460,29 @@ fn open_luks_for_writing(
             Err(error)
         }
     }
+}
+
+/// [`open_luks_for_writing`] for a volume of a set whose members lie inside LUKS (LVM in LUKS):
+/// the password opens each member, and the set is put together on the decrypted bytes. The
+/// read-only view is opened first, so a wrong password opens nothing for writing.
+fn open_sealed_set_for_writing(
+    target: &WriteTarget,
+    set: &sets::SetTarget,
+    password: &str,
+) -> EngineResult<EncryptedOpened> {
+    let whole = set.open_read_with(Some(password))?;
+    let reader: Arc<dyn BlockSource> = Arc::new(Slice::new(whole, target.start, target.len)?);
+    let whole = set.open_writable_with(Some(password))?;
+    let bytes: Arc<dyn BlockTarget> =
+        Arc::new(WritableSlice::new(whole, target.start, target.len)?);
+    let content = probe_content(&*reader)?;
+    let fs = mount_writable(bytes, content, local_utc_offset_secs())?;
+    Ok(EncryptedOpened {
+        fs,
+        reader,
+        unmounted: Vec::new(),
+        content,
+    })
 }
 
 /// [`open_bitlocker_for_writing`] for a VeraCrypt or TrueCrypt volume: `secret` is a
@@ -1679,6 +1709,10 @@ fn reopen_unlocked_read_only(
 /// before the writes does not know the new clusters (found in C6 on a Core Storage volume in
 /// a qcow2: the big file read back wrong through the kept view, right through a fresh one).
 fn reader_stays_fresh(target: &WriteTarget) -> bool {
+    // A set inside LUKS is written on raw images only, where blocks stay put (`check_images`).
+    if target.set.as_ref().is_some_and(|set| set.sealed()) {
+        return true;
+    }
     match target.group {
         SourceGroup::DiskImages => matches!(
             writable::image_write_check(&target.path),

@@ -555,10 +555,10 @@ fn a_zfs_pool_lists_its_vdevs_with_what_is_missing() {
     assert!(write_in(&set, 0, None, false).unwrap_err().contains("ZFS"));
 }
 
-/// LVM inside LUKS: the group lists from the decrypted bytes, and is not written, as a writer
-/// would open the image again and find ciphertext.
+/// LVM inside LUKS: the group is written only through LUKS, so opening it without the password
+/// is refused and nothing is opened for writing on the ciphertext.
 #[test]
-fn a_set_on_an_unlocked_volume_lists_and_is_never_written() {
+fn a_set_on_an_unlocked_volume_is_opened_only_with_the_password() {
     let disks = [
         disk(1, SourceGroup::DiskImages, None),
         disk(2, SourceGroup::DiskImages, None),
@@ -567,11 +567,12 @@ fn a_set_on_an_unlocked_volume_lists_and_is_never_written() {
     members.insert(DiskId(1), vec![pv(PV0, 0xA1)]);
     members.insert(DiskId(2), vec![pv(PV1, 0xB2)]);
     let mut wanted = wanted_sets(&members, &disks);
-    wanted[0].sealed = true;
+    for part in &mut wanted[0].parts {
+        part.sealed = true;
+    }
     let (prepared, set) = scan_set(&wanted[0], &no_cache());
     assert_eq!(prepared.found.label, "vg (LVM)");
-    let Err(why) = write_in(&set, 0, Some("ext4"), false) else {
-        panic!("not written");
-    };
-    assert!(why.contains("inside an encrypted volume"), "{why}");
+    let (target, _) = target_in(&set, 0).expect("a volume at the start");
+    assert!(target.sealed());
+    assert!(target.open_read().is_err() && target.open_writable().is_err());
 }

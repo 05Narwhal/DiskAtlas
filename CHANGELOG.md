@@ -35,7 +35,7 @@ platform and the repository opened.
   bundles, qcow2, Disk Copy 4.2, VHD and VHDX, VMDK, VDI and raw images.
 - **Encrypted volumes:** BitLocker and BitLocker To Go, LUKS1/LUKS2, VeraCrypt and TrueCrypt, APFS Encrypted
   and Mac OS Extended (Journaled, Encrypted), unlocked with a password or recovery key and written through. LVM and Linux RAID inside
-  LUKS (how Ubuntu and Debian encrypt a disk) are opened too, read only so far.
+  LUKS (how Ubuntu and Debian encrypt a disk) are opened too, and written on raw images.
 - **Burning:** a UDF disc on a CD, DVD or Blu-ray burner (Windows and Linux), only when you press Burn.
 - **Archives as folders:** ZIP, TAR, 7z, RAR, cpio, ar, CAB, LHA and StuffIt.
 - **Quick Look** (Space): images, video and audio with subtitles, PDFs, text and code, Markdown, CSV,

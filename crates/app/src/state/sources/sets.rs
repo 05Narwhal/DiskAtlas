@@ -51,6 +51,8 @@ pub(super) struct SetPart {
     pub(super) group: SourceGroup,
     pub(super) start: u64,
     pub(super) len: u64,
+    /// The member lies inside LUKS: these bytes are the container, decrypted with the password.
+    pub(super) sealed: bool,
 }
 
 /// One volume of a set that holds several: where its rows lie among the set disk's, and why it
@@ -107,6 +109,12 @@ pub(super) fn write_in(
         .into());
     }
     let group = group_word(set.key.kind);
+    // Not checked against an outside tool, so not written.
+    if set.key.kind == LayerKind::Ldm && set.parts.iter().any(|part| part.sealed) {
+        return Err(format!(
+            "Disk Atlas cannot write to a {group} inside LUKS yet"
+        ));
+    }
     if set.depth > 1 {
         return Err(format!(
             "Disk Atlas cannot write to a {group} that lies on another set yet"
@@ -189,6 +197,7 @@ fn members_again<S: ?Sized + BlockSource + 'static>(
     target: &SetTarget,
     open: impl Fn(&Path) -> EngineResult<Arc<S>>,
     slice: impl Fn(Arc<S>, u64, u64) -> EngineResult<Arc<S>>,
+    unseal: impl Fn(Arc<S>) -> EngineResult<Arc<S>>,
 ) -> EngineResult<Vec<(Member, Arc<S>)>> {
     let mut images: HashMap<&Path, Arc<S>> = HashMap::new();
     let mut found = Vec::new();
@@ -204,7 +213,10 @@ fn members_again<S: ?Sized + BlockSource + 'static>(
                 whole
             }
         };
-        let bytes = slice(whole, part.start, part.len)?;
+        let mut bytes = slice(whole, part.start, part.len)?;
+        if part.sealed {
+            bytes = unseal(bytes)?;
+        }
         let member = member_on(&bytes)?.ok_or_else(|| {
             Error::unsupported("the disks of the set changed since it was listed")
         })?;
@@ -249,7 +261,19 @@ impl<S: ?Sized + BlockSource> BlockSource for AsSource<S> {
     }
 }
 
+/// What a member inside LUKS says when no password came with the request.
+fn sealed_refusal() -> Error {
+    Error::ReadOnly {
+        reason: "the password of its encrypted disks is needed".into(),
+    }
+}
+
 impl SetTarget {
+    /// A member lies inside LUKS: opening it takes the password.
+    pub(super) fn sealed(&self) -> bool {
+        self.parts.iter().any(|part| part.sealed)
+    }
+
     /// The volume of `set` this names.
     fn pick(&self, set: layer::Set) -> EngineResult<SetVolume> {
         set.volumes
@@ -260,10 +284,22 @@ impl SetTarget {
 
     /// The volume's bytes, read from the images as they are now. Blocking.
     pub(super) fn open_read(&self) -> EngineResult<Arc<dyn BlockSource>> {
+        self.open_read_with(None)
+    }
+
+    /// [`Self::open_read`] for a set whose members lie inside LUKS. Blocking, and slow by design.
+    pub(super) fn open_read_with(
+        &self,
+        password: Option<&str>,
+    ) -> EngineResult<Arc<dyn BlockSource>> {
         let members = members_again::<dyn BlockSource>(
             self,
             |path| Ok(image::open(path)?.source),
             |whole, start, len| Ok(Arc::new(Slice::new(whole, start, len)?)),
+            |container| {
+                let password = password.ok_or_else(sealed_refusal)?;
+                disk_atlas_lib::crypt::luks::open(container)?.unlock_source(password)
+            },
         )?;
         let set = layer::assemble(&members)?;
         let source = if self.key.kind == LayerKind::MdRaid {
@@ -278,6 +314,18 @@ impl SetTarget {
     /// now, and refused as a whole if it is no longer complete and current. Writes nothing.
     /// Blocking.
     pub(super) fn open_writable(&self) -> EngineResult<Arc<dyn BlockTarget>> {
+        self.open_writable_with(None)
+    }
+
+    /// [`Self::open_writable`] for a set whose members lie inside LUKS: what is written is
+    /// encrypted on its way to the images. Blocking, and slow by design.
+    pub(super) fn open_writable_with(
+        &self,
+        password: Option<&str>,
+    ) -> EngineResult<Arc<dyn BlockTarget>> {
+        if self.sealed() {
+            self.check_images()?;
+        }
         let members = members_again::<dyn BlockTarget>(
             self,
             |path| {
@@ -285,6 +333,10 @@ impl SetTarget {
                 open_image_writable(path, 0, len)
             },
             |whole, start, len| Ok(Arc::new(WritableSlice::new(whole, start, len)?)),
+            |container| {
+                let password = password.ok_or_else(sealed_refusal)?;
+                disk_atlas_lib::fs::writable::unlock_luks_writable(container, password)
+            },
         )?;
         let set = layer::assemble_writable(&members)?;
         let (target, read_only) = if self.key.kind == LayerKind::MdRaid {
@@ -308,7 +360,14 @@ impl SetTarget {
     pub(super) fn check_images(&self) -> Result<Option<String>, Error> {
         let mut note = None;
         for part in &self.parts {
-            image_write_check(&part.path)?;
+            let format = image_write_check(&part.path)?;
+            // The view kept from before the writes must go on reading what was written, as it
+            // cannot be opened again without the password: only images whose blocks stay put.
+            if self.sealed() && format != ImageFormat::Raw {
+                return Err(Error::ReadOnly {
+                    reason: "a set inside LUKS can be written on raw images only".into(),
+                });
+            }
             note = note.or_else(|| image_write_note(&part.path));
         }
         Ok(note)
@@ -347,8 +406,6 @@ pub(super) struct Wanted {
     pub(super) depth: u8,
     pub(super) members: Vec<(Member, Arc<dyn BlockSource>)>,
     pub(super) parts: Vec<SetPart>,
-    /// A member lies inside an unlocked encrypted volume.
-    pub(super) sealed: bool,
 }
 
 /// The sets the members on `disks` ask for, in the order their first member is listed.
@@ -385,7 +442,6 @@ pub(super) fn wanted_sets(members: &HashMap<DiskId, Vec<MemberAt>>, disks: &[Dis
                         depth: 0,
                         members: Vec::new(),
                         parts: Vec::new(),
-                        sealed: false,
                     });
                     prints.push(Vec::new());
                     wanted.len().saturating_sub(1)
@@ -407,6 +463,7 @@ pub(super) fn wanted_sets(members: &HashMap<DiskId, Vec<MemberAt>>, disks: &[Dis
                 group: disk.group,
                 start: *start,
                 len: source.len(),
+                sealed: false,
             });
             print_list.push(print);
         }
@@ -498,7 +555,10 @@ fn fresh_members(
     wanted: &Wanted,
     cache: &Arc<ChunkCache>,
 ) -> Option<Vec<(Member, Arc<dyn BlockSource>)>> {
-    if !wanted.key.kind.is_writable() || wanted.depth > 1 || wanted.sealed {
+    if !wanted.key.kind.is_writable()
+        || wanted.depth > 1
+        || wanted.parts.iter().any(|part| part.sealed)
+    {
         return None;
     }
     let target = SetTarget {
@@ -513,6 +573,7 @@ fn fresh_members(
                 .map_err(|_| Error::unsupported("an image that cannot be read"))
         },
         |whole, start, len| Ok(Arc::new(Slice::new(whole, start, len)?)),
+        |_| Err(sealed_refusal()),
     )
     .ok()
 }
@@ -599,11 +660,6 @@ pub(super) fn scan_set(wanted: &Wanted, cache: &Arc<ChunkCache>) -> (PreparedDis
             Err(Availability::Failed("This set cannot be read.".into())),
         ),
     };
-    if wanted.sealed {
-        for span in &mut spans {
-            span.read_only = Some("it lies inside an encrypted volume".to_owned());
-        }
-    }
     let set = DiskSet {
         key: wanted.key.clone(),
         state,
@@ -764,10 +820,14 @@ impl Sources {
                 .retain(|id, _| disks.iter().any(|disk| disk.id == *id));
             let mut wanted = wanted_sets(&self.members, &self.disks);
             for set in &mut wanted {
-                set.sealed = set
-                    .parts
-                    .iter()
-                    .any(|part| self.sealed.contains(&(part.path.clone(), part.start)));
+                for part in &mut set.parts {
+                    // The member was listed from the decrypted bytes, which are shorter
+                    // than the container they are opened from.
+                    if let Some(len) = self.sealed.get(&(part.path.clone(), part.start)) {
+                        part.sealed = true;
+                        part.len = *len;
+                    }
+                }
             }
             // A set whose members are all gone, or that used a disk that is gone, goes now: it
             // must not hold that disk open while a new one is put together.

@@ -17,11 +17,13 @@ Scripts: `X:\disk-atlas-testing\y5-j\tools\` (`mk-img.sh`, `mk-luks.sh`, `mk-sta
 Report for another lane: `X:\disk-atlas-testing\bugs\2026-12-24-sidebar-degraded-set-size-wraps.md`.
 
 **Built after the hand-off (manager's "Fix now").**
-- LVM and Linux RAID inside LUKS open (how Ubuntu and Debian encrypt a disk): after the password the set is listed with its volumes, read only. Checked on a `cryptsetup` + LVM + ext4 image made in WSL (`tools\mk-lvm-in-luks.sh`), through the engine and through the app's own unlock code (file read back equal).
+- LVM and Linux RAID inside LUKS open (how Ubuntu and Debian encrypt a disk): after the password the set is listed with its volumes. Checked on a `cryptsetup` + LVM + ext4 image made in WSL (`tools\mk-lvm-in-luks.sh`), through the engine and through the app's own unlock code (file read back equal).
 - LUKS with a 192-bit AES key (CBC and XTS) and the `sha384` and `ripemd160` hashes unlock (`atlas-luks` `5f79804`, with `LockedVolume::unlock_payload` in `atlas-fs-core` `7727600`); 20 `cryptsetup` volumes equal to `dm-crypt`. New dependency: `ripemd` 0.2 (RustCrypto, MIT or Apache-2.0) in `atlas-luks`.
 
+- Writing to such a set (LVM or RAID inside LUKS): Enable writing asks for the password, and the set is put together again on the decrypted bytes of each image. Written through the app (ext4 and FAT volumes of an LVM group, ext4 on a RAID 1 of two LUKS images; a wrong password opens nothing), then checked in WSL (`tools\check-in-luks.sh`): `e2fsck` and `fsck.vfat` clean, the four files' SHA-256 as written, `mdadm --examine` checksums correct and both legs equal. The outside check found the first version cutting each member by the LUKS header's length; fixed.
+
 **Open.**
-- missing: writing to an LVM or RAID set that lies inside LUKS; it is listed read only, as the set writers open the image again and would find ciphertext -> Julian
+- by design: a set inside LUKS is written on raw images only (nothing else was checked, and the view kept for reading afterwards cannot be opened again without the password); a Windows dynamic disk group inside LUKS stays read only, as none could be made to check it
 - unverified: the unlock of such a volume in the running window (the test pipe cannot type a password) -> hand-check
 - unverified: DMG, sparse image and sparse bundle writing had no outside tool here -> hand-check
 

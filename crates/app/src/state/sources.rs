@@ -24,7 +24,7 @@
 //! that decide what a disk contains ([`lay_out`], [`prepare`]) are plain and GPUI-free so they can
 //! be tested with in-memory disks.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -2030,9 +2030,9 @@ pub struct Sources {
     remote_roots: Vec<PathBuf>,
     /// The members of multi-device sets found on each listed disk.
     members: HashMap<DiskId, Vec<sets::MemberAt>>,
-    /// The members among them that were unlocked, by disk path and start: what a set built on
-    /// one holds is not written, as writers open the images again and see only ciphertext.
-    sealed: HashSet<(PathBuf, u64)>,
+    /// The members among them that were unlocked: disk path and start, to the length of the
+    /// encrypted container there. Writing a set built on one asks for the password again.
+    sealed: HashMap<(PathBuf, u64), u64>,
     /// The newest version of each set that was asked for; a build of another one is dropped.
     set_requests: HashMap<disk_atlas_lib::layer::SetKey, String>,
     /// Folders the tests treat as whole drives.
@@ -2427,7 +2427,7 @@ impl Sources {
             test_drives: Vec::new(),
             failed_roots: Vec::new(),
             members: HashMap::new(),
-            sealed: HashSet::new(),
+            sealed: HashMap::new(),
             set_requests: HashMap::new(),
             scanning: true,
             polling: false,
@@ -3673,7 +3673,7 @@ impl Sources {
         }
         let disk = self.disks.remove(at);
         self.members.remove(&disk.id);
-        self.sealed.retain(|(path, _)| *path != disk.path);
+        self.sealed.retain(|(path, _), _| *path != disk.path);
         let mut ids: Vec<SourceId> = disk.volumes.iter().copied().chain(disk.whole).collect();
         // The snapshots opened on its volumes go with it.
         let snapshots: Vec<SourceId> = self
@@ -4153,10 +4153,12 @@ impl Sources {
     ) {
         self.volume_ask = None;
         let place = self.source(id).and_then(|source| match source.kind {
-            SourceKind::Volume { disk, start, .. } => Some((disk, start)),
+            SourceKind::Volume {
+                disk, start, len, ..
+            } => Some((disk, start, len)),
             _ => None,
         });
-        let Some((disk, start)) = place else {
+        let Some((disk, start, len)) = place else {
             cx.notify();
             return;
         };
@@ -4170,7 +4172,7 @@ impl Sources {
         if let Some(source) = self.items.iter_mut().find(|source| source.id == id) {
             source.availability = Availability::Failed(sets::member_text(&member).into());
         }
-        self.sealed.insert((path, start));
+        self.sealed.insert((path, start), len);
         self.members
             .entry(disk)
             .or_default()
