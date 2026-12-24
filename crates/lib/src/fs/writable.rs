@@ -1124,9 +1124,9 @@ fn windows_offset() -> i32 {
     offset_from_zone(id, info.Bias, info.StandardBias, info.DaylightBias)
 }
 
-/// Why the F2FS volume in `source` cannot be written (not unmounted cleanly, a checkpoint flag or
-/// layout the writer does not write, more than 2 TiB), by reading only. `Ok` when writing can be
-/// turned on.
+/// Why the F2FS volume in `source` cannot be written (a checkpoint flag or layout the writer does
+/// not write, orphan inodes, an `fsync` chain that cannot be taken whole, a crashed volume that
+/// fails its check, more than 2 TiB), by reading only. `Ok` when writing can be turned on.
 pub fn f2fs_write_check(source: Arc<dyn crate::io::block::BlockSource>) -> Result<()> {
     atlas_f2fs::mount_writable(Arc::new(NoWrites(source))).map(|_| ())
 }
@@ -1218,12 +1218,11 @@ mod tests {
     }
 
     #[test]
-    fn the_f2fs_preflight_passes_a_clean_volume_and_names_a_dirty_one() {
+    fn the_f2fs_preflight_passes_clean_and_crashed_volumes() {
         super::f2fs_write_check(atlas_f2fs::test_image::load("x5-plain"))
             .expect("a volume the kernel unmounted can be written");
-        let error = super::f2fs_write_check(atlas_f2fs::test_image::load("x5-dirty"))
-            .expect_err("a volume copied while mounted is refused");
-        assert!(error.to_string().contains("unmounted"), "{error}");
+        super::f2fs_write_check(atlas_f2fs::test_image::load("x5-dirty"))
+            .expect("a volume copied while mounted is its last checkpoint");
         // A crashed volume with files `fsync` saved is taken: the first change writes them first.
         let crashed = atlas_f2fs::test_image::crashed("crash-a").0;
         super::f2fs_write_check(crashed).expect("what fsync saved is written before anything else");

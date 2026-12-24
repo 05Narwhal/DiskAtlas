@@ -12,11 +12,17 @@ the release notes.
   had written, Linux could fail to read it ("Structure needs cleaning") or could read other data once the old space
   was used again. Disk Atlas 26.1.0-beta has this fault. It no longer leaves the old cached extent behind; a volume
   already written that way is repaired by `fsck.f2fs` on Linux, and Disk Atlas's check now reports it.
+- F2FS: deleting a file Linux had reserved space for (`fallocate`) left the volume's used-space count too high until
+  `fsck.f2fs` repaired it (no file data affected), and the check wrongly reported such files as damaged.
 
 ### Changed
 
-- F2FS volumes that lost power or were unplugged with files saved by `fsync` can be written. The first change first
-  writes those files into a checkpoint of their own.
+- Most F2FS volumes that lost power or were unplugged can be written. Files saved by `fsync` after the last
+  checkpoint are first written into a checkpoint of their own. A volume with files deleted while still open, or one
+  that fails its check, has to be mounted on Linux first.
+- ext4: attribute values kept in inodes of their own (`ea_inode`) are written, volumes whose journal uses fast commits
+  can be written, and new files and folders take their folder's default ACL.
+- XFS: files with more extended attributes than fit in one block can have them changed.
 
 ## [26.1.0-beta] - unreleased
 

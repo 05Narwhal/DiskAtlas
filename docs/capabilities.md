@@ -248,13 +248,13 @@ Names: up to 255 UTF-16 units, UTF-16, folded by the volume's up-case table; ref
 |---|---|---|
 | Browse | generated images (`release:ext2`, `release:ext3`, `release:ext4`) | - |
 | Read data | generated images (`release:ext2`, `release:ext3`, `release:ext4`) | - |
-| Journal | generated images (`release:ext3`, `test:fast_commits_read_as_the_kernel_replays_them`): JBD2 replay in memory (checksums v2 and v3, revokes) and pending fast commits; those damaged from the first on, or of inline files, are not applied and are reported | generated images (`release:ext3`): every journaled cut passes e2fsck -fn after replay |
-| Extended attributes | generated images (`test:kernel_made_volume_reads_back`) | generated images (`release:ext4`) |
+| Journal | generated images (`release:ext3`, `test:fast_commits_read_as_the_kernel_replays_them`): JBD2 replay in memory (checksums v2 and v3, revokes) and pending fast commits; those damaged from the first on, or of inline files, are not applied and are reported | generated images (`release:ext3`): every journaled cut passes e2fsck -fn after replay; a fast-commit journal is continued unless fast commits are pending; external journals are not written |
+| Extended attributes | generated images (`test:kernel_made_volume_reads_back`) | generated images (`release:ext4`, `test:values_in_inodes_are_set_replaced_and_given_back`): large values go into inodes of their own on a volume with ea_inode |
 | Symbolic links | generated images (`test:kernel_made_volume_reads_back`) | - |
 | Hard links | generated images (`test:links_on_a_journaled_1k_volume`) | generated images (`release:ext4`) |
 | Sparse files | generated images (`test:kernel_made_volume_reads_back`) | - |
 | Case folding | generated images (`test:casefold_folders_match_folded_names`): casefold folders | - |
-| ACLs | generated images (`test:acls_the_kernel_wrote_read_as_getfattr_shows_them`): POSIX ACLs in the form Linux hands to programs, byte for byte what the kernel shows | generated images (`test:an_acl_in_the_form_programs_see_is_kept_in_ours_and_read_back_in_theirs`): an ACL in either form is stored compactly; the kernel and e2fsck read it |
+| ACLs | generated images (`test:acls_the_kernel_wrote_read_as_getfattr_shows_them`): POSIX ACLs in the form Linux hands to programs, byte for byte what the kernel shows | generated images (`test:an_acl_in_the_form_programs_see_is_kept_in_ours_and_read_back_in_theirs`): an ACL in either form is stored compactly; the kernel and e2fsck read it; new items take their folder's default ACL |
 | Compression | n/a | n/a |
 | Encryption | not supported: fscrypt folders are not opened | - |
 | Create | - | generated images (`release:ext2`, `release:ext3`, `release:ext4`): e2fsck -fn and the kernel |
@@ -279,7 +279,7 @@ Limits and unsupported features:
 | Browse | generated images (`release:XFS`) | - |
 | Read data | generated images (`release:XFS`) | - |
 | Journal | generated images (`test:a_linux_log_reads_as_the_kernel_recovers_it`): an unclosed log is taken in on every mount, in memory: this crate's own and one Linux wrote on a version 5 volume; an unfinished block mapping, attribute or exchange intent makes the state partial; version 4 and external logs are reported, not replayed | generated images (`release:XFS`): every operation is one logged transaction; the writer replays what it logged itself |
-| Extended attributes | generated images (`test:attributes_and_acls_the_kernel_wrote_read_as_getfattr_shows_them`) | generated images (`release:XFS`): a list that does not fit one leaf block (hundreds of attributes, or about 140 hard links on a volume with parent pointers) needs the node form, which is not written: adding to it is refused |
+| Extended attributes | generated images (`test:attributes_and_acls_the_kernel_wrote_read_as_getfattr_shows_them`) | generated images (`release:XFS`): every form is written; a list too large for one leaf block (hundreds of attributes, or about 140 hard links on a volume with parent pointers) goes into the node form, checked by xfs_repair -n and Linux 7.2.15 |
 | ACLs | generated images (`test:attributes_and_acls_the_kernel_wrote_read_as_getfattr_shows_them`) | generated images (`test:an_access_list_and_the_mode_stay_in_step`): set, removed and followed by chmod; a new file or folder inherits its folder's default list, as measured against Linux 7.2.15 |
 | Multi-device | generated images (`test:realtime_files_read_through_the_realtime_device`): a volume with a realtime section keeps its realtime files on a second device: mount_with_realtime reads them (holes and unwritten extents too); without it the volume mounts and those files are refused by name. Disk Atlas asks for that device in the volume menu | not supported (`test:a_volume_with_a_realtime_section_is_refused_for_writing_and_left_untouched`): a volume with a realtime section is never written |
 | Compression | n/a | n/a |
@@ -355,7 +355,7 @@ Limits and unsupported features:
 
 Limits and unsupported features:
 
-- Volumes the kernel did not unmount and left nothing fsync'd on, or whose fsync chain cannot be taken whole, casefold folders of another Unicode table, encrypted and released-compressed files, and zoned volumes stay read-only.
+- Volumes whose fsync chain cannot be taken whole, that hold orphan inodes or that fail the check after a crash, casefold folders of another Unicode table, encrypted and released-compressed files, and zoned volumes stay read-only.
 
 ### UDF
 
