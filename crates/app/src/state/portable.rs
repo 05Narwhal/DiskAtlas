@@ -148,16 +148,8 @@ impl PortableWriter {
         }
     }
 
-    /// Checks `name` as a name in `parent` without writing. Only a volume checks; a phone or
-    /// camera takes any name until it is sent.
-    pub fn check_name(&self, parent: NodeId, name: &str) -> Result<(), Error> {
-        match &self.backend {
-            Backend::Hfs(fs) => fs.check_name(parent, name),
-            _ => Ok(()),
-        }
-    }
-
-    /// [`HfsWriter::check_rename`]: [`Self::check_name`], where a change of case is no clash.
+    /// Checks the rename of `old` to `name` in `parent` without writing
+    /// ([`HfsWriter::check_rename`]). Only a volume checks; a phone or camera has no rename.
     pub fn check_rename(&self, parent: NodeId, old: &str, name: &str) -> Result<(), Error> {
         match &self.backend {
             Backend::Hfs(fs) => fs.check_rename(parent, old, name),

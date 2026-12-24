@@ -33,6 +33,7 @@ use std::time::{Duration, Instant};
 use disk_atlas_lib::error::{Error, Result};
 use disk_atlas_lib::fs::bin::BinContext;
 use disk_atlas_lib::fs::bin_items::{BinEntry, Clash, Restored};
+use disk_atlas_lib::fs::hfsplus::unicode;
 use disk_atlas_lib::fs::name_rules;
 use disk_atlas_lib::fs::ntfs::security::Descriptor as NtfsDescriptor;
 use disk_atlas_lib::fs::ntfs::security::below::{Below, BelowReport, apply_below};
@@ -48,7 +49,7 @@ use disk_atlas_lib::fs::{
 
 use crate::platform::host_facts::{self, SkipHoles};
 use crate::platform::upload::{
-    CopyInProgress, CopyInReport, MAX_NAME_TRIES, Plan, PlanLimits, fold, free_name, host_error,
+    CopyInProgress, CopyInReport, MAX_NAME_TRIES, Plan, PlanLimits, fold, free_name_by, host_error,
     limit_error, plan_sources_with_links,
 };
 
@@ -706,7 +707,8 @@ impl HfsWriter {
             }
         }
         let mut taken = folded_names(self.fs.as_ref(), dir)?;
-        let names = final_names(&plan, &mut taken)?;
+        let format = self.fs.info().format;
+        let names = final_names(&plan, &mut taken, name_key(format), keeps_case(format))?;
         let skipped = unusable(&plan, &names, |name| {
             match writer.check_name(dir, name) {
                 // A clash is for the top level to resolve (it did); below it the folder is new.
@@ -1127,15 +1129,17 @@ impl HfsWriter {
         let mut fit = source.across.then_some(Fit {
             writer,
             dir,
-            keeps_case: matches!(format, Some("ext" | "Btrfs" | "XFS" | "F2FS")),
+            keeps_case: keeps_case(format),
+            key: name_key(format),
             refused: 0,
         });
+        let key = name_key(format);
         let mut taken = folded_names(self.fs.as_ref(), dir)?;
         // Everything is read before the first write (see `plan_rows`).
         let mut entries = 0usize;
         let mut plans = Vec::with_capacity(items.len());
         for (node, name) in items {
-            let free = free_name(&taken, name);
+            let free = free_name_by(&taken, name, key);
             let name = match fit.as_mut() {
                 // The name the volume must store is the one with the number.
                 Some(fit) => match free {
@@ -1149,7 +1153,7 @@ impl HfsWriter {
                     limit_error("tries for a free name", u64::from(MAX_NAME_TRIES))
                 })?,
             };
-            taken.insert(fold(&name));
+            taken.insert(key(&name));
             plans.push(self.plan_rows(&source, *node, &name, 0, &mut entries, fit.as_mut())?);
         }
         let mut walk = Within {
@@ -1835,6 +1839,8 @@ struct Fit<'a> {
     dir: NodeId,
     /// The volume tells "a" from "A".
     keeps_case: bool,
+    /// Which names the volume holds to be one ([`name_key`]).
+    key: fn(&str) -> String,
     /// Items left out because the volume cannot hold their name.
     refused: u64,
 }
@@ -1856,12 +1862,12 @@ impl Fit<'_> {
         let name = if self.keeps_case {
             Some(name)
         } else {
-            free_name(taken, &name)
+            free_name_by(taken, &name, self.key)
         };
         match name {
             Some(name) if self.stores(&name)? => {
                 if !self.keeps_case {
-                    taken.insert(fold(&name));
+                    taken.insert((self.key)(&name));
                 }
                 Ok(Some(name))
             }
@@ -2029,8 +2035,28 @@ fn delete_order(fs: &dyn FileSystem, tops: &[Top], names: bool) -> Result<Vec<Do
     Ok(order)
 }
 
+/// The volume tells "a" from "A".
+fn keeps_case(format: Option<&str>) -> bool {
+    matches!(format, Some("ext" | "Btrfs" | "XFS" | "F2FS"))
+}
+
+/// The form of a name under which a volume of `format` holds two names to be one. A Mac
+/// volume takes "\u{e9}" and "e" with a combining accent for the same name.
+fn name_key(format: Option<&str>) -> fn(&str) -> String {
+    fn mac(name: &str) -> String {
+        let mut units = Vec::new();
+        unicode::decompose(name, &mut units);
+        fold(&String::from_utf16_lossy(&units))
+    }
+    match format {
+        Some("HFS" | "HFS+" | "HFSX" | "APFS") => mac,
+        _ => fold,
+    }
+}
+
 /// The names in `dir`, folded for comparing without case. Bounded by [`MAX_CHILDREN`].
 fn folded_names(fs: &dyn FileSystem, dir: NodeId) -> Result<HashSet<String>> {
+    let key = name_key(fs.info().format);
     let mut names = HashSet::new();
     let mut stream = fs.read_dir(dir)?;
     let mut batch = DirBatch::new();
@@ -2053,7 +2079,7 @@ fn folded_names(fs: &dyn FileSystem, dir: NodeId) -> Result<HashSet<String>> {
             if names.len() >= MAX_CHILDREN {
                 return Err(limit_error("entries in one folder", MAX_CHILDREN as u64));
             }
-            names.insert(fold(entry.name));
+            names.insert(key(entry.name));
         }
         if progress == DirProgress::Done {
             return Ok(names);
@@ -2063,16 +2089,27 @@ fn folded_names(fs: &dyn FileSystem, dir: NodeId) -> Result<HashSet<String>> {
 
 /// The name each planned item gets on the volume: a top-level name that is taken becomes
 /// "name (2)" and so on (and is then taken); the others keep theirs.
-fn final_names(plan: &Plan, taken: &mut HashSet<String>) -> Result<Vec<String>> {
+fn final_names(
+    plan: &Plan,
+    taken: &mut HashSet<String>,
+    key: fn(&str) -> String,
+    keeps_case: bool,
+) -> Result<Vec<String>> {
     let mut names = Vec::with_capacity(plan.items.len());
+    // Names taken inside each planned folder: two host files can be one name to the volume.
+    let mut inside: HashMap<usize, HashSet<String>> = HashMap::new();
     for item in &plan.items {
-        if item.parent.is_some() {
-            names.push(item.name.clone());
-            continue;
-        }
-        let name = free_name(taken, &item.name)
+        let taken = match item.parent {
+            Some(_) if keeps_case => {
+                names.push(item.name.clone());
+                continue;
+            }
+            Some(parent) => inside.entry(parent).or_default(),
+            None => &mut *taken,
+        };
+        let name = free_name_by(taken, &item.name, key)
             .ok_or_else(|| limit_error("tries for a free name", u64::from(MAX_NAME_TRIES)))?;
-        taken.insert(fold(&name));
+        taken.insert(key(&name));
         names.push(name);
     }
     Ok(names)
@@ -3133,6 +3170,17 @@ mod tests {
         names.sort();
         assert_eq!(names.len(), 2);
         assert!(names[1].ends_with(" (2)"), "{names:?}");
+    }
+
+    #[test]
+    fn a_mac_volume_holds_both_spellings_of_an_accent_to_be_one_name() {
+        let taken = HashSet::from([name_key(Some("HFS+"))("\u{e9}.txt")]);
+        let free = free_name_by(&taken, "e\u{301}.txt", name_key(Some("HFS+")));
+        assert_eq!(free.as_deref(), Some("e\u{301} (2).txt"));
+        let ntfs = name_key(Some("NTFS"));
+        let taken = HashSet::from([ntfs("\u{e9}.txt")]);
+        let kept = free_name_by(&taken, "e\u{301}.txt", ntfs);
+        assert_eq!(kept.as_deref(), Some("e\u{301}.txt"));
     }
 
     #[test]

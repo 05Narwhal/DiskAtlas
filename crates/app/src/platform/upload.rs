@@ -66,13 +66,22 @@ pub(crate) fn check_device_name(name: &str) -> std::result::Result<(), &'static 
 /// dot of a file name, as `ops::unique_name` does). `taken` holds folded names. `None` after
 /// [`MAX_NAME_TRIES`] tries. Every candidate passes [`check_device_name`].
 pub(crate) fn free_name(taken: &HashSet<String>, name: &str) -> Option<String> {
-    if !taken.contains(&fold(name)) {
+    free_name_by(taken, name, fold)
+}
+
+/// [`free_name`] where `key` says which names a volume holds to be one; `taken` holds keys.
+pub(crate) fn free_name_by(
+    taken: &HashSet<String>,
+    name: &str,
+    key: fn(&str) -> String,
+) -> Option<String> {
+    if !taken.contains(&key(name)) {
         return Some(name.to_owned());
     }
     let (base, extension) = name.split_at(crate::ops::stem_len(name));
     (2..=MAX_NAME_TRIES)
         .map(|n| format!("{base} ({n}){extension}"))
-        .find(|candidate| !taken.contains(&fold(candidate)) && check_device_name(candidate).is_ok())
+        .find(|candidate| !taken.contains(&key(candidate)) && check_device_name(candidate).is_ok())
 }
 
 /// One thing to copy: a file or a folder, and the planned folder it goes in (`None`: the target).
