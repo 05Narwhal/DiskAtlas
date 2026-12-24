@@ -23,6 +23,12 @@ use disk_atlas_lib::fs::{FinderCodes, NodeKind, Owner, Timestamp};
 
 const UNITS: [&str; 6] = ["KB", "MB", "GB", "TB", "PB", "EB"];
 
+/// A path as "Copy as path" puts it on the clipboard: in double quotes, as Explorer does, so it
+/// can be pasted into a command line. A quote inside a name (Linux, macOS) is doubled.
+pub fn quoted_path(path: &str) -> String {
+    format!("\"{}\"", path.replace('"', "\"\""))
+}
+
 /// "0 bytes", "1 byte", "18 bytes", "2 KB", "612 KB", "4.2 MB", "148.3 MB", "931.5 GB", "1.8 TB".
 ///
 /// Binary steps (1024). Bytes below 1024 are exact. KB is a whole number, rounded, never below 1.

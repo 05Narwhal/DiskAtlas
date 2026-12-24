@@ -584,18 +584,6 @@ fn rows_menu(
     };
     let host_ok = on_host && state.built.host_operations;
     more.push(gate(
-        MenuItem::action(
-            if single {
-                "Copy path in quotes"
-            } else {
-                "Copy paths in quotes"
-            },
-            context::CopyPathQuoted,
-        ),
-        on_host,
-        host_only,
-    ));
-    more.push(gate(
         MenuItem::action("Duplicate", context::Duplicate),
         host_ok,
         host_only,
@@ -1121,7 +1109,6 @@ mod tests {
                 "-",
                 "More >",
                 "  Copy name",
-                "  Copy path in quotes (off: Only for files on this computer)",
                 "  Duplicate (off: Only for files on this computer)",
                 "  Open in terminal (off: Only for files on this computer)",
                 "  Checksum…",
@@ -1258,7 +1245,6 @@ mod tests {
                 "-",
                 "More >",
                 "  Copy name",
-                "  Copy path in quotes",
                 "  Duplicate",
                 "  Open in terminal",
                 "  Checksum…",
@@ -1341,7 +1327,6 @@ mod tests {
                 "-",
                 "More >",
                 "  Copy names",
-                "  Copy paths in quotes",
                 "  Duplicate",
                 "  Open in terminal",
                 "  Checksum… (off: Pick one file)",
@@ -1375,7 +1360,6 @@ mod tests {
                 "-",
                 "More >",
                 "  Copy name",
-                "  Copy path in quotes",
                 "  Duplicate",
                 "  Open in terminal",
                 "  Checksum…",

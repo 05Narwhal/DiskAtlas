@@ -279,6 +279,7 @@ impl TitleBar {
                 .collect::<Vec<_>>()
                 .join("/"),
         };
+        let text = crate::format::quoted_path(&text);
         cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
 

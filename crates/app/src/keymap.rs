@@ -165,8 +165,6 @@ pub mod context {
             CopyName,
             /// Copy the paths of the selected rows.
             CopyPath,
-            /// Copy the paths of the selected rows, each in double quotes.
-            CopyPathQuoted,
             /// Make a copy of each selected item beside it (Ctrl+D).
             Duplicate,
             /// Open a terminal in the folder shown (or the selected folder).

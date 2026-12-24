@@ -347,7 +347,6 @@ fn permission_detail() -> &'static str {
 enum CopyKind {
     Name,
     Path,
-    PathQuoted,
     MacPath,
     NodeId,
 }
@@ -545,20 +544,14 @@ fn thumbnail_of(
 /// form), as the breadcrumb and the Folder column of results show it.
 fn row_text(listing: &Listing, position: usize, kind: CopyKind, cx: &App) -> Option<String> {
     let row = listing.row(position)?;
-    if matches!(kind, CopyKind::PathQuoted) {
-        // The plain path, in double quotes; a quote inside a name is doubled so it still parses.
-        let plain = row_text(listing, position, CopyKind::Path, cx)?;
-        return Some(format!("\"{}\"", plain.replace('"', "\"\"")));
-    }
     let (separator, mac) = match kind {
-        CopyKind::PathQuoted => return None,
         CopyKind::Name => return Some(row.entry.name.to_owned()),
         CopyKind::NodeId => return Some(row.entry.node.0.to_string()),
         CopyKind::Path => ('/', false),
         CopyKind::MacPath => (':', true),
     };
     if !mac && let Some(path) = listing.host_path_of(position, cx) {
-        return Some(path.display().to_string());
+        return Some(crate::format::quoted_path(&path.display().to_string()));
     }
     let location = listing.location()?;
     let mut text = match listing.folder_of(position) {
@@ -576,7 +569,11 @@ fn row_text(listing: &Listing, position: usize, kind: CopyKind, cx: &App) -> Opt
     }
     text.push(separator);
     text.push_str(row.entry.name);
-    Some(text)
+    Some(if mac {
+        text
+    } else {
+        crate::format::quoted_path(&text)
+    })
 }
 
 /// The file list view.
@@ -2127,6 +2124,7 @@ impl Explorer {
             |path| Some(path.display().to_string()),
         );
         if let Some(text) = text {
+            let text = crate::format::quoted_path(&text);
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
@@ -6687,9 +6685,6 @@ impl Render for Explorer {
             )
             .on_action(cx.listener(|this, _: &context::CopyName, _, cx| {
                 this.copy_rows(CopyKind::Name, cx);
-            }))
-            .on_action(cx.listener(|this, _: &context::CopyPathQuoted, _, cx| {
-                this.copy_rows(CopyKind::PathQuoted, cx);
             }))
             .on_action(cx.listener(Self::duplicate))
             .on_action(cx.listener(Self::open_terminal))
