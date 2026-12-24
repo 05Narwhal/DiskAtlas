@@ -537,7 +537,7 @@ Scripts, logs and screenshots: `X:\disk-atlas-testing\y5-n\n5f\`.
 
 **Open.**
 - missing: no EFS image with a recovery agent, and DESX and 3DES not tried; both need machine-wide changes (local group policy, `HKLM` EFS `AlgorithmID`, an EFS service restart), refused (e1224045705460) until Julian decides -> Julian
-- missing: 26.1.0-beta very likely has the unwritten `$MFT` list bug; whether to release the fix is not decided -> Julian
+- missing: 26.1.0-beta very likely has the unwritten `$MFT` list bug; release the fixes right after Y5 finishes (Julian, 2026-12-24, e1224072254eed) -> Z
 - missing: a cut during an index split of a folder with thousands of entries leaves that index damaged ("sub-node outside the allocation", or a block no entry reaches); seen with and without an `$MFT` growth, data at risk on a crash, not looked into -> N6
 - missing: past its zone `$MFT` grows 16 clusters at a time, so about 2,300 runs fill all 8 extension records and the writer stops with "MFT full" on a 2 GiB volume 77% free (between 340,000 and 500,000 files) -> N6
 - unverified: the repair scan's time on a raw disk, cold; only an image file was timed -> Z
