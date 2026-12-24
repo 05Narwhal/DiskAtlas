@@ -452,14 +452,19 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 - **Big writable listing:** the whole folder was read before the first batch (456 to 524 ms for 100,000 entries, over budget at the edge). A listing now takes 4,096 entries a step and resumes by key after a commit.
 - **App:** drag-out holds its volume, so a delete is refused while its stream lives. "Turn writing off" is refused while a copy job reads from any volume of the APFS container (turning all writing off is not: the copy then fails with the reason).
 - **NTFS listing:** an entry whose record `$MFT:$BITMAP` calls free is no longer listed, as on Windows. The bitmap is read once per mount and dropped after a write. The NTFS README's capability table was stale on `main`; regenerated.
-- **HFS and HFS+ mount check, timed** (carried from N5c): 1,000,000 files in 1,000 folders on a 1 TiB sparse image (mkfs defaults), release, WSL ext4, warm: mount 0.20 to 0.32 s, with the check 6.4 to 6.9 s (first run 9.5 s). About 3.5 s walks the catalog, 1.7 s claims the files' blocks, 1 s follows.
-- Crates, committed and in their `main`: `atlas-apfs` a53f26f, `atlas-ntfs` cc4b33a.
+- **HFS+ mount check, made faster** (carried from N5c; the manager's "fix now", e1224012256312). A writable mount with a repair journal now looks only at the trees, every fork's blocks and the bitmap, and runs the whole check only when one of those is wrong; the blocks are compared 64 at a time and file names are built only for messages. On a sound volume the repair decision is the same, tested against the whole check on damaged volumes. One change: a volume with other damage and a sound map no longer logs "repair skipped".
+- **Measured** (release, WSL ext4, 1 TiB sparse image, 1,000,000 files; a plain writable mount is 0.23 s). Sound volume: 6.4 to 8.6 s before, 0.9 to 1.3 s now, 1.4 to 1.8 s with the image dropped from the page cache. **A volume with a fault in its map is as slow as before:** 5.8 to 6.5 s warm, 6.5 to 11 s cold. That is until a write repairs it; one with other damage is not repaired and takes it at every mount. Sizing the check's maps at the start made no difference. Not timed on a real disk.
+- **Classic HFS needs nothing:** 50,000 files on a 2 GB volume, 0.2 s.
+- **The app says it is working:** a volume's row reads "Enabling writing…" from the confirmation until the writer is open (every format; off the UI thread, as before).
+- Crates, committed and in their `main`: `atlas-apfs` a53f26f, `atlas-hfsplus` 5a88c94, `atlas-ntfs` cc4b33a.
 
 **Speed** (release, `time_a_big_listing`, 1 GiB `mkapfs` image, 100,000 files in one folder): read-only first batch 11 to 13 ms, all 294 to 357 ms; writable first 12 to 14 ms, all 300 to 374 ms; listed again first 3 ms, all 264 to 275 ms. Budget: fully listed under 500 ms.
 
 **Checks.** `atlas-apfs` 203 tests, `atlas-ntfs` 356 plus the capability test; fmt, clippy `-D warnings` (all features and `--lib`). Writer fuzz `apfs_write`, final code, with held streams read back against their first content: 1,729 runs in 602 s; `ntfs_mount`: 396,399 runs in 601 s; `ntfs_write`: 97,882 runs (stopped for low memory) and 59,365 more in 301 s from the same corpus; no finding. **The crate's seed variable is `ATLAS_FUZZ_SEEDS`** and there are two seed tests (filter `fuzz_seeds`): without them the NTFS targets never mount a volume (coverage under 100) and the run proves nothing. No on-disk bytes are written differently, so no `apfsck` or crash-cut run. App: fmt, workspace clippy, `hfs_writer` 23, `transfers` 33, `state::sources::writing` 30, `virtual_files` 6 tests. No test covers the two new holds (drag-out, turning writing off).
 
-**Advisor:** one commit-time review; followed (read views guarded; the turn-off refusal covers the whole container).
+**Checks after the "fix now".** `atlas-hfsplus` 381 tests, clippy `-D warnings` (all features and `--lib`); `hfsplus_write` 18,886 runs in 601 s on the final `check.rs` (coverage 7,111, corpus 1,233), no finding. App: fmt, clippy `-D warnings` (app and library), the library's 30 `writable` tests and the app's 35 writing tests against the new crate `main`.
+
+**Advisor:** two commit-time reviews; followed (read views guarded; the turn-off refusal covers the whole container; faulty and classic volumes timed, the busy note, the figure corrected, the test aimed at metadata with a shared-blocks case).
 
 **Open.**
 - missing: on screen, dark and light: the delete refusal while a copy reads, the turn-off refusal, paste between disks in light theme, the Transfers row, the wrong-certificate sentence, "Copy to this computer" from a snapshot -> N5f
@@ -467,7 +472,7 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 - missing: no EFS image with two keys or a recovery agent; DESX and 3DES not tried; resource forks were not on the Linux-made volumes -> N5f
 - unverified: a stream opened from the plain read-only mount before writing was turned on is unknown to the writer, so it can read reused blocks -> Z
 - unverified: only APFS guards streams in its engine; a preview of a file on another writable volume that is removed or overwritten meanwhile is not guarded -> Z
-- missing: the HFS and HFS+ mount check takes seconds on a million files and nothing shows its progress; faster (parallel claims, a narrower check) not tried -> Z
+- unverified: "Enabling writing…" on a volume's row has not been seen on screen, dark and light -> N5f
 
 ```
 NEXT: N5e
