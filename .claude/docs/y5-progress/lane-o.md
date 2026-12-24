@@ -74,3 +74,42 @@ Gates: fmt, clippy (app, all targets and features), `cargo test -p disk-atlas --
 - missing: one bin item Windows cannot describe fails the whole host listing with an error (`trash` 5.3 `list`) -> manager
 - missing: with the bin open, the sidebar also keeps the last folder highlighted and the status bar keeps its counts -> manager
 - missing: `state::hfs_writer::tests::big_jobs_on_an_apfs_volume_commit_once_not_per_item` failed once in a full run after the rebase (line 3496), passed 3 times alone and in the next full run; file untouched here -> manager
+
+## BG4 (row B4 of `.claude/docs/y6/lane-b.md`): IN PROGRESS 2026-12-24 (account limit; no code changed yet)
+
+**Decided.** Julian (`e122415180412b`): fall back to X25519 with old versions. Manager: new-to-new must
+negotiate the hybrid (preferred on both sides; a test asserts the negotiated group); test old/new in both
+directions with each side as client; pairing and identity checks the same on both paths; UI and docs never
+call a fallback transfer post-quantum; the policy in one place so refusing classical later is a one-line change.
+
+**Found.** Hop = `atlas-hop` (main `b36e342`), rustls 0.23.46 + `ring` (no PQ group), all in `tls.rs::provider()`
+and three `Cargo.toml` feature lists. 26.1.0-beta has no Hop; RL1's 26.2.0-beta ships it classical only, and RL1
+is not held for BG4. DESIGN.md's dependency table says Julian kept `ring` "for now" (2026-12-15; the aws-lc-rs
+switch then passed the suite); the Y6 plan is newer. With no common group rustls answers alert 40, which
+`session.rs` shows as `NotPaired`.
+
+**Approach (advisor).** rustls `aws_lc_rs` provider (AWS-LC: ISC/Apache-2.0/MIT/BSD, GPL-compatible; C build,
+prebuilt NASM on Windows, this PC has no NASM); `kx_groups = [X25519MLKEM768, X25519]` set explicitly in
+`provider()`; `ALPN` and `PROTOCOL_VERSION` unchanged. quinn and rustls features to aws-lc-rs; move rcgen only if
+that drops `ring` from the app (`cargo tree -i ring`, `-i rustls -e features`).
+
+**State.** Worktree `Libraries\Rust\atlas-hop-y5o` (branch `y5-o`), unchanged. Baseline with `ring` in
+`X:\disk-atlas-testing\y5-o\bg4\` (target dir `target\`): build the release examples, copy `hop_peer.exe` to
+`hop_peer_ring.exe`, make `old-state\identity` with `hop_peer_ring pair --state old-state --to 127.0.0.1:1
+--bind 127.0.0.1:0`, run `quic_raw 4 8` three times. It was started but not seen to finish: check, rerun if missing.
+
+**Next.** Ring-made identity bytes into a test (same fingerprint, handshake) before the switch; switch; tests
+(negotiated group asserted; X25519-only peer both directions; old `hop_peer_ring` against new both ways,
+pairing included); `quic_raw` after; WSL build of `atlas-hop`; DESIGN/README/`tls.rs`/`Cargo.toml` comments, app
+CHANGELOG, THIRD-PARTY, `Cargo.lock`; advisor before committing the crypto; fast-forward `atlas-hop` `main` and
+commit the app lock back to back. Then the carried items below.
+
+**Open.**
+- missing: BG4 itself (only reading and the decision are done) -> BG4
+- unverified: macOS build of `atlas-hop` with aws-lc-rs -> Z
+- unverified: "Copy as path" pasted from a running window (from BG2; K10's pipe paste may cover it) -> BG4
+- unverified: a disk event arriving while the bin is still being read, in the app (from BG2) -> BG4
+- missing: `.url` files show a blank page icon in the icon view (from BG2) -> BG4, else BG7
+- missing: one bin item Windows cannot describe fails the whole host listing (`trash` 5.3 `list`, from BG2) -> BG4, else manager
+- missing: with the bin open, the sidebar keeps the last folder highlighted and the status bar keeps its counts (from BG2) -> BG4, else manager
+- missing: flaky `state::hfs_writer::tests::big_jobs_on_an_apfs_volume_commit_once_not_per_item` (from BG2) -> manager
