@@ -66,6 +66,14 @@ connection closes. Every reply has `id` (echoed when it is a short string or a n
 | `{"cmd":"shot","name":"after-search"}` | a PNG of the window at `<temp>\disk-atlas-test<-tag>\shots\<name>.png`, path in the reply |
 | `{"cmd":"shot","name":"prefs","window":"settings"}` | the same of another window: `settings`, `properties`, `quick_look`, `log_console`, `transfers`, `permissions` |
 
+| `{"cmd":"key","keys":"secondary-a h i"}` | keystrokes (GPUI's names, space separated) typed in the main window, or in `window`; `handled` says which were taken. Ctrl+C, X and V use the person's clipboard: save and restore it |
+| `{"cmd":"mouse","action":"down","x":10,"y":20}` | the left button (`down`, `move` while held, `up`) at a point in logical pixels; two presses in quick succession are a double click; `window` as above |
+| `{"cmd":"dpi","percent":150}` | draws the window at that scaling, as on a monitor set to it (Windows); 100 to 300; `window` as above |
+
+`key`, `mouse` and `dpi` reach whatever the app would: they are not limited by
+`DISK_ATLAS_TEST_ROOT` or `DISK_ATLAS_TEST_ALLOW_WRITES`, so Enter or a click can write. Use them
+only on scratch folders and a scratch profile.
+
 Commands never available: `delete_permanently`, `eject`, `open_item`, `open_in_app`,
 `open_terminal`, `show_in_folder`, `open_image`, `open_image_folder`, `copy_to_computer` (they
 start another program, take a disk away or open a native dialog). Nothing on the pipe quits the

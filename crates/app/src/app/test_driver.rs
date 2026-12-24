@@ -128,6 +128,10 @@ impl Workspace {
             }
             // The pipe picks the window and hands over what was inside.
             Request::InWindow(..) => Outcome::Failed("a request names one window".into()),
+            // Input is sent to its window before this one is entered (`test_pipe`).
+            Request::Key { .. } | Request::Mouse { .. } | Request::Dpi { .. } => {
+                Outcome::Failed("input does not go through the workspace".into())
+            }
             // A shot of another window is taken before this one is entered (`test_pipe`).
             Request::Shot { name, .. } => match crate::platform::test_pipe::window_handle(window) {
                 Some(hwnd) => Outcome::Shot { hwnd, name },

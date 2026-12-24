@@ -39,6 +39,9 @@
 //! {"id":15,"cmd":"answer","button":"Cancel"}         (answers the app's own dialog)
 //! {"id":16,"cmd":"settings","section":"storage"}
 //! {"id":17,"cmd":"state","main":4294967297}          (another main window, by its `state.main`)
+//! {"id":18,"cmd":"key","keys":"secondary-a h i"}      (keystrokes, as typed in the window)
+//! {"id":19,"cmd":"mouse","action":"down","x":10,"y":20}   (also "move", "up")
+//! {"id":20,"cmd":"dpi","percent":150}                (the scaling the window draws at)
 //! ```
 //!
 //! Every reply has `id` (as sent, when it is a string or a number), `ok`, and either `error` or
@@ -145,6 +148,24 @@ pub enum Request {
     Settings { section: Option<String> },
     /// A request for the main window with this id (`state.main_windows`), not the active one.
     InWindow(u64, Box<Request>),
+    /// Keystrokes, dispatched as if typed in the window (the main one when `window` is `None`).
+    /// The clipboard shortcuts use the person's clipboard: a script saves and restores it.
+    Key {
+        keys: Vec<String>,
+        window: Option<String>,
+    },
+    /// One event of the left button at a point of the window, in logical pixels.
+    Mouse {
+        action: MouseAction,
+        x: u16,
+        y: u16,
+        window: Option<String>,
+    },
+    /// Draws the window at this scaling, as when it moves to a monitor set to it.
+    Dpi {
+        percent: u16,
+        window: Option<String>,
+    },
 }
 
 /// The column of the conflict chooser `answer` ticks before it presses the button.
@@ -155,6 +176,15 @@ pub enum Tick {
     /// The files that are already there.
     Destination,
     Both,
+}
+
+/// What the left mouse button does in a [`Request::Mouse`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MouseAction {
+    Down,
+    /// A move with the button held: a drag.
+    Move,
+    Up,
 }
 
 /// What `select` picks.
@@ -435,6 +465,25 @@ fn need<'a>(object: &'a Map<String, Value>, name: &str) -> Result<&'a str, Strin
     text_field(object, name)?.ok_or_else(|| format!("`{name}` is missing"))
 }
 
+/// The `window` a request is for: the name `state` lists it by.
+fn window_field(object: &Map<String, Value>) -> Result<Option<String>, String> {
+    let window = text_field(object, "window")?;
+    if let Some(window) = window {
+        check_shot_name(window)?;
+    }
+    Ok(window.map(str::to_owned))
+}
+
+/// A whole number from `least` to `most`.
+fn number(object: &Map<String, Value>, name: &str, least: u16, most: u16) -> Result<u16, String> {
+    object
+        .get(name)
+        .and_then(Value::as_u64)
+        .and_then(|value| u16::try_from(value).ok())
+        .filter(|value| (least..=most).contains(value))
+        .ok_or_else(|| format!("`{name}` is a whole number from {least} to {most}"))
+}
+
 fn parse_object(object: &Map<String, Value>, policy: &Policy) -> Result<Request, String> {
     let request = parse_command(object, policy)?;
     match object.get("main") {
@@ -576,6 +625,33 @@ fn parse_command(object: &Map<String, Value>, policy: &Policy) -> Result<Request
                 section: section.map(str::to_owned),
             }
         }
+        "key" => {
+            let keys = need(object, "keys")?;
+            check_text(keys, MAX_TEXT_CHARS, "`keys`")?;
+            let keys: Vec<String> = keys.split_whitespace().map(str::to_owned).collect();
+            if keys.is_empty() || !keys.iter().all(|key| gpui::Keystroke::parse(key).is_ok()) {
+                return Err("`keys` are keystrokes separated by spaces".into());
+            }
+            Request::Key {
+                keys,
+                window: window_field(object)?,
+            }
+        }
+        "mouse" => Request::Mouse {
+            action: match need(object, "action")? {
+                "down" => MouseAction::Down,
+                "move" => MouseAction::Move,
+                "up" => MouseAction::Up,
+                _ => return Err("`action` is down, move or up".into()),
+            },
+            x: number(object, "x", 0, u16::MAX)?,
+            y: number(object, "y", 0, u16::MAX)?,
+            window: window_field(object)?,
+        },
+        "dpi" => Request::Dpi {
+            percent: number(object, "percent", 100, 300)?,
+            window: window_field(object)?,
+        },
         other => return Err(format!("no command `{}`", clip(other))),
     })
 }
@@ -898,6 +974,12 @@ fn handle(cx: &mut App, request: Request) -> Outcome {
     {
         return other_window_shot(cx, name, wanted);
     }
+    if let Request::Key { window, .. }
+    | Request::Mouse { window, .. }
+    | Request::Dpi { window, .. } = &request
+    {
+        return input(cx, window.as_deref(), &request);
+    }
     let main = match wanted {
         Some(id) => crate::views::aux_window::main_windows(cx)
             .into_iter()
@@ -913,6 +995,130 @@ fn handle(cx: &mut App, request: Request) -> Outcome {
     })
     .unwrap_or_else(|_| Outcome::Failed("the window is closing".into()))
 }
+
+/// Input for the newest window of that name, or for the main window.
+fn input(cx: &mut App, wanted: Option<&str>, request: &Request) -> Outcome {
+    let handle: Option<gpui::AnyWindowHandle> = match wanted {
+        Some(wanted) => crate::views::aux_window::others(cx)
+            .into_iter()
+            .rev()
+            .find(|(_, key)| window_name(key) == wanted)
+            .map(|(handle, _)| handle.into()),
+        None => crate::active_workspace(cx).map(Into::into),
+    };
+    let Some(handle) = handle else {
+        return Outcome::Failed("that window is not open".into());
+    };
+    handle
+        .update(cx, |_, window, cx| send_input(request, window, cx))
+        .unwrap_or_else(|_| Outcome::Failed("the window is closing".into()))
+}
+
+fn send_input(request: &Request, window: &mut gpui::Window, cx: &mut App) -> Outcome {
+    match request {
+        Request::Key { keys, .. } => {
+            let mut handled = Vec::new();
+            for key in keys {
+                let Ok(keystroke) = gpui::Keystroke::parse(key) else {
+                    return Outcome::Failed("not a keystroke".into());
+                };
+                handled.push(window.dispatch_keystroke(keystroke, cx));
+            }
+            Outcome::Json(json!({ "handled": handled }))
+        }
+        &Request::Mouse { action, x, y, .. } => {
+            let Some(hwnd) = window_handle(window) else {
+                return Outcome::Failed("this window has no handle".into());
+            };
+            let scale = window.scale_factor();
+            // After this update: the window answers the message from inside the send.
+            cx.defer(move |_| send_mouse(hwnd, action, x, y, scale));
+            Outcome::Json(json!({ "queued": true }))
+        }
+        &Request::Dpi { percent, .. } => match window_handle(window) {
+            Some(hwnd) => {
+                cx.defer(move |_| set_dpi(hwnd, percent));
+                Outcome::Json(json!({ "queued": percent }))
+            }
+            None => Outcome::Failed("this window has no handle".into()),
+        },
+        _ => Outcome::Failed("not an input request".into()),
+    }
+}
+
+/// One left-button message, as Windows sends it, for the point at `x`, `y` in logical pixels.
+/// GPUI counts the clicks itself, from the time and place of the presses.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn send_mouse(hwnd: isize, action: MouseAction, x: u16, y: u16, scale: f32) {
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SendMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    };
+
+    /// `MK_LBUTTON`: the left button is held.
+    const HELD: usize = 1;
+    let hwnd = HWND(hwnd as *mut core::ffi::c_void);
+    let device = |logical: u16| (f32::from(logical) * scale).round() as u16;
+    let at =
+        isize::try_from(u32::from(device(x)) | (u32::from(device(y)) << 16)).unwrap_or_default();
+    let (message, held) = match action {
+        MouseAction::Down => (WM_LBUTTONDOWN, HELD),
+        MouseAction::Move => (WM_MOUSEMOVE, HELD),
+        MouseAction::Up => (WM_LBUTTONUP, 0),
+    };
+    // SAFETY: the handle is this process's window, on its own thread, and the message carries
+    // numbers only, no pointers.
+    unsafe {
+        SendMessageW(hwnd, message, Some(WPARAM(held)), Some(LPARAM(at)));
+    }
+}
+
+#[cfg(not(windows))]
+fn send_mouse(_hwnd: isize, _action: MouseAction, _x: u16, _y: u16, _scale: f32) {}
+
+/// Tells the window that its monitor is now at `percent`, keeping its place and logical size.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn set_dpi(hwnd: isize, percent: u16) {
+    use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SendMessageW, WM_DPICHANGED};
+
+    let hwnd = HWND(hwnd as *mut core::ffi::c_void);
+    let mut rect = RECT::default();
+    // SAFETY: the handle is this process's window, on its own thread; `rect` outlives the call.
+    if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
+        return;
+    }
+    // SAFETY: as above.
+    let old = i64::from(unsafe { GetDpiForWindow(hwnd) }.max(96));
+    let dpi = i64::from(percent) * 96 / 100;
+    let scaled = |from: i32, to: i32| {
+        let length = i64::from(to - from) * dpi / old;
+        from.saturating_add(i32::try_from(length).unwrap_or_default())
+    };
+    let wanted = RECT {
+        left: rect.left,
+        top: rect.top,
+        right: scaled(rect.left, rect.right),
+        bottom: scaled(rect.top, rect.bottom),
+    };
+    let both = (dpi as usize) | ((dpi as usize) << 16);
+    // SAFETY: WM_DPICHANGED takes a pointer to a RECT, read during the send, and `wanted` lives
+    // until it returns. The window is this process's, so the pointer is valid in it.
+    unsafe {
+        SendMessageW(
+            hwnd,
+            WM_DPICHANGED,
+            Some(WPARAM(both)),
+            Some(LPARAM(std::ptr::from_ref(&wanted) as isize)),
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn set_dpi(_hwnd: isize, _percent: u16) {}
 
 /// A shot of the newest window of the app other than a main one, by its name.
 fn other_window_shot(cx: &mut App, name: &str, wanted: &str) -> Outcome {
