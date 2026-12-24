@@ -88,6 +88,8 @@ Substring matching is the default because it is predictable. Fuzzy matching can 
 
 **Persistence.** Save the arrays as a flat, versioned file per volume, keyed by the volume's identity and a change marker (HFS+: write count and modification date from the volume header; APFS: transaction ID). On open, a matching marker means the saved index is mapped and used immediately; otherwise rebuild in the background while browsing works.
 
+**Saving a host drive's index (Y6 IX3, IX4).** The file is a base and a change log (`search/persist.rs`, `search/journal.rs`). A save appends what changed. A new base is written for a new index, or once the log passes a quarter of the base (and 4 MiB), at most once an hour per index (`state/index_save.rs`). The folder-size table is still written whole, at most 16 MiB an hour per drive (`state/saved_sizes.rs`). Budget: under 100 MB written in an hour with builds running.
+
 ## App
 
 - Virtualized lists only. A row is built from shared, immutable data for the visible range.

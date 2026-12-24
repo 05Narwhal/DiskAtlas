@@ -101,6 +101,9 @@ This release fixes faults in 26.1.0-beta that can lose data or show file names t
 - 3D models are drawn by a separate process, so a fault in the graphics driver does not take the app down.
 - A network share, disc or phone that stops answering is reported instead of leaving the app waiting.
 - Removable drives are not measured while "Network and removable drives" is off.
+- Disk Atlas writes far less to your disk. The saved search index of a drive is no longer rewritten whole every five
+  minutes: what changed is added to it. The saved folder sizes of a large drive are written less often. The first
+  start after updating builds each saved index once more.
 
 ### Fixed
 
@@ -174,8 +177,6 @@ Other fixes:
   `fsck.hfs` cannot always repair (it repaired 153 of 168 test cuts). The app says so before writing.
 - Linux RAID, LVM, ZFS, Storage Spaces and Fusion Drive support has been tried on test images only, not on
   real disks. Dynamic Disks were tried with images made by Windows Server 2003 R2 and 2008 R2.
-- Keeping the search index up to date can write several gigabytes an hour to the drive that holds Disk
-  Atlas's cache.
 - Hop has not been tried between two physical computers. Many small files send at about half the speed of
   a plain copy, and a retry within 15 seconds of a crashed sender is told the receiver is busy.
 - WIM files with solid (`.esd`) compression are not read.

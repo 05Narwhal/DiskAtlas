@@ -20,3 +20,8 @@ The targets are the lead's. If I2's measurements show one is wrong, change it he
 **After I2's measurements** (2026-12-24, `y5-progress/lane-p.md`):
 - **I4 also covers the saved folder sizes** (`state/saved_sizes.rs`): a 33 MB table rewritten every 5 minutes is 400 MB an hour, so the 100 MB target cannot hold with the index alone. The target stays.
 - **I5's real load is larger than its "Done when":** a refresh lists about 100 to 200 folders, not 3. Keep the 3-folder target and measure 200 changed folders as well.
+
+**Decided in I4** (2026-12-24):
+- **A new base** of a saved index is written for a new index, or once its change log passes a quarter of the base (and 4 MiB), at most once an hour per index. A log that could not be used waits for that hour too.
+- **The folder-size table is still written whole,** but at most 16 MiB an hour per drive (33 MB: every two hours), judged by the file's age. The saved numbers only fill the columns until the walk after the start has corrected them. A change log for the table was not built.
+- **One instance writes an index folder** (`index/writer.lock`); another reads and writes no index.
