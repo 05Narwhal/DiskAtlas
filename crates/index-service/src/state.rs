@@ -81,6 +81,23 @@ pub struct Batch {
     pub shifted: Vec<Shifted>,
 }
 
+/// Takes one journal record into `open`, the folders whose permissions changed
+/// and whose last handle is not closed yet.
+pub fn note_permissions(
+    open: &mut HashSet<u128>,
+    frn: u128,
+    dir: bool,
+    deleted: bool,
+    security: bool,
+    closed: bool,
+) {
+    if deleted || closed {
+        open.remove(&frn);
+    } else if dir && security {
+        open.insert(frn);
+    }
+}
+
 /// One volume's tree and journal position. Changed only under the write lock.
 #[derive(Debug)]
 pub struct VolumeState {
@@ -126,6 +143,12 @@ impl VolumeState {
         }
     }
 
+    /// Takes over the folders whose permission change was already open when
+    /// the volume was read (see [`note_permissions`]).
+    pub fn watch(&mut self, folders: HashSet<u128>) {
+        self.unsettled.extend(folders);
+    }
+
     /// The journal id clients hold a position in. It changes when something
     /// changed that the log cannot tell, so that they take a new snapshot.
     pub fn position_id(&self) -> u64 {
@@ -168,11 +191,14 @@ impl VolumeState {
         } in changes
         {
             let frn = record.frn;
-            if record.deleted || closed {
-                self.unsettled.remove(&frn);
-            } else if record.dir && security {
-                self.unsettled.insert(frn);
-            }
+            note_permissions(
+                &mut self.unsettled,
+                frn,
+                record.dir,
+                record.deleted,
+                security,
+                closed,
+            );
             if read.contains_key(&frn) {
                 named.insert(frn);
             }

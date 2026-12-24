@@ -16,6 +16,7 @@ $install = Join-Path $env:ProgramFiles 'DiskAtlas-y5y-test'
 $data = Join-Path $env:ProgramData 'DiskAtlas'
 $serviceLog = Join-Path $data 'logs\index-service.log'
 $tree = Join-Path $Work 'tree'
+$held = Join-Path $Work 'held'
 $out = Join-Path $Work 'ej1-live.log'
 $script:failed = 0
 
@@ -70,6 +71,13 @@ function Remove-Tree {
     if (Test-Path -LiteralPath $tree) {
         icacls.exe $tree /reset /T /C /Q | Out-Null
         Remove-Item -LiteralPath $tree -Recurse -Force
+    }
+}
+
+function Remove-Held {
+    if (Test-Path -LiteralPath $held) {
+        icacls.exe $held /reset /T /C /Q | Out-Null
+        Remove-Item -LiteralPath $held -Recurse -Force
     }
 }
 
@@ -135,10 +143,26 @@ try {
 
     Wait-Indexed
 
+    # A folder held open across the reinstall: its permissions change before it (the journal says so) and
+    # after it (NTFS writes nothing more while the handle stays), which takes the limited account out.
+    Remove-Held
+    New-Item -ItemType Directory -Force -Path $held | Out-Null
+    Set-Content -LiteralPath (Join-Path $held 'held-name.txt') -Value 'x'
+    $watcher = [IO.FileSystemWatcher]::new($held)
+    $watcher.EnableRaisingEvents = $true
+    icacls.exe $held /grant '*S-1-5-32-546:(RX)' | Out-Null
+
     # Installing over a running service, as an update does: stop, change, start again.
     foreach ($line in @(Get-Content -LiteralPath $serviceLog -ErrorAction SilentlyContinue)) { Write-Line "  $line" }
     Invoke-Step 'install again over the running service' $indexExe @('install') 60
     Wait-Indexed
+
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    icacls.exe $held /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' "*${me}:(OI)(CI)F" | Out-Null
+    Start-Sleep -Seconds 8
+    $env:PROBE_PASSWORD = $password
+    Invoke-Step "probe as $user after a change to a held folder" $probeExe @('--user', $user, $Work.Substring(0, 1)) 900
+    $watcher.Dispose()
 
     foreach ($dir in $Work.Substring(0, 3), (Split-Path $Work), $Work) {
         icacls.exe $dir | ForEach-Object { Write-Line "  $_" }
@@ -176,6 +200,8 @@ finally {
         try { Remove-Item -LiteralPath $install -Recurse -Force } catch { Start-Sleep -Seconds 1 }
     }
     try { Remove-Tree } catch { Write-Line "could not remove the tree: $($_.Exception.Message)" }
+    if ($watcher) { $watcher.Dispose() }
+    try { Remove-Held } catch { Write-Line "could not remove the held folder: $($_.Exception.Message)" }
     if (-not $dataExisted -and (Test-Path -LiteralPath $data)) {
         try { Remove-Item -LiteralPath $data -Recurse -Force }
         catch { Write-Line "could not remove ${data}: $($_.Exception.Message)" }

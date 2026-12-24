@@ -18,7 +18,7 @@
 //! the change journal and applies it.
 #![allow(unsafe_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,7 +32,7 @@ use disk_atlas_lib::usn::{UsnError, UsnTree, Volume};
 use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
 
 use crate::access::{DirAcls, is_metafile};
-use crate::state::{Change, Service, VolumeState};
+use crate::state::{Change, Service, VolumeState, note_permissions};
 use crate::winacl::Descriptors;
 
 /// `FILE_ATTRIBUTE_HIDDEN`.
@@ -276,6 +276,27 @@ fn load_acls(
     Ok((acls, groups.len()))
 }
 
+/// The folders with a permission change that the journal has not seen closed.
+/// NTFS names a reason once until the last close, so a further change to such
+/// a folder writes nothing: when the first one was made before the volume was
+/// read, only this says the folder must be watched.
+fn open_permission_changes(vol: &Volume, stop: &AtomicBool) -> Result<HashSet<u128>, UsnError> {
+    let info = vol.query()?;
+    let mut open = HashSet::new();
+    vol.read_changes(info.journal_id, info.first_usn, stop, &mut |rec| {
+        note_permissions(
+            &mut open,
+            rec.frn,
+            rec.is_dir(),
+            rec.is_delete(),
+            rec.reason & REASON_SECURITY_CHANGE != 0,
+            rec.reason & REASON_CLOSE != 0,
+        );
+        Ok(())
+    })?;
+    Ok(open)
+}
+
 /// Applies what the journal holds past the state's position. The descriptors
 /// are read before the lock is taken for writing, so no client is told about a
 /// folder's contents before its permissions are known. Only the caller's thread
@@ -358,20 +379,21 @@ fn run_volume(drive: char, service: &Service, stop: &AtomicBool) -> Next {
     if stop.load(Ordering::SeqCst) {
         return Next::Done;
     }
+    let open = match open_permission_changes(&vol, stop) {
+        Ok(open) => open,
+        Err(e) => return classify(drive, "read journal", &e),
+    };
     log(&format!(
         "{drive}: indexed {} entries in {listed:.1?}, {} of {count} folder permissions \
-         ({ids} security ids) in {:.1?}",
+         ({ids} security ids, {} still open) in {:.1?}",
         tree.len(),
         acls.len(),
+        open.len(),
         started.elapsed().saturating_sub(listed)
     ));
-    let state = RwLock::new(VolumeState::new(
-        root,
-        info.journal_id,
-        info.next_usn,
-        tree,
-        acls,
-    ));
+    let mut state = VolumeState::new(root, info.journal_id, info.next_usn, tree, acls);
+    state.watch(open);
+    let state = RwLock::new(state);
     // What changed while the volume was read is applied before anyone is
     // served: a folder closed meanwhile is not served as it was.
     if let Err(e) = catch_up(&vol, &reader, &state, stop) {

@@ -325,7 +325,7 @@ fn build_changes(
 
 #[cfg(test)]
 pub mod tests {
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use std::io::Cursor;
 
     use disk_atlas_lib::usn::UsnTree;
@@ -335,7 +335,7 @@ pub mod tests {
 
     use super::*;
     use crate::access::DirAcls;
-    use crate::state::Change;
+    use crate::state::{Change, note_permissions};
 
     /// Requests are read from `input`; replies are collected in `output`.
     struct Duplex {
@@ -632,6 +632,29 @@ pub mod tests {
         // The close record ends the watching.
         open(1600, true, b"closed");
         assert!(volume.read().unwrap().stale_folders(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_change_that_was_open_before_the_volume_was_read_is_still_watched() {
+        let mut open = HashSet::new();
+        // `public` changed and stays held; `nested` was closed again.
+        for (frn, closed) in [(100, false), (201, false), (201, true)] {
+            note_permissions(&mut open, frn, true, false, true, closed);
+        }
+        assert_eq!(open, HashSet::from([100]));
+        let service = service();
+        let volume = service.get('C').unwrap();
+        volume.write().unwrap().watch(open);
+        // No record names the next change; the poll reads the folder anyway.
+        let mut st = volume.write().unwrap();
+        assert_eq!(st.stale_folders(&[]), [100]);
+        let read = HashMap::from([(100u128, Some(b"closed".to_vec()))]);
+        st.apply(1000, Vec::new(), &read).unwrap();
+        drop(st);
+        assert_eq!(
+            records(&LIMITED, &service, ask(1000)),
+            Err(ERR_NEED_SNAPSHOT)
+        );
     }
 
     #[test]
