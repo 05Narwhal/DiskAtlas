@@ -694,3 +694,12 @@ The supervisor ended the session at the account limit. No HANDOFF or LANE-DONE: 
 - (missing, from L11, owner L13) clicking the row of the volume already shown does nothing while its disk page is up.
 - (cleanup at hand-off) `X:\disk-atlas-testing\y5-l\f2fs\orphan\` (cuts about 16 GB), WSL `~/y5l-f2fs/orphan`,
   `~/y5l-fuzz/target-f2fs`, `~/y5l-l13`.
+
+## L13 (2026-12-24, session 2): in progress
+
+- ext pending fast commits (`atlas-ext-y5l`, `y5-l`, not yet in `main`): the `reuse` attribute difference is **not a
+  bug**. `d/a` (with `user.color`) was deleted and `d/r3` took its inode 15: the Linux replay leaks it (L8), our reader
+  and writer do not. Docs written; full suite 140 passed; `ext_write` fuzz 601 s with `fc1`/`fcr` seeds (30 700 runs,
+  cov 8445) no crash; 8 Linux images cut in our recovery (`ext\fc\cuts13.sh`), each with only the torn-superblock
+  refusal. Remaining before the merge (advisor): Linux's own replay (`e2fsck -E journal_only`, kernel) of the cut
+  images; pending fast commits together with orphans; jbd2 revoke and re-journal in one transaction.
