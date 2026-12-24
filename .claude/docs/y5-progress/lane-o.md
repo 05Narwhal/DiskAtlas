@@ -33,5 +33,7 @@ Alt+Enter shows the file, so this is the pipe, not the app. A test script that o
 Drive script: `X:\disk-atlas-testing\profiles\y5-o-drive.ps1`. `Cargo.lock` has one uncommitted `md-5`
 line from the sibling repo, not from BG1.
 
+**Flaky test seen (not from BG1, file untouched here).** `state::sources::tests::a_volume_of_an_unfinished_format_read_through_windows_takes_the_hosts_format_name` failed in one full run of three: tests calling `swapped_to_windows("Data", one mount)` share one temp folder, and each removes it when done (`sources.rs:5625`). The other two full runs: 1642 passed, 28 ignored.
+
 ## Open
-missing: the name bar question `e12241105376cd` -> manager / Julian; a real mouse drag in both previews -> Julian's check list
+missing: the name bar question `e12241105376cd` -> manager / Julian; a real mouse drag in both previews -> Julian's check list; the flaky `sources.rs` test above -> manager
