@@ -2512,6 +2512,7 @@ dependencies = [
  "anyhow",
  "async-channel 2.5.0",
  "atlas-apfs",
+ "atlas-btrfs",
  "atlas-cramfs",
  "atlas-ext",
  "atlas-fat",

@@ -14,12 +14,13 @@
 // See the LICENSE file for the full license text.
 
 //! Storage layers under filesystems (Y5 V1 and W4): the members of multi-device sets (Linux MD
-//! RAID, LVM2, ZFS, Windows Dynamic Disks, Storage Spaces and the two kinds of Fusion Drive) and
-//! putting them together. A ZFS pool is only described: its datasets are not read.
+//! RAID, LVM2, ZFS, Btrfs over several devices, Windows Dynamic Disks, Storage Spaces and the two
+//! kinds of Fusion Drive) and putting them together. A ZFS pool is only described: its datasets are
+//! not read.
 //!
 //! A layer makes one assembled disk (MD), several named volumes each a disk
 //! of its own (LVM, Dynamic Disks, the spaces of a pool), or the mounted filesystems of a
-//! container that spans devices (Fusion Drive).
+//! container that spans devices (Fusion Drive, Btrfs).
 //!
 //! Each layer's parser is its own `atlas-*` crate; this module is the adapter between them and the
 //! app. Looking for members comes **before** reading a partition map or probing a filesystem: a
@@ -33,6 +34,7 @@
 //! areas). A write reaches the volume's own extents and the layer's metadata is never changed.
 //! A member on its own is never written.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::error::{Error, Result};
@@ -58,6 +60,8 @@ pub enum LayerKind {
     ApfsFusion,
     /// A ZFS pool, described but not read.
     Zfs,
+    /// A Btrfs filesystem over several devices.
+    Btrfs,
 }
 
 impl LayerKind {
@@ -72,6 +76,7 @@ impl LayerKind {
             Self::CoreStorage => "corestorage",
             Self::ApfsFusion => "fusion",
             Self::Zfs => "zfs",
+            Self::Btrfs => "btrfs",
         }
     }
 
@@ -86,6 +91,8 @@ impl LayerKind {
             // Not "APFS" or "Core Storage": those names offer writing.
             Self::CoreStorage | Self::ApfsFusion => "Fusion Drive",
             Self::Zfs => "ZFS",
+            // Not "Btrfs", which offers writing.
+            Self::Btrfs => "Btrfs device",
         }
     }
 
@@ -129,6 +136,8 @@ pub enum Member {
     ApfsFusion(FusionHalf),
     /// A device of a ZFS pool.
     Zfs(Box<atlas_zfs::Member>),
+    /// A device of a Btrfs filesystem that has several.
+    Btrfs(atlas_btrfs::Member),
 }
 
 /// A physical volume of a Core Storage group over several disks.
@@ -169,6 +178,7 @@ impl Member {
             // A spare or cache device may name no pool.
             Self::Zfs(member) if member.pool_guid == 0 => return None,
             Self::Zfs(member) => member.pool_guid.to_string(),
+            Self::Btrfs(member) => hex(&member.fsid),
         };
         Some(SetKey {
             kind: self.kind(),
@@ -187,6 +197,7 @@ impl Member {
             Self::CoreStorage(_) => LayerKind::CoreStorage,
             Self::ApfsFusion(_) => LayerKind::ApfsFusion,
             Self::Zfs(_) => LayerKind::Zfs,
+            Self::Btrfs(_) => LayerKind::Btrfs,
         }
     }
 
@@ -202,6 +213,7 @@ impl Member {
             Self::Lvm(member) => &member.vg_name,
             Self::Ldm(member) => &member.group_name,
             Self::Zfs(member) => &member.pool_name,
+            Self::Btrfs(member) => &member.label,
             Self::Spaces(_) | Self::CoreStorage(_) | Self::ApfsFusion(_) => "",
         }
     }
@@ -216,6 +228,7 @@ impl Member {
             Self::Spaces(_) => "Storage Spaces",
             Self::CoreStorage(_) | Self::ApfsFusion(_) => "Fusion Drive",
             Self::Zfs(_) => "ZFS pool",
+            Self::Btrfs(_) => "Btrfs",
         }
     }
 
@@ -230,7 +243,8 @@ impl Member {
             | Self::Spaces(_)
             | Self::CoreStorage(_)
             | Self::ApfsFusion(_)
-            | Self::Zfs(_) => 0,
+            | Self::Zfs(_)
+            | Self::Btrfs(_) => 0,
         }
     }
 
@@ -264,6 +278,10 @@ impl Member {
             Self::Zfs(member) => format!(
                 "{}/{}/{}/{:?}",
                 member.pool_guid, member.guid, member.txg, member.state
+            ),
+            Self::Btrfs(member) => format!(
+                "{}/{}/{}",
+                member.devid, member.num_devices, member.generation
             ),
         }
     }
@@ -307,10 +325,32 @@ pub fn probe(source: &Arc<dyn BlockSource>) -> Result<Option<Member>> {
     {
         return Ok(Some(Member::Zfs(Box::new(member))));
     }
+    if let Some(member) = probe_btrfs(bytes)? {
+        return Ok(Some(Member::Btrfs(member)));
+    }
     if let Some(member) = probe_core_storage(source)? {
         return Ok(Some(Member::CoreStorage(member)));
     }
     Ok(atlas_apfs::fusion_set(bytes)?.map(|set| Member::ApfsFusion(FusionHalf { set })))
+}
+
+/// A device of a Btrfs filesystem that has several: one alone is not the volume. A filesystem on
+/// one device is not a set.
+fn probe_btrfs(bytes: &dyn BlockSource) -> Result<Option<atlas_btrfs::Member>> {
+    // Only where the superblock has its magic: the reader also looks for the copies far into
+    // the device.
+    if !matches!(
+        crate::fs::probe::probe(bytes),
+        Ok(crate::fs::probe::Content::Btrfs)
+    ) {
+        return Ok(None);
+    }
+    match atlas_btrfs::probe_member(bytes) {
+        Ok(member) if member.num_devices > 1 => Ok(Some(member)),
+        Err(error @ (Error::Io { .. } | Error::AccessDenied { .. })) => Err(error),
+        // Mounting it where it lies says what is wrong with it.
+        _ => Ok(None),
+    }
 }
 
 /// Whether ZFS labels still say what a device is. ZFS leaves the first 8 KiB of a device alone,
@@ -390,7 +430,9 @@ pub fn probe_whole(
         // A dynamic disk and a pool member have a partition map by nature, and a disk with a
         // map does not start with a Core Storage or APFS superblock.
         LayerKind::Ldm | LayerKind::Spaces => false,
-        LayerKind::CoreStorage | LayerKind::ApfsFusion => !map.partitions.is_empty(),
+        LayerKind::CoreStorage | LayerKind::ApfsFusion | LayerKind::Btrfs => {
+            !map.partitions.is_empty()
+        }
     });
     Ok((!covered).then_some(member))
 }
@@ -420,6 +462,8 @@ pub struct Set {
     pub slots: u32,
     /// Members that are there and in step.
     pub present: u32,
+    /// Members that are there but behind the others (Btrfs): they missed writes.
+    pub stale: u32,
     /// Complete, degraded or unreadable.
     pub state: SetState,
     /// The assembled disk, when the layer makes one (MD) and it reads. It may carry a partition
@@ -544,6 +588,7 @@ fn md_set(key: SetKey, name: String, array: atlas_raid::Array) -> Set {
         level: array.level.label(),
         slots: array.slots,
         present: array.present,
+        stale: 0,
         state,
         source: array.source,
         volumes: Vec::new(),
@@ -583,6 +628,7 @@ fn lvm_set(key: SetKey, group: atlas_lvm::VolumeGroup) -> Set {
         level: "LVM",
         slots: group.pvs,
         present: group.present,
+        stale: 0,
         state,
         source: None,
         volumes,
@@ -620,6 +666,7 @@ fn ldm_set(key: SetKey, given: usize, group: atlas_ldm::DiskGroup) -> Set {
         level: "Dynamic Disks",
         slots: count(given.saturating_add(group.missing.len())),
         present: count(given),
+        stale: 0,
         state,
         source: None,
         volumes,
@@ -666,6 +713,7 @@ fn spaces_set(key: SetKey, sources: Vec<Arc<dyn BlockSource>>) -> Result<Set> {
         level: "Storage Spaces",
         slots,
         present,
+        stale: 0,
         state: if degraded {
             SetState::Degraded
         } else {
@@ -680,6 +728,79 @@ fn spaces_set(key: SetKey, sources: Vec<Arc<dyn BlockSource>>) -> Result<Set> {
     })
 }
 
+/// A Btrfs filesystem over several devices. It is one volume, mounted by its own reader from
+/// all of them: a missing device leaves what the others hold readable.
+fn btrfs_set(key: SetKey, members: &[(Member, Arc<dyn BlockSource>)]) -> Result<Set> {
+    // The newest superblock speaks for the filesystem.
+    let newest = members
+        .iter()
+        .filter_map(|(member, _)| match member {
+            Member::Btrfs(member) => Some(member),
+            _ => None,
+        })
+        .max_by_key(|member| member.generation)
+        .ok_or_else(|| Error::unsupported("a set with no members"))?;
+    // An image of a device listed beside the device itself is the same device: the newest of
+    // the copies is read.
+    let mut devices: BTreeMap<u64, (u64, &Arc<dyn BlockSource>)> = BTreeMap::new();
+    for (member, source) in members {
+        if let Member::Btrfs(member) = member {
+            let have = devices
+                .entry(member.devid)
+                .or_insert((member.generation, source));
+            if member.generation > have.0 {
+                *have = (member.generation, source);
+            }
+        }
+    }
+    let given = count(devices.len());
+    let sources = devices
+        .into_values()
+        .map(|(_, source)| Arc::clone(source))
+        .collect();
+    let name = newest.label.clone();
+    let slots = u32::try_from(newest.num_devices).unwrap_or(u32::MAX);
+    let set = |present, stale, state, containers| Set {
+        key,
+        name: name.clone(),
+        level: "Btrfs",
+        slots,
+        present,
+        stale,
+        state,
+        source: None,
+        volumes: Vec::new(),
+        containers,
+        target: None,
+        read_only: None,
+        about: None,
+    };
+    Ok(match atlas_btrfs::mount_devices(sources) {
+        Ok(volume) => {
+            let devices = volume.devices();
+            let stale = count(devices.stale.len());
+            let present = count(devices.open.len()).saturating_sub(stale);
+            let state = if devices.is_complete() {
+                SetState::Complete
+            } else {
+                SetState::Degraded
+            };
+            let mounted = ContainerVolume::new(
+                name.clone(),
+                None,
+                crate::fs::VolumeState::Ready(Arc::new(volume)),
+            );
+            set(present, stale, state, vec![mounted])
+        }
+        Err(error) => set(
+            given,
+            0,
+            SetState::Unreadable(error.to_string()),
+            Vec::new(),
+        ),
+    })
+}
+
 /// A set that spans a Fusion Drive: its filesystems are mounted by the reader of its format.
 fn fusion_set_of(key: SetKey, slots: u32, given: u32, containers: Vec<ContainerVolume>) -> Set {
     Set {
@@ -688,6 +809,7 @@ fn fusion_set_of(key: SetKey, slots: u32, given: u32, containers: Vec<ContainerV
         level: "Fusion Drive",
         slots,
         present: given.min(slots),
+        stale: 0,
         state: if given < slots {
             SetState::Degraded
         } else {
@@ -722,6 +844,7 @@ fn zfs_set(key: SetKey, pool: &atlas_zfs::Pool) -> Set {
         level: "ZFS pool",
         slots: pool.devices,
         present: pool.present,
+        stale: 0,
         state,
         source: None,
         volumes: Vec::new(),
@@ -851,6 +974,7 @@ pub fn assemble(members: &[(Member, Arc<dyn BlockSource>)]) -> Result<Set> {
                 .collect();
             Ok(zfs_set(key, &atlas_zfs::assemble(&devices)?))
         }
+        LayerKind::Btrfs => btrfs_set(key, members),
         LayerKind::ApfsFusion => match members {
             [(_, one), (_, other)] => {
                 let volumes = atlas_apfs::mount_fusion(Arc::clone(one), Arc::clone(other))?;

@@ -2861,18 +2861,18 @@ impl Sidebar {
                         cx,
                     )),
             )
-            // An iPhone seen only through WPD: what it shows and what to install for the rest.
+            // A set with members missing or out of date, or an iPhone seen only through WPD. Cut
+            // by `end_label`: GPUI's own `truncate` shows only the ellipsis here.
             .children(sources.disk_hint(disk).map(|hint| {
-                let full = hint.clone();
                 div()
-                    .id(("sidebar-disk-hint", index))
                     .pl(metrics::MENU_CHECK_WIDTH)
                     .min_w_0()
-                    .truncate()
                     .text_size(text::SMALL.size)
                     .text_color(colors.ink3)
-                    .child(hint)
-                    .tooltip(move |_, cx| tooltip(full.clone(), cx))
+                    .child(crate::components::middle_text::end_label(
+                        ("sidebar-disk-hint", index),
+                        hint,
+                    ))
             }))
             .child(usage_bar(&bar_segments(&parts, disk.size), colors))
     }

@@ -35,6 +35,9 @@ use disk_atlas_lib::ipc::HelperSession;
 /// What a volume with a realtime section needs, and what was picked for it.
 pub(super) struct Realtime {
     pub(super) volume: SourceId,
+    /// The bytes the volume is read from when they are not the disk's own: an unlocked
+    /// volume's decrypted bytes.
+    pub(super) data: Option<Arc<dyn BlockSource>>,
     /// Bytes the realtime section takes on its device.
     pub(super) bytes: u64,
     /// The volume in use as the device.
@@ -69,6 +72,33 @@ fn open_volume(
 }
 
 impl Sources {
+    /// Records that the volume `id` (`label`) keeps files on a realtime device of `bytes` bytes,
+    /// and says so. `data` is what it is read from when that is not the disk's own bytes.
+    pub(super) fn need_realtime(
+        &mut self,
+        id: SourceId,
+        data: Option<Arc<dyn BlockSource>>,
+        bytes: u64,
+        label: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        self.realtime.retain(|need| need.volume != id);
+        self.realtime.push(Realtime {
+            volume: id,
+            data,
+            bytes,
+            device: None,
+            request: 0,
+        });
+        cx.emit(SourcesEvent::Notice {
+            text: format!(
+                "Some files of \u{201c}{label}\u{201d} are on another device: right-click it, \
+                 Realtime device."
+            ),
+            failed: false,
+        });
+    }
+
     /// What the menu of `id` offers for its realtime device; `None` for a volume without a
     /// realtime section.
     pub fn realtime_offer(&self, id: SourceId) -> Option<RealtimeOffer> {
@@ -114,13 +144,17 @@ impl Sources {
         };
         need.request = need.request.wrapping_add(1);
         let request = need.request;
+        let unlocked = need.data.clone();
         let helper = DeviceAccess::live_session(cx);
         let cache = Arc::clone(&self.cache);
         cx.spawn(async move |this, cx| {
             let opened = cx
                 .background_executor()
                 .spawn(async move {
-                    let data = open_volume(&data, helper.clone(), &cache)?;
+                    let data = match unlocked {
+                        Some(data) => data,
+                        None => open_volume(&data, helper.clone(), &cache)?,
+                    };
                     let realtime = open_volume(&realtime, helper, &cache)?;
                     let fs = xfs::mount_with_realtime(data, Some(realtime))?;
                     Ok::<Arc<dyn FileSystem>, Error>(Arc::new(fs))
@@ -293,5 +327,75 @@ mod tests {
         });
         // The readers hold the files open on Windows: the folder goes when they do.
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A locked volume that is XFS with a realtime section once open.
+    struct Opened;
+
+    impl disk_atlas_lib::fs::LockedVolume for Opened {
+        fn hint(&self) -> Option<String> {
+            None
+        }
+
+        fn unlock(&self, _: &str) -> EngineResult<Arc<dyn FileSystem>> {
+            Err(Error::WrongPassword)
+        }
+    }
+
+    /// The realtime files of an unlocked volume are read from its decrypted bytes, not from the
+    /// disk under it, and locking it again drops them.
+    #[gpui::test]
+    fn an_unlocked_volume_reads_its_realtime_files_from_the_decrypted_bytes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = std::env::temp_dir().join(format!("disk-atlas-rt-sealed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (data, device) = realtime_images();
+        let device = on_disk(&dir, "rt.img", &device);
+        // What lies on the disk is ciphertext.
+        let sealed = dir.join("sealed.img");
+        std::fs::write(&sealed, vec![0x5a; 1 << 20]).unwrap();
+
+        let sources = cx.new(Sources::new);
+        for path in [&sealed, &device] {
+            sources.update(cx, |sources, cx| sources.open_image(path.clone(), cx));
+            cx.run_until_parked();
+        }
+        let (volume, picked) = cx.update(|cx| {
+            let sources = sources.read(cx);
+            let named = |name: &str| {
+                sources
+                    .items()
+                    .iter()
+                    .find(|source| source.label.as_ref() == name)
+                    .map(|source| source.id)
+                    .expect(name)
+            };
+            (named("sealed.img"), named("rt.img"))
+        });
+        sources.update(cx, |sources, cx| {
+            let used: Arc<dyn disk_atlas_lib::fs::LockedVolume> = Arc::new(Opened);
+            sources.locked.push((volume, Arc::clone(&used)));
+            let data: Arc<dyn BlockSource> = data;
+            let fs = xfs::mount(Arc::clone(&data)).unwrap();
+            let bytes = fs.realtime_bytes().expect("a realtime section");
+            let opened = disk_atlas_lib::fs::probe::Unlocked::Realtime {
+                fs: Arc::new(fs),
+                data,
+                bytes,
+            };
+            sources.finish_unlock(volume, Ok(opened), used, cx);
+            assert!(sources.realtime_offer(volume).is_some());
+            sources.use_realtime_device(volume, picked, cx);
+        });
+        cx.run_until_parked();
+        sources.update(cx, |sources, cx| {
+            let fs = &sources.source(volume).unwrap().fs;
+            assert_eq!(small(fs).unwrap(), b"hello realtime\n");
+            sources.relock(volume, cx);
+            assert_eq!(sources.realtime_offer(volume), None);
+        });
+        drop(sources);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

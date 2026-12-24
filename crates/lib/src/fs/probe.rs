@@ -389,6 +389,16 @@ pub enum Unlocked {
     /// A member of a RAID, LVM or other set (LVM inside LUKS is how Ubuntu and Debian encrypt a
     /// disk), with the decrypted bytes it is read from.
     Member(Box<crate::layer::Member>, Arc<dyn BlockSource>),
+    /// An XFS filesystem that keeps files on a realtime device of `bytes` bytes, which is mounted
+    /// again with that device once it is picked, from the decrypted bytes `data`.
+    Realtime {
+        /// The filesystem without its realtime device.
+        fs: Arc<dyn FileSystem>,
+        /// The decrypted bytes it is read from.
+        data: Arc<dyn BlockSource>,
+        /// The size of its realtime section.
+        bytes: u64,
+    },
 }
 
 /// Unlocks `locked` with `password` and says what is inside. Blocking; fails as
@@ -398,10 +408,24 @@ pub fn unlock(locked: &dyn LockedVolume, password: &str) -> Result<Unlocked> {
         return locked.unlock(password).map(Unlocked::Volume);
     };
     let payload = payload?;
-    if matches!(probe(&*payload)?, Content::Unknown | Content::Empty)
+    let content = probe(&*payload)?;
+    // A device of a Btrfs filesystem over several reads as Btrfs.
+    if matches!(content, Content::Unknown | Content::Empty | Content::Btrfs)
         && let Ok(Some(member)) = crate::layer::probe(&payload)
+        && (content != Content::Btrfs || matches!(member, crate::layer::Member::Btrfs(_)))
     {
         return Ok(Unlocked::Member(Box::new(member), payload));
+    }
+    if content == Content::Xfs {
+        let fs = crate::fs::xfs::mount(Arc::clone(&payload))?;
+        return Ok(match fs.realtime_bytes() {
+            Some(bytes) => Unlocked::Realtime {
+                fs: Arc::new(fs),
+                data: payload,
+                bytes,
+            },
+            None => Unlocked::Volume(Arc::new(fs)),
+        });
     }
     // Only LUKS gives out its bytes so far.
     mount_unlocked(payload, "LUKS").map(Unlocked::Volume)
@@ -945,5 +969,36 @@ mod tests {
     #[test]
     fn probe_passes_io_errors_through() {
         assert!(matches!(probe(&Failing), Err(Error::Io { .. })));
+    }
+
+    /// A locked volume whose decrypted bytes are these.
+    struct Holds(Arc<dyn BlockSource>);
+
+    impl LockedVolume for Holds {
+        fn hint(&self) -> Option<String> {
+            None
+        }
+
+        fn unlock(&self, _: &str) -> Result<Arc<dyn FileSystem>> {
+            Err(Error::WrongPassword)
+        }
+
+        fn unlock_payload(&self, _: &str) -> Option<Result<Arc<dyn BlockSource>>> {
+            Some(Ok(Arc::clone(&self.0)))
+        }
+    }
+
+    #[test]
+    fn an_unlocked_volume_keeps_what_a_second_device_will_need() {
+        // A device of a Btrfs volume of two is a member; one on its own is a volume.
+        let member = unlock(&Holds(atlas_btrfs::test_image::multi("raid1", 1)), "").unwrap();
+        assert!(matches!(member, Unlocked::Member(member, _)
+            if member.kind() == crate::layer::LayerKind::Btrfs));
+        let alone = unlock(&Holds(atlas_btrfs::test_image::load("tiny")), "").unwrap();
+        assert!(matches!(alone, Unlocked::Volume(_)));
+        // XFS with a realtime section keeps its decrypted bytes and the section's size.
+        let (data, _) = atlas_xfs::test_image::realtime_images();
+        let opened = unlock(&Holds(data), "").unwrap();
+        assert!(matches!(opened, Unlocked::Realtime { bytes, .. } if bytes > 0));
     }
 }

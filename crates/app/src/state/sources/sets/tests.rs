@@ -92,6 +92,7 @@ fn a_set_nested_too_deep_is_not_put_together() {
         state: SetState::Complete,
         present: 2,
         slots: 2,
+        stale: 0,
         signature: String::new(),
         origins: Vec::new(),
         depth,
@@ -127,6 +128,7 @@ fn sets_and_members_are_described_in_words() {
         state: SetState::Degraded,
         present,
         slots: 2,
+        stale: 0,
         signature: String::new(),
         origins: Vec::new(),
         depth: 1,
@@ -575,4 +577,56 @@ fn a_set_on_an_unlocked_volume_is_opened_only_with_the_password() {
     let (target, _) = target_in(&set, 0).expect("a volume at the start");
     assert!(target.sealed());
     assert!(target.open_read().is_err() && target.open_writable().is_err());
+}
+
+/// A device of the kernel-made Btrfs volume of two devices that keeps both copies of everything.
+fn btrfs(devid: usize) -> MemberAt {
+    let source: Arc<dyn BlockSource> = atlas_btrfs::test_image::multi("raid1", devid);
+    (layer::probe(&source).unwrap().expect("a member"), source, 0)
+}
+
+#[test]
+fn btrfs_devices_make_one_volume_that_says_what_is_missing_or_behind() {
+    // A filesystem on one device is no set.
+    let alone: Arc<dyn BlockSource> = atlas_btrfs::test_image::load("tiny");
+    assert!(layer::probe(&alone).unwrap().is_none());
+    let disks = [
+        disk(1, SourceGroup::DiskImages, None),
+        disk(2, SourceGroup::DiskImages, None),
+    ];
+    let mut members = HashMap::new();
+    members.insert(DiskId(1), vec![btrfs(1)]);
+    members.insert(DiskId(2), vec![btrfs(2)]);
+    let wanted = wanted_sets(&members, &disks);
+    assert_eq!(wanted.len(), 1);
+    let (prepared, mut set) = scan_set(&wanted[0], &no_cache());
+    assert_eq!(prepared.found.label, "raid1 (Btrfs)");
+    assert_eq!((set.present, set.stale, set.slots), (2, 0, 2));
+    assert_eq!(missing_text(&set), None);
+    let [row] = prepared.volumes.as_slice() else {
+        panic!("one volume, got {}", prepared.volumes.len());
+    };
+    assert_eq!(
+        (row.plan.label.as_str(), row.plan.format),
+        ("raid1", "Btrfs")
+    );
+    assert!(row.fs.is_some() && row.availability.is_browsable());
+    assert!(write_in(&set, 0, Some("Btrfs"), false).is_err());
+
+    // Behind rather than missing is said as such.
+    (set.present, set.stale) = (1, 1);
+    assert_eq!(
+        missing_text(&set).as_deref(),
+        Some("1 of 2 members out of date")
+    );
+
+    members.remove(&DiskId(2));
+    let wanted = wanted_sets(&members, &disks);
+    let (prepared, set) = scan_set(&wanted[0], &no_cache());
+    assert_eq!(prepared.found.label, "raid1 (Btrfs, degraded)");
+    assert_eq!(
+        missing_text(&set).as_deref(),
+        Some("1 of 2 members missing")
+    );
+    assert!(prepared.volumes[0].availability.is_browsable());
 }

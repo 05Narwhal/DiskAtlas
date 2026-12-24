@@ -17,6 +17,11 @@ the release notes.
 
 ### Changed
 
+- Btrfs filesystems that span several disks are put together and listed as one set, which says when a member is
+  missing or out of date. Disk Atlas reads them; it does not write them.
+- An XFS volume inside LUKS can be given its realtime device, so its realtime files open.
+- A volume whose saved `fsync` changes cannot be written back now says so when writing is asked for, not at the
+  first change.
 - Most F2FS volumes that lost power or were unplugged can be written. Files saved by `fsync` after the last
   checkpoint are first written into a checkpoint of their own. A volume with files deleted while still open, or one
   that fails its check, has to be mounted on Linux first.

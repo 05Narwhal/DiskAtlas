@@ -3907,6 +3907,8 @@ impl Sources {
         self.stale_unlockers.insert(id);
         self.unlocked_encrypted.remove(&id);
         self.trash.retain(|(have, _)| *have != id);
+        // It holds the decrypted bytes, and with them the key.
+        self.realtime.retain(|need| need.volume != id);
         cx.emit(SourcesEvent::Changed);
         cx.emit(SourcesEvent::Replaced {
             old: vec![id],
@@ -4193,9 +4195,18 @@ impl Sources {
         used: Arc<dyn LockedVolume>,
         cx: &mut Context<Self>,
     ) {
+        // An XFS volume with a realtime section: the same volume, and what picking its
+        // realtime device will need.
+        let realtime = match &opened {
+            Ok(Unlocked::Realtime { data, bytes, .. }) => {
+                let through = cached(Arc::clone(data), &self.cache, "volume");
+                Some((through.unwrap_or_else(|_| Arc::clone(data)), *bytes))
+            }
+            _ => None,
+        };
         match opened {
             Ok(Unlocked::Member(member, bytes)) => self.add_unlocked_member(id, *member, bytes, cx),
-            Ok(Unlocked::Volume(fs)) => {
+            Ok(Unlocked::Volume(fs) | Unlocked::Realtime { fs, .. }) => {
                 self.volume_ask = None;
                 if self.locked.iter().any(|(have, _)| *have == id) {
                     self.locked.retain(|(have, _)| *have != id);
@@ -4233,6 +4244,10 @@ impl Sources {
                 }
                 if !trash.is_empty() {
                     self.trash.push((id, trash));
+                }
+                if let Some((data, bytes)) = realtime {
+                    let label = self.source(id).map(|source| source.label.clone());
+                    self.need_realtime(id, Some(data), bytes, label.unwrap_or_default(), cx);
                 }
                 cx.emit(SourcesEvent::Changed);
                 // The root of the unlocked volume is not the locked row's: a window showing the
@@ -4582,20 +4597,7 @@ impl Sources {
                 self.trash.push((id, trash));
             }
             if let Some(bytes) = realtime {
-                self.realtime.push(realtime::Realtime {
-                    volume: id,
-                    bytes,
-                    device: None,
-                    request: 0,
-                });
-                cx.emit(SourcesEvent::Notice {
-                    text: format!(
-                        "Some files of \u{201c}{}\u{201d} are on another device: right-click \
-                         it, Realtime device.",
-                        plan.label
-                    ),
-                    failed: false,
-                });
+                self.need_realtime(id, None, bytes, plan.label.clone().into(), cx);
             }
             self.items.push(Source {
                 id,

@@ -101,6 +101,7 @@ pub(super) fn write_in(
         return Err(match set.key.kind {
             LayerKind::Spaces => "Disk Atlas cannot write to Storage Spaces yet",
             LayerKind::Zfs => "Disk Atlas cannot write to ZFS",
+            LayerKind::Btrfs => "Disk Atlas cannot write to Btrfs over several devices yet",
             LayerKind::CoreStorage | LayerKind::ApfsFusion => {
                 "Disk Atlas cannot write to a Fusion Drive yet"
             }
@@ -385,6 +386,8 @@ pub struct DiskSet {
     pub present: u32,
     /// Members the set has.
     pub slots: u32,
+    /// Members there but behind the others: they missed writes.
+    pub stale: u32,
     /// What it was built from; it is built again when this changes.
     pub(super) signature: String,
     /// The disks its members are on.
@@ -539,14 +542,22 @@ pub(super) fn member_text(member: &Member) -> String {
 
 /// The line under a set that is not complete.
 pub(super) fn missing_text(set: &DiskSet) -> Option<String> {
-    let missing = set.slots.saturating_sub(set.present);
-    (missing > 0).then(|| {
-        format!(
-            "{missing} of {} {} missing",
-            set.slots,
-            if set.slots == 1 { "member" } else { "members" }
-        )
-    })
+    let missing = set
+        .slots
+        .saturating_sub(set.present)
+        .saturating_sub(set.stale);
+    let members = if set.slots == 1 { "member" } else { "members" };
+    let mut parts = Vec::new();
+    if missing > 0 {
+        parts.push(format!("{missing} of {} {members} missing", set.slots));
+    }
+    if set.stale > 0 {
+        parts.push(format!(
+            "{} of {} {members} out of date",
+            set.stale, set.slots
+        ));
+    }
+    (!parts.is_empty()).then(|| parts.join(", "))
 }
 
 /// The members of a set on disk images, opened again: what was read when they were listed may
@@ -586,8 +597,11 @@ pub(super) fn scan_set(wanted: &Wanted, cache: &Arc<ChunkCache>) -> (PreparedDis
         wanted.key.id
     ));
     let fresh = fresh_members(wanted, cache);
+    let mut stale = 0;
     let (name, level, state, present, slots, source, volumes, containers, read_only, about) =
-        match layer::assemble(fresh.as_deref().unwrap_or(&wanted.members)) {
+        match layer::assemble(fresh.as_deref().unwrap_or(&wanted.members))
+            .inspect(|set| stale = set.stale)
+        {
             Ok(set) => (
                 set.name,
                 set.level,
@@ -665,6 +679,7 @@ pub(super) fn scan_set(wanted: &Wanted, cache: &Arc<ChunkCache>) -> (PreparedDis
         state,
         present,
         slots,
+        stale,
         signature: wanted.signature.clone(),
         origins: wanted.origins.clone(),
         depth: wanted.depth,
@@ -682,6 +697,7 @@ fn prepare_container(
 ) -> PreparedDisk {
     let (format, content) = match kind {
         LayerKind::CoreStorage => ("Core Storage", Content::CoreStorage),
+        LayerKind::Btrfs => ("Btrfs", Content::Btrfs),
         _ => ("APFS", Content::Apfs),
     };
     let plan = VolumePlan {

@@ -123,6 +123,8 @@ atlas-lvm = { workspace = true, features = ["test-util"] }
 atlas-ldm = { workspace = true, features = ["test-util"] }
 # The kernel-made XFS realtime pair for the test of picking the realtime device (Y5 L3).
 atlas-xfs = { workspace = true, features = ["test-util"] }
+# The kernel-made Btrfs volume of two devices for the test of the set it makes (Y5 L11).
+atlas-btrfs = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

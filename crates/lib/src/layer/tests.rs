@@ -347,3 +347,24 @@ fn a_zfs_pool_is_described_and_leftover_labels_yield_to_a_filesystem() {
     front[back..].fill(0);
     assert!(probe(&source(front)).unwrap().is_some());
 }
+
+#[test]
+fn a_btrfs_set_names_a_device_that_is_behind_and_reads_one_copy_of_each() {
+    use atlas_btrfs::test_image::{Behind, multi};
+    // Read from its superblock alone, as the stale device's other bytes are junk.
+    let member = |source: Arc<dyn BlockSource>| {
+        let member = atlas_btrfs::probe_member(&*source).unwrap();
+        (Member::Btrfs(member), source)
+    };
+    let one = member(multi("raid1", 1));
+    let behind = member(Arc::new(Behind(multi("raid1", 2))));
+    let set = assemble(&[one.clone(), behind.clone()]).unwrap();
+    assert_eq!((set.present, set.stale, set.slots), (1, 1, 2));
+    assert_eq!(set.state, SetState::Degraded);
+    assert_eq!(set.containers.len(), 1);
+    // A current copy of the device listed beside the old one is the one read.
+    let current = member(multi("raid1", 2));
+    let set = assemble(&[behind, one.clone(), current, one]).unwrap();
+    assert_eq!((set.present, set.stale, set.slots), (2, 0, 2));
+    assert_eq!(set.state, SetState::Complete);
+}

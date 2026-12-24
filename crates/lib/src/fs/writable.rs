@@ -1241,6 +1241,91 @@ mod tests {
         );
     }
 
+    /// The lines the journal of the test below wrote.
+    static LINES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+    /// CRC-32C as ext and XFS start it (from all ones), without the final inversion.
+    fn crc32c(bytes: &[u8]) -> u32 {
+        bytes.iter().fold(!0u32, |mut crc, &byte| {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0x82F6_3B78 & 0u32.wrapping_sub(crc & 1));
+            }
+            crc
+        })
+    }
+
+    /// What an ext, XFS and F2FS writer repairs inside a write is kept by the app's own journal
+    /// when the volume is opened the way the app opens it.
+    #[test]
+    fn repairs_inside_a_write_reach_the_apps_journal() {
+        use crate::fs::repair::{FileJournal, MAGIC, set_journal};
+        use crate::io::block::MemTarget;
+
+        // ext: the superblock's free totals are stale.
+        let mut ext = atlas_ext::test_image::fixture("j4k");
+        for at in [1024 + 0x0C, 1024 + 0x10] {
+            let was = u32::from_le_bytes(ext[at..at + 4].try_into().unwrap());
+            ext[at..at + 4].copy_from_slice(&(was - 3).to_le_bytes());
+        }
+        if ext[1024 + 0x65] & 0x04 != 0 {
+            let sum = crc32c(&ext[1024..1024 + 0x3FC]);
+            ext[1024 + 0x3FC..1024 + 0x400].copy_from_slice(&sum.to_le_bytes());
+        }
+        // XFS: the superblock's free block count is stale (`sb_fdblocks`, byte 144).
+        let mut xfs = atlas_xfs::test_image::load("v5_tiny").head(usize::MAX);
+        let was = u64::from_be_bytes(xfs[144..152].try_into().unwrap());
+        xfs[144..152].copy_from_slice(&(was - 3).to_be_bytes());
+        let sector = usize::from(u16::from_be_bytes(xfs[102..104].try_into().unwrap()));
+        xfs[224..228].fill(0);
+        let sum = !crc32c(&xfs[..sector]);
+        xfs[224..228].copy_from_slice(&sum.to_le_bytes());
+        // F2FS: the spare checkpoint pack (the older of the two) does not check out.
+        let mut f2fs = atlas_f2fs::test_image::load("x5-plain").head(usize::MAX);
+        let start = u32::from_le_bytes(f2fs[1024 + 76..1024 + 80].try_into().unwrap()) as usize;
+        let version = |at: usize| u64::from_le_bytes(f2fs[at..at + 8].try_into().unwrap());
+        let (one, two) = (start * 4096, (start + 512) * 4096);
+        let spare = if version(one) < version(two) {
+            one
+        } else {
+            two
+        };
+        f2fs[spare + 24] ^= 0xff;
+
+        let dir = std::env::temp_dir().join(format!("disk-atlas-journal-{}", std::process::id()));
+        set_journal(Some(Arc::new(FileJournal::new(dir.clone(), |line| {
+            LINES.lock().unwrap().push(line.to_owned());
+        }))));
+        for (image, content, volume) in [
+            (ext, Content::Ext, "ext"),
+            (xfs, Content::Xfs, "xfs"),
+            (f2fs, Content::F2fs, "f2fs"),
+        ] {
+            let target = Arc::new(MemTarget::new(image));
+            let fs = mount_writable(target, content, 0).expect(volume);
+            let before = LINES.lock().unwrap().len();
+            fs.writer()
+                .expect("a writer")
+                .create_dir(fs.root(), "made", &crate::fs::NewTimes::default())
+                .expect(volume);
+            let lines = LINES.lock().unwrap();
+            assert!(
+                lines[before..]
+                    .iter()
+                    .any(|line| line.starts_with("repair backup written: ")),
+                "{volume}: {lines:?}"
+            );
+        }
+        set_journal(None);
+        let backups: Vec<Vec<u8>> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| std::fs::read(entry.unwrap().path()).unwrap())
+            .collect();
+        assert!(backups.len() >= 3, "{}", backups.len());
+        assert!(backups.iter().all(|backup| backup.starts_with(MAGIC)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     use std::path::PathBuf;
 
     use super::*;
