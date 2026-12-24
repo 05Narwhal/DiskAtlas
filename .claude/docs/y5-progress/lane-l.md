@@ -638,3 +638,56 @@ Crate `main`s (nothing pushed or published): `atlas-f2fs` `a43c222`, `atlas-btrf
 
 NEXT: L13
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+## L13 (2026-12-24, session 1): PARTIAL, account limit; L13 is NOT done
+
+The supervisor ended the session at the account limit. No HANDOFF or LANE-DONE: the next session continues L13.
+
+### Done
+
+- **F2FS volumes with orphan inodes are written** (`atlas-f2fs`, committed `c999732` and fast-forwarded into its
+  `main`). The first change gives the files back as the Linux mount does; with roll-forward data both go in one
+  checkpoint. Gates: 91 tests passed (7 ignored), clippy both forms, fmt. Outside: `fsck.f2fs` clean, 126 cut images
+  through `strict.sh` with 0 bad, kernel read-back of 12 the same tree and used blocks as the kernel's own recovery.
+  Writer fuzz 601 s, 398 runs, cov 7533, no crash (slow target; `-len_control=0` not tried). App `CHANGELOG.md` line
+  is in this commit.
+- Carried realtime and row-click items: not started.
+
+### In hand: ext pending fast commits (`atlas-ext-y5l`, branch `y5-l`, `abc3f0e`, WIP, NOT in `main`)
+
+- `write/fastapply.rs` plans one transaction from what `fast::replay` shows; `write/journal.rs` appends it after the
+  last committed one with the fast commits' tid, journal superblock untouched until it is checkpointed. Recovery runs
+  the whole plan before writing anything; `write_check` runs the same plan.
+- Against Linux (`X:\disk-atlas-testing\y5-l\ext\fc\rewrite13.sh`, log `run13b.log`, images in WSL `~/y5l-l13/fc`):
+  every image that had finished read `e2fsck -fn` rc 0, our tree and the kernel's equal to the kernel's replay
+  (basic, big, create, fixture, frag, frag2, holes, link, mkdir, newdir, ranges, rename); `inline` refused (the kernel
+  cannot replay it either). Read the rest of `run13b.log` (reuse, rmdir, trunc, unlink, write, xattr); it was still
+  running. Check that the refused `inline` image is unchanged.
+- Gates: clippy `--all-targets` clean at `abc3f0e`, fmt. The whole suite passed (140, 1 ignored; about 29 min) BEFORE
+  the last two fixes (inode bitmap decides what is on disk; plan before writing); after them only `fast_commit` tests
+  ran (8 passed). Crash cuts: `fc1` and `fcr` are in `recovery_survives_a_cut_anywhere`.
+
+### Next, in order
+
+1. Finish ext fast commits: rest of `run13b.log`, full suite, cuts over more of the Linux images (`e2fsck` on a replayed
+   copy), writer fuzz 10 min, advisor review, capability note (`capabilities.rs:38`), README, CHANGELOG, fast-forward
+   crate `main`, regenerate `docs/capabilities.md` (also the F2FS row), app `CHANGELOG.md`.
+2. ext external journal. Measured with e2fsprogs 1.47.4 (`ext\xj\measure.sh`): the journal device's ext superblock has
+   only `JOURNAL_DEV`, block count = whole device; journal superblock at block 1 (2 for 1 KiB blocks), `s_first` the
+   block after it, `s_maxlen` = device blocks, log block numbers are device blocks. `mke2fs -J device=` needs a block
+   device, so make volumes in QEMU with two drives. Design: present volume + journal device as one address space
+   (journal segments start at the volume's length, rounded to a block; `flush` flushes volume then device), pass where
+   the journal superblock is, and match `s_journal_uuid`, block size and a single user. Then `mount*`/`write_check`
+   variants taking the second source, and the app picker (as XFS realtime), dark and light screenshots.
+3. Carried L11 items.
+
+### Open
+
+- (missing, from L10, owner L13) ext writing with an external journal.
+- (missing, from L10, owner L13) ext volumes with pending fast commits: written on the lane branch, not finished.
+- (missing, from L11, owner L13) a realtime device that is itself inside LUKS cannot be picked.
+- (missing, from L11, owner L13) an XFS realtime volume inside BitLocker, VeraCrypt or Core Storage is not offered its
+  device.
+- (missing, from L11, owner L13) clicking the row of the volume already shown does nothing while its disk page is up.
+- (cleanup at hand-off) `X:\disk-atlas-testing\y5-l\f2fs\orphan\` (cuts about 16 GB), WSL `~/y5l-f2fs/orphan`,
+  `~/y5l-fuzz/target-f2fs`, `~/y5l-l13`.

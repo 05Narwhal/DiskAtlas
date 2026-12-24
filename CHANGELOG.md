@@ -26,8 +26,8 @@ the release notes.
 - A volume whose saved `fsync` changes cannot be written back now says so when writing is asked for, not at the
   first change.
 - Most F2FS volumes that lost power or were unplugged can be written. Files saved by `fsync` after the last
-  checkpoint are first written into a checkpoint of their own. A volume with files deleted while still open, or one
-  that fails its check, has to be mounted on Linux first.
+  checkpoint are first written into a checkpoint of their own, and files deleted while still open are given back.
+  A volume that fails its check has to be mounted on Linux first.
 - ext4: attribute values kept in inodes of their own (`ea_inode`) are written, volumes whose journal uses fast commits
   can be written, and new files and folders take their folder's default ACL.
 - XFS: files with more extended attributes than fit in one block can have them changed.
