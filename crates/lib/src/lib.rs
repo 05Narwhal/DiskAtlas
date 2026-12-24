@@ -56,6 +56,7 @@ pub mod fs;
 pub mod image;
 pub mod io;
 pub mod ipc;
+pub mod jobs;
 pub mod layer;
 pub mod mac;
 pub mod model;

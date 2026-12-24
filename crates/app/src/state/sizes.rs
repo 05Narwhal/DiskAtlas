@@ -1791,6 +1791,7 @@ impl Sizes {
             let built = cx
                 .background_executor()
                 .spawn_caught("size table", async move {
+                    let _job = disk_atlas_lib::jobs::running(disk_atlas_lib::jobs::Job::SizeTable);
                     let stamp = Stamp::read(fs.as_ref(), image.as_ref());
                     let info = fs.info();
                     let table =

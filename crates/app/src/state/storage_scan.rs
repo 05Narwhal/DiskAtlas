@@ -246,7 +246,11 @@ impl StorageScan {
             let sender = sender.clone();
             let cancel = Arc::clone(&cancel);
             cx.background_executor()
-                .spawn(async move { run_plan(plan, &cancel, &sender) })
+                .spawn(async move {
+                    let _job =
+                        disk_atlas_lib::jobs::running(disk_atlas_lib::jobs::Job::StorageScan);
+                    run_plan(plan, &cancel, &sender)
+                })
                 .detach();
         }
         {

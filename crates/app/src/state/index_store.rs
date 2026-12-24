@@ -1094,6 +1094,8 @@ impl IndexStore {
                 let result = cx
                     .background_executor()
                     .spawn(async move {
+                        let _job =
+                            disk_atlas_lib::jobs::running(disk_atlas_lib::jobs::Job::IndexBuild);
                         // The service first for a local NTFS drive; the scan when it cannot.
                         index_service::job(
                             service_drive,
@@ -1530,6 +1532,8 @@ impl IndexStore {
                 .background_executor()
                 .spawn(async move {
                     let _background = Background::enter();
+                    let _job =
+                        disk_atlas_lib::jobs::running(disk_atlas_lib::jobs::Job::IndexMirror);
                     index_service::refresh(
                         mirror,
                         drive,

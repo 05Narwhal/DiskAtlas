@@ -120,6 +120,11 @@ impl Drop for Scope {
     }
 }
 
+/// How long ago the UI thread last stamped the clock, in milliseconds (the freeze recorder).
+pub fn beat_age_ms() -> u64 {
+    now_ms().saturating_sub(LAST_BEAT.load(Ordering::Relaxed))
+}
+
 /// The label of the work the UI thread is in now.
 fn what() -> &'static str {
     #[cfg(not(test))]

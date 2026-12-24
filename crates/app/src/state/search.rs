@@ -1513,6 +1513,7 @@ fn load_saved(path: &Path, expect: VolumeIdentity) -> Option<Index> {
 /// half a file under the real name. Creates `dir`. This and [`prune`] are the only places the
 /// app writes besides copying files out, and they stay inside the cache folder.
 fn save_to_cache(dir: &Path, name: &str, index: &Index) -> io::Result<PathBuf> {
+    let _job = disk_atlas_lib::jobs::running(disk_atlas_lib::jobs::Job::IndexSave);
     fs::create_dir_all(dir)?;
     let target = dir.join(name);
     let temp = temp_file::beside(&target);
@@ -1602,6 +1603,7 @@ fn load_dicts(path: &Path) -> Option<Dictionaries> {
 /// Saves dictionaries through a temporary file and a rename. A failure is logged: they are
 /// rebuilt from the index next time.
 fn save_dicts(path: &Path, dicts: &Dictionaries) {
+    let _job = disk_atlas_lib::jobs::running(disk_atlas_lib::jobs::Job::IndexSave);
     let temp = temp_file::beside(path);
     let written = (|| {
         let mut out = BufWriter::new(File::create(&temp)?);

@@ -64,7 +64,9 @@ plist.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # Win32_Storage_Xps: `PrintWindow`, the test pipe's window capture (feature `test-driver`).
-windows-sys = { workspace = true, features = ["Win32_Storage_Xps"] }
+# Win32_System_ProcessStatus and Win32_System_SystemInformation: the process's and the
+# computer's memory, for the freeze recorder.
+windows-sys = { workspace = true, features = ["Win32_Storage_Xps", "Win32_System_ProcessStatus", "Win32_System_SystemInformation"] }
 win32job.workspace = true
 # Win32_System_Memory: the movable CF_HDROP block of the drag-out data object (x8 A2c).
 # Win32_System_DataExchange: `RegisterClipboardFormatW`, to read the effect an optimised move

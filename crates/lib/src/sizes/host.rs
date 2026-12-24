@@ -2666,7 +2666,10 @@ fn worker(inner: &Arc<Inner>, me: &Arc<Reader>) {
             continue;
         };
         me.begin(job.key());
-        read_job(inner, &job, &mut listing, me);
+        {
+            let _job = crate::jobs::running(crate::jobs::Job::SizeRead);
+            read_job(inner, &job, &mut listing, me);
+        }
         if !me.end() {
             // The watchdog gave up on this read and finished the folder; this thread was
             // replaced (or, past the cap, carries on).

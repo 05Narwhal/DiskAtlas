@@ -2543,7 +2543,10 @@ impl Transfers {
     /// if it is wanted and not ticking.
     fn start_next(&mut self, cx: &mut Context<Self>) {
         while let Some(launch) = self.take_next() {
-            let task = cx.background_executor().spawn(async move { launch.run() });
+            let task = cx.background_executor().spawn(async move {
+                let _job = disk_atlas_lib::jobs::running(disk_atlas_lib::jobs::Job::Transfer);
+                launch.run()
+            });
             if let Some(running) = self.running.last_mut() {
                 running.task = Some(task);
             }

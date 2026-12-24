@@ -572,6 +572,8 @@ impl Thumbnails {
                         // A panic in a decoder must not take the executor's worker (and, on
                         // Windows, the process) with it: the picture is just not made.
                         crate::platform::guarded::take_gave_up();
+                        let _job =
+                            disk_atlas_lib::jobs::running(disk_atlas_lib::jobs::Job::Thumbnail);
                         let made =
                             crate::platform::guarded::catch("thumbnail", || make(&want)).flatten();
                         // A shell call that timed out or found its pool busy is worth another

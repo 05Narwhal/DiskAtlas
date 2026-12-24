@@ -37,6 +37,7 @@ mod picker;
 mod platform;
 mod portal;
 mod preview;
+mod recorder;
 mod state;
 mod theme;
 mod viewport;
@@ -561,6 +562,7 @@ fn main() {
         theme::motion::init(cx);
         frame_trace::init(cx);
         watchdog::start(cx);
+        recorder::start();
 
         if let Err(error) = theme::init(cx) {
             tracing::error!(%error, "failed to initialise the theme");

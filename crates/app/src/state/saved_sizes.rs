@@ -126,6 +126,7 @@ fn load_from(path: &Path, identity: [u8; 16], now: u64) -> Option<SavedTree> {
 /// Writes `tree` as the saved file of the drive at `root`, then prunes old files. Failures are
 /// logged, never shown: saving is a convenience.
 pub fn save(root: &Path, serial: u64, tree: &SavedTree) {
+    let _job = disk_atlas_lib::jobs::running(disk_atlas_lib::jobs::Job::SizeSave);
     let Some(dir) = dir() else {
         return;
     };

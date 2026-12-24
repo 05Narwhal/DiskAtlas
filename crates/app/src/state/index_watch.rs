@@ -244,6 +244,7 @@ pub fn run_refresh(
     cancel: &AtomicBool,
 ) -> Result<Option<(Index, Dictionaries)>, Error> {
     let _background = Background::enter();
+    let _job = disk_atlas_lib::jobs::running(disk_atlas_lib::jobs::Job::IndexRefresh);
     let mut ignore = |_| {};
     let started = Instant::now();
     let built = match plan {
