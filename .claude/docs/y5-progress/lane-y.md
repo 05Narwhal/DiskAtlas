@@ -116,3 +116,40 @@ again after, is read again only at its last close.
   (`crates/installer/src/job.rs`, `install_with`); not tried from a real 26.1.0-beta install.
 - Release notes: a security line. Until a "For everyone" install is updated, any signed-in user of
   that PC can get every file name on its fixed NTFS drives.
+
+## EJ1 (2026-12-24): the index service shows each client only names it may list
+
+**Was.** The service as released in 26.1.0-beta ("For everyone" install) sends every name on every
+fixed NTFS drive to any signed-in user of the PC.
+
+**Now** (branch `y6-e-eject`, `crates/index-service` and small `lib` additions; no app or wire change).
+- A client gets an entry's name only when its own token may list and synchronize that folder and every
+  folder above it. An unreadable descriptor hides the folder. A folder leaving or entering sight asks
+  for a new snapshot; a deletion or move out of sight is sent without a name.
+- The pipe takes interactive local users only, 8 at once, with size limits and hello, idle and write
+  deadlines. The service runs with a restricted service SID and two privileges.
+- One descriptor is read per NTFS security id. Folders whose permission change is still open, also
+  one made before the service started, are read again on every poll.
+
+**Tested.** 25 service tests, the `lib` usn tests, clippy, fmt. Live through the admin runner
+(`tools/y5/ej1-service-live.ps1`, log `X:\disk-atlas-testing\y5-y\ej1-live.log`, 0 failed steps): an
+elevated and a temporary limited account, malformed messages, permission changes with a handle held,
+a reinstall over the running service, and a folder held across it. The limited account on C: 643,867
+folders listed, 0 refused.
+
+**Measured** (that log and the second run's, this PC, C: 6.49M entries, X: 6.3M).
+- Reading permissions: 59.5 s on X: and 330 s on C: with one descriptor per folder; now 1.5 to 13.8 s
+  and 18 to 32 s, the higher X: and C: figures with the journal read included (not timed alone).
+- Service start to both drives ready: 524 s before, 149 to 159 s now (C: enumeration is 127 s of it).
+- Snapshot: 4.0 to 5.1 s for the limited account. Service working set 1.6 GB.
+
+**Review.** The advisor saw the approach and the service code. The two fixes the live runs led to
+(`1f65a4ca`, `f35723b1`) came after and were reviewed by their tests alone.
+
+**Limits, by design.** A folder moved from a hidden place into sight makes clients that cannot list it
+take a new snapshot.
+
+**Open.**
+- unverified: the app using the filtered service, end to end -> Z
+- unverified: updating a real 26.1.0-beta "For everyone" install applies the new service settings -> RL1
+- missing: the fix in a release; until then 26.1.0-beta shows every name to any signed-in user -> RL1
