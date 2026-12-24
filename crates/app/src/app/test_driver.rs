@@ -145,9 +145,10 @@ impl Workspace {
             return Outcome::Failed(format!("no command called `{id}`"));
         };
         if test_pipe::writes(&id)
-            && let Err(why) = self
-                .test_write_gate(cx)
-                .and_then(|()| self.test_paste_into_gate(&id, cx))
+            && let Err(why) = self.test_write_gate(cx).and_then(|()| match id.as_str() {
+                "paste_into" => self.test_link_gate(&id, cx),
+                _ => Ok(()),
+            })
         {
             return Outcome::Failed(why);
         }
@@ -196,17 +197,16 @@ impl Workspace {
         )
     }
 
-    /// "Paste into" writes into the selected folder, not the one shown: a link there could lead
-    /// out of the root.
-    fn test_paste_into_gate(&self, id: &str, cx: &gpui::App) -> Result<(), String> {
+    /// For what writes to the selected rows' contents, not to the folder shown ("paste into",
+    /// rotate): a link there could lead out of the root.
+    fn test_link_gate(&self, what: &str, cx: &gpui::App) -> Result<(), String> {
         let listing = self.listing.read(cx);
-        let linked = id == "paste_into"
-            && listing
-                .selected_positions(LISTED_SELECTION)
-                .into_iter()
-                .any(|position| listing.is_link_row(position));
+        let linked = listing
+            .selected_positions(LISTED_SELECTION)
+            .into_iter()
+            .any(|position| listing.is_link_row(position));
         if linked {
-            Err("`paste_into` does not paste into a link".into())
+            Err(format!("`{what}` does not write through a link"))
         } else {
             Ok(())
         }
@@ -227,7 +227,13 @@ impl Workspace {
         match menu_class(action.as_ref()) {
             MenuClass::Reads => {}
             MenuClass::Clipboard if test_pipe::private_clipboard() => {}
-            MenuClass::Writes => self.test_write_gate(cx)?,
+            MenuClass::Writes => {
+                self.test_write_gate(cx)?;
+                let any = action.as_any();
+                if any.is::<context::RotateLeft>() || any.is::<context::RotateRight>() {
+                    self.test_link_gate(label, cx)?;
+                }
+            }
             MenuClass::Clipboard | MenuClass::Refused => {
                 return Err(format!("`{label}` is not available through the test pipe"));
             }
@@ -353,7 +359,7 @@ impl Workspace {
             "notice": self.explorer.read(cx).test_notice(),
             "dialog": crate::components::modal::test_state(cx, window.window_handle().window_id()),
             // Copies, moves and extracts run here; a script waits until it is false.
-            "busy": self.transfers.read(cx).is_busy(),
+            "busy": self.transfers.read(cx).busy(),
             "settings": crate::views::settings::test_state(cx),
             "main": window.window_handle().window_id().as_u64(),
             "main_windows": crate::views::aux_window::main_windows(cx)

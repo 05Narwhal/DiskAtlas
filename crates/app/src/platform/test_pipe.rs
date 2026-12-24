@@ -873,10 +873,9 @@ fn resolve(request: Request, policy: &Policy) -> Result<Request, String> {
             let found = crate::resolve_path(&path).ok_or("there is no such file or folder")?;
             Ok(Request::Select(Target::Path(below_root(found)?)))
         }
-        Request::InWindow(id, inner) => Ok(Request::InWindow(
-            id,
-            Box::new(resolve(*inner, policy)?),
-        )),
+        Request::InWindow(id, inner) => {
+            Ok(Request::InWindow(id, Box::new(resolve(*inner, policy)?)))
+        }
         other => Ok(other),
     }
 }
@@ -1423,7 +1422,10 @@ mod tests {
         );
         assert_eq!(
             request(r#"{"cmd":"enter","name":"a.zip","main":7}"#),
-            Ok(Request::InWindow(7, Box::new(Request::Enter("a.zip".into()))))
+            Ok(Request::InWindow(
+                7,
+                Box::new(Request::Enter("a.zip".into()))
+            ))
         );
         assert_eq!(
             request(r#"{"cmd":"password","text":"secret","recovery":true}"#),

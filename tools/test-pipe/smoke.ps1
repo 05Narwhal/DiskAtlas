@@ -32,6 +32,7 @@ public delegate bool Each(System.IntPtr w, System.IntPtr l);
 [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr w, out uint pid);
 [DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr w);
 [DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
 [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(System.IntPtr w, int what, out int value, int size);
 public static int Shown(uint pid) {
     int count = 0;
@@ -64,6 +65,8 @@ public static void Watch() {
 }
 public static void Stop() { watching = false; if (watcher != null) watcher.Join(); }
 '@
+
+$clipboard = [AtlasSmoke.Win]::GetClipboardSequenceNumber()
 
 # Watched from before the launch: the main window is the first that could show or take the front.
 [AtlasSmoke.Win]::Watch()
@@ -141,11 +144,121 @@ try {
     $null = Send-Atlas @{ cmd = 'command'; id_of = 'show_list' }
     Start-Sleep -Milliseconds 800
     Check 'show_list leaves the space map' ((Send-Atlas @{ cmd = 'state' }).view -eq 'list')
+    # Without writes, a menu item and a rename that change files are refused too.
+    $null = Send-Atlas @{ cmd = 'menu'; name = 'beta.txt' }
+    Check 'menu_pick Duplicate refused without writes' (Refused @{ cmd = 'menu_pick'; label = 'Duplicate'; submenu = 'More' })
+    Check 'name_edit refused without writes' (Refused @{ cmd = 'name_edit'; text = 'other.txt' })
     $cache = (Get-ChildItem -Recurse -File "$scratch\local" -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
     Check 'no drive was indexed (cache under 5 MB)' ($cache -lt 5MB)
+
+    # A second instance that may write, for the commands that change files or ask something.
+    Stop-Process -Id $proc.Id -Force
+    $null = New-Item -ItemType Directory -Force "$scratch\write\sub", "$scratch\appdata2", "$scratch\local2"
+    'one' | Set-Content "$scratch\write\one.txt"
+    # 239 bytes made with `7z a -mhe=on -ppipepass`: one file, inside.txt, names encrypted.
+    [IO.File]::WriteAllBytes("$scratch\write\locked.7z", [Convert]::FromBase64String('N3q8ryccAARDLceKoAAAAAAAAAAvAAAAAAAAADGOeGsRIrRU8XKIVbZlqqVoqL6YwPQbTcAIAEydVZlQs1YITFE+i674TTHjUv+siJF2Sbk6F58NsrozdX0edAXqcxPCp88niPZGftfUriWUMKOhGWl6L7xyO42rc+StKvY3Wpk6umpg5L7dGxrYr5oHNSIhBHfpaP5I5GoXf2blRXQPeb1m45xW2nQhF3M1XlZNO6FYP6rZa9y4qu7k+8w4W9vOFwYgAQmAgAAHCwEAASQG8QcBElMP6ZDVQEGlljxXPuRL1VAF/wxyCgGMm1HRAAA='))
+    $env:DISK_ATLAS_INSTANCE = $tag + 'w'
+    $env:DISK_ATLAS_TEST_ROOT = "$scratch\write"
+    $env:DISK_ATLAS_TEST_ALLOW_WRITES = '1'
+    $env:APPDATA = "$scratch\appdata2"
+    $env:LOCALAPPDATA = "$scratch\local2"
+    [AtlasSmoke.Win]::Watch()
+    $proc = Start-Process -FilePath (Resolve-Path $Exe) -PassThru
+    [AtlasSmoke.Win]::Target = $proc.Id
+    $deadline = [DateTime]::UtcNow.AddSeconds(40)
+    while ($true) {
+        try { $r = Send-Atlas @{ cmd = 'ping' } -TimeoutMs 1000; if ($r.windows -ge 1) { break } } catch {}
+        if ([DateTime]::UtcNow -gt $deadline) { throw 'the second instance never answered' }
+        Start-Sleep -Milliseconds 200
+    }
+    $null = Wait-AtlasIdle
+
+    # menu, menu_pick
+    $r = Send-Atlas @{ cmd = 'menu'; name = 'one.txt' }
+    Check 'the row menu lists Quick Look and More' (@($r.menu.label) -contains 'Quick Look' -and @($r.menu.label) -contains 'More')
+    Check 'menu_pick refuses Copy as path (the system clipboard)' (Refused @{ cmd = 'menu_pick'; label = 'Copy as path' })
+    $null = Send-Atlas @{ cmd = 'menu_pick'; label = 'Duplicate'; submenu = 'More' }
+    $null = Wait-AtlasState { $_.rows -eq 4 -and -not $_.busy } 'the duplicate'
+    Check 'menu_pick Duplicate makes a copy' (@(Get-ChildItem "$scratch\write\one*.txt").Count -eq 2)
+    $r = Send-Atlas @{ cmd = 'menu' }
+    Check 'the folder menu offers New folder' (@($r.menu.label) -contains 'New folder')
+
+    # copy and paste on the instance's own clipboard, `enter` between them
+    $null = Send-Atlas @{ cmd = 'select'; name = 'one.txt' }
+    $null = Send-Atlas @{ cmd = 'command'; id_of = 'copy' }
+    $null = Send-Atlas @{ cmd = 'enter'; name = 'sub' }
+    $s = Wait-AtlasState { $_.load -eq 'ready' -and $_.crumbs[-1] -eq 'sub' } 'going into sub'
+    Check 'enter goes into a folder' ($s.rows -eq 0)
+    $null = Send-Atlas @{ cmd = 'command'; id_of = 'paste' }
+    $null = Wait-AtlasState { $_.rows -eq 1 -and -not $_.busy } 'the paste'
+    Check 'paste copies the file' (Test-Path "$scratch\write\sub\one.txt")
+
+    # answer: pasting it again asks what to do
+    $null = Send-Atlas @{ cmd = 'command'; id_of = 'paste' }
+    $s = Wait-AtlasState { $null -ne $_.dialog } 'the conflict dialog'
+    Check 'the conflict shows in state.dialog' (@($s.dialog.buttons) -contains 'Let me decide for each file')
+    Check 'answer refuses a button that is not there' (Refused @{ cmd = 'answer'; button = 'No such button' })
+    Check 'answer refuses a tick where there is nothing to tick' (Refused @{ cmd = 'answer'; button = 'Cancel'; tick = 'both' })
+    $null = Send-Atlas @{ cmd = 'answer'; button = 'Let me decide for each file' }
+    $null = Wait-AtlasState { $null -ne $_.dialog -and $_.dialog.chooser } 'the conflict chooser'
+    $null = Send-Atlas @{ cmd = 'answer'; button = 'Continue'; tick = 'both' }
+    $null = Wait-AtlasState { $null -eq $_.dialog -and -not $_.busy -and $_.rows -eq 2 } 'keeping both'
+    Check 'answer keeps both files' (@(Get-ChildItem "$scratch\write\sub").Count -eq 2)
+
+    # name_edit
+    $null = Send-Atlas @{ cmd = 'select'; name = 'one.txt' }
+    $null = Send-Atlas @{ cmd = 'command'; id_of = 'rename' }
+    $s = Wait-AtlasState { $null -ne $_.name_edit } 'the name editor'
+    Check 'rename shows in state.name_edit' ($s.name_edit.name -eq 'one.txt')
+    $null = Send-Atlas @{ cmd = 'name_edit'; text = 'renamed.txt' }
+    $deadline = [DateTime]::UtcNow.AddSeconds(10)
+    while (-not (Test-Path "$scratch\write\sub\renamed.txt") -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }
+    Check 'name_edit renames the file' ((Test-Path "$scratch\write\sub\renamed.txt") -and -not (Test-Path "$scratch\write\sub\one.txt"))
+
+    # password: a 7z whose names are encrypted asks when it is entered
+    $null = Send-Atlas @{ cmd = 'open'; path = "$scratch\write" }
+    $null = Wait-AtlasState { $_.load -eq 'ready' -and $_.crumbs[-1] -eq 'write' } 'back to the root'
+    $null = Send-Atlas @{ cmd = 'enter'; name = 'locked.7z' }
+    $s = Wait-AtlasState { $null -ne $_.prompt } 'the password question'
+    Check 'the archive asks for a password' ($s.prompt.kind -eq 'archive' -and -not $s.prompt.wrong)
+    $null = Send-Atlas @{ cmd = 'password'; text = 'not it' }
+    $s = Wait-AtlasState { $null -ne $_.prompt -and $_.prompt.wrong -and -not $_.prompt.trying } 'the wrong password'
+    Check 'a wrong password is said to be wrong' $s.prompt.wrong
+    $null = Send-Atlas @{ cmd = 'password'; text = 'pipepass' }
+    $null = Wait-AtlasState { $null -eq $_.prompt -and $_.load -eq 'ready' -and $_.rows -eq 1 } 'the archive opening'
+    $null = Send-Atlas @{ cmd = 'select'; name = 'inside.txt' }
+    Check 'the password opens the archive' ((Send-Atlas @{ cmd = 'state' }).selected[0].name -eq 'inside.txt')
+
+    # settings: the storage page
+    $null = Send-Atlas @{ cmd = 'settings'; section = 'storage' }
+    $s = Wait-AtlasState { $null -ne $_.settings -and $_.settings.section -eq 'storage' } 'the storage page'
+    Check 'settings opens the storage page' ($null -ne $s.settings.storage)
+    Start-Sleep -Milliseconds 800
+    $shot = Send-Atlas @{ cmd = 'shot'; name = 'smoke-storage'; window = 'settings' }
+    Check 'storage page shot is a PNG file' ((Get-Item $shot.path).Length -gt 5000)
+
+    # A second main window, named by `main`.
+    $first = (Send-Atlas @{ cmd = 'state' }).main
+    $null = Send-Atlas @{ cmd = 'command'; id_of = 'new_window' }
+    $s = Wait-AtlasState { @($_.main_windows).Count -eq 2 } 'the second window'
+    $second = @($s.main_windows) | Where-Object { $_ -ne $first } | Select-Object -First 1
+    $null = Send-Atlas @{ cmd = 'open'; path = "$scratch\write\sub"; main = $second }
+    $s = Wait-AtlasState { $_.load -eq 'ready' -and $_.crumbs[-1] -eq 'sub' } 'the second window opening sub' -Request @{ cmd = 'state'; main = $second }
+    $one = Send-Atlas @{ cmd = 'state'; main = $first }
+    Check 'each window is driven by its id' ($s.main -eq $second -and $one.crumbs[-1] -ne 'sub')
+    Check 'an unknown window id is refused' (Refused @{ cmd = 'state'; main = 12345 })
+
+    [AtlasSmoke.Win]::Stop()
+    Check 'the writing instance was never on screen or in front' ([AtlasSmoke.Win]::ShownSeen -eq 0 -and [AtlasSmoke.Win]::FrontSeen -eq 0)
+    # The system clipboard is the person's: it was not written. They may copy something themselves
+    # during the run, so a changed clipboard only fails when it holds this run's files.
+    $leaked = [AtlasSmoke.Win]::GetClipboardSequenceNumber() -ne $clipboard -and
+        @(Get-Clipboard -Format FileDropList -ErrorAction SilentlyContinue | Where-Object { "$_" -like "*atlas-smoke-$PID*" }).Count -gt 0
+    Check 'the system clipboard holds nothing of this run' (-not $leaked)
 } finally {
     [AtlasSmoke.Win]::Stop()
     if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
+    Start-Sleep -Milliseconds 500
     Remove-Item -Recurse -Force $scratch -ErrorAction SilentlyContinue
 }
 if ($fail) { throw "failed: $($fail -join '; ')" }

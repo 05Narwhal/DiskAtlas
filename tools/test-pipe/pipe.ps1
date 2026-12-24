@@ -66,3 +66,17 @@ function Wait-AtlasIdle {
     } while ([DateTime]::UtcNow -lt $deadline)
     throw 'the app is still busy'
 }
+
+# Waits until `-Until` is true of the state, for what follows a command that only queues work (a
+# paste, a password, a new window). Returns the state.
+function Wait-AtlasState {
+    param([Parameter(Mandatory)][scriptblock]$Until, [string]$What = 'the state asked for',
+        [int]$TimeoutSec = 30, [string]$Tag = $env:DISK_ATLAS_INSTANCE, [hashtable]$Request = @{ cmd = 'state' })
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSec)
+    do {
+        $state = Send-Atlas $Request -Tag $Tag
+        if ($state | Where-Object $Until) { return $state }
+        Start-Sleep -Milliseconds 40
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw "$What did not happen"
+}

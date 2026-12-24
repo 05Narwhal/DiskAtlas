@@ -30,9 +30,13 @@ Client: `tools/test-pipe/pipe.ps1`.
 - Point `APPDATA` and `LOCALAPPDATA` at scratch folders: a dev run writes the real settings.
 - Run it against a scratch folder or image only, never the library or a device.
 - `DISK_ATLAS_TEST_ALLOW_WRITES=1` lets commands that write run (`move_to_trash`, `duplicate`,
-  `new_folder`, `new_text_file`, `rename`, `undo`, `redo`). Without it they are refused. With it,
-  one also needs `DISK_ATLAS_TEST_ROOT` and a folder below the root shown, not search results:
-  `go_up` can leave the root. The app still asks where it asks a person.
+  `new_folder`, `new_text_file`, `rename`, `undo`, `redo`, `paste`, `paste_into`, and the
+  requests `name_edit` and `answer`). Without it they are refused. With it, one also needs
+  `DISK_ATLAS_TEST_ROOT` and a folder below the root shown, not search results: `go_up` can leave
+  the root. So nothing is written inside an opened image or archive. The app still asks where it
+  asks a person.
+- With a root set the instance keeps a clipboard of its own, so `copy`, `cut`, `paste` and
+  `paste_into` never read or write the system clipboard. Without a root they are refused.
 
 ## Protocol
 
@@ -48,6 +52,13 @@ connection closes. Every reply has `id` (echoed when it is a short string or a n
 | `{"cmd":"open_image","path":"C:\\x\\disk.img"}` | opens a disk image (a file, or a sparse bundle folder) as a source, read only like the menu item; wait on `state` (`crumbs` names the place) |
 | `{"cmd":"select","name":"a.txt"}` | selects the row of that name in the folder shown |
 | `{"cmd":"select","path":"C:\\x\\a.txt"}` | goes to the folder and selects the item |
+| `{"cmd":"menu","name":"a.txt"}` | opens that row's context menu (the folder's without `name`); the reply and `state.menu` list its items |
+| `{"cmd":"menu_pick","label":"Duplicate","submenu":"More"}` | chooses an item of the open menu; refused for a greyed item, and for one that starts another program, opens a native dialog, writes the system clipboard or takes a disk away |
+| `{"cmd":"enter","name":"files.zip"}` | goes into a folder or an archive, as a double click does; a file is refused |
+| `{"cmd":"password","text":"..."}` | types into the question in `state.prompt` (a volume's or an archive's) and sends it; `"recovery":true` uses the recovery key |
+| `{"cmd":"name_edit","text":"new.txt"}` | gives the rename that is open (`command` `rename`) this name, as Enter does |
+| `{"cmd":"answer","button":"Cancel"}` | presses that button of the app's own dialog (`state.dialog`); `"tick":"source"`, `"destination"` or `"both"` ticks the conflict chooser first |
+| `{"cmd":"settings","section":"storage"}` | opens Settings, on that section (`storage` is the storage page) |
 | `{"cmd":"command","id_of":"select_all"}` | runs a command of Settings > Keys (`state/keybinds.rs`), as if its key were pressed in the view shown; an error when that view does not take it |
 | `{"cmd":"search","text":"note"}` | types into the search box and searches; `""` leaves the search |
 | `{"cmd":"state"}` | the UI state (below) |
@@ -55,21 +66,30 @@ connection closes. Every reply has `id` (echoed when it is a short string or a n
 | `{"cmd":"shot","name":"prefs","window":"settings"}` | the same of another window: `settings`, `properties`, `quick_look`, `log_console`, `transfers`, `permissions` |
 
 Commands never available: `delete_permanently`, `eject`, `open_item`, `open_in_app`,
-`open_terminal`, `show_in_folder`, `open_image`, `open_image_folder` (they start another program
-or a native dialog), and `copy`, `cut`, `paste`, `paste_into`, `copy_to_computer` (the clipboard
-is the person's: a paste could move files they had cut; the last asks for a folder). Nothing on
-the pipe quits the app.
+`open_terminal`, `show_in_folder`, `open_image`, `open_image_folder`, `copy_to_computer` (they
+start another program, take a disk away or open a native dialog). Nothing on the pipe quits the
+app. A menu item nobody has judged yet is refused: the list is `menu_class` in
+`app/test_driver.rs`.
+
+Two main windows: `command` `new_window` opens a second one, `state.main_windows` lists their
+ids, and any request that goes to a window takes `"main":<id>`. Without it the active window is
+meant, which in a cloaked instance is not one to rely on once there are two.
 
 `state` holds: `folder` (host folders), `crumbs` (any place, an image included), `load` (`idle`, `loading`, `ready`, `failed`, `unavailable`), `rows`,
 `cursor`, `selected_count`, `selected` (up to 50: `position`, `name`, `kind`, `size`),
 `in_results`, `result_terms`, `search` (`active`, `text`, `metadata_progress`, `notice`),
 `details_open`, `quick_look_open`, `palette_open`, `view` (`list`, `icons`, `columns`,
 `space_map`, `disk`, `recycle_bin`), `other_windows` (the names `shot` takes), `window` (`active`,
-`width`, `height`, `scale`).
+`width`, `height`, `scale`), `main`, `main_windows`, `busy` (a copy, move or extract is running),
+`prompt` (`kind` `volume` or `archive`, `name`, `format`, `wrong`, `trying`, `write`, `failure`),
+`menu` (items with `label`, `enabled`, `reason`, `checked`; a submenu has `items`), `name_edit`
+(`name`, `text`), `notice` (the account of the last operation), `dialog` (`message`, `detail`,
+`buttons`, `chooser`), `settings` (`section`, `query`, and on the storage page `storage`).
 
 Waiting is on state, not on sleeps: `load` is `loading` while a folder is read, and a search is
 current when `in_results` is true and `result_terms` are its words (`Wait-AtlasIdle`,
-`Wait-AtlasSearch` in `pipe.ps1`).
+`Wait-AtlasSearch` in `pipe.ps1`). For anything else that is only queued, `Wait-AtlasState` waits
+for a condition on the state.
 
 ## Staying off the screen and out of the focus
 
@@ -123,9 +143,10 @@ a pass with real input.
 ## Smoke test and an example script
 
 `tools\test-pipe\smoke.ps1` starts its own cloaked instance on scratch folders (settings, a
-3-file folder), opens the folder, selects, searches, takes a shot, checks that
-`delete_permanently` and a path outside `DISK_ATLAS_TEST_ROOT` are refused, and stops only the
-process it started. Run it after `cargo build -p disk-atlas --features test-driver --bin disk-atlas`:
+3-file folder), opens the folder, selects, searches, takes a shot, checks what is refused, then
+starts a second instance with writes for `menu`, `menu_pick`, `enter`, `copy` and `paste`,
+`answer`, `name_edit`, `password`, `settings` and a second window, and checks that the system
+clipboard holds nothing of the run. It stops only the processes it started. Run it after `cargo build -p disk-atlas --features test-driver --bin disk-atlas`:
 
 ```
 pwsh -File tools\test-pipe\smoke.ps1
