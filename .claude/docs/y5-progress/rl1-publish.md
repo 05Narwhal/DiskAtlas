@@ -42,7 +42,7 @@ Both are listed under Known problems. They should go in before the app is publis
 
 1. Crates: `bash X:/disk-atlas-testing/y5-n/rl1/publish-262.sh` (9 new names, rate limited: about an hour).
 2. New repos for `atlas-erofs -hop -ldm -lvm -raid -simg -spaces -wim -zfs`, then push every crate's `release-26.2.0-a` to its `main` on GitHub. Do **not** run `create-github-repos.sh` as it is: it pushes every local `main`, L13's unfinished work included.
-3. Merge each `release-26.2.0-a` into its local `main` (`atlas-f2fs` has moved on; `atlas-wim` has someone's uncommitted LZMS work in the main checkout).
+3. Merge each `release-26.2.0-a` into its local `main` (`atlas-f2fs` has moved on; `atlas-wim` has someone's uncommitted LZMS work in the main checkout). `atlas-hop` has too (lane O, main e69419d: post-quantum key exchange, `aws-lc-rs` instead of `ring`): the merge touches `Cargo.toml` next to those lines. 26.2.0-a is the pin without it, so the next publish of `atlas-hop` needs a new version number. The two still connect to each other (X25519).
 4. App, in `.worktrees/rel-26.2.0`, without `--config`: `cargo check --workspace` (moves `Cargo.lock` to the registry), `cargo test --workspace --locked`, date the `## [26.2.0-beta] - unreleased` heading by hand (`bump.ps1` refuses: the version is already set), commit, no trailer.
 5. Apply the macOS answer to `.github/workflows/release.yml` and the CHANGELOG lines about the packages.
 6. Push `dev` and `release-26.2.0-beta`, tag `v26.2.0-beta`, push the tag. Wait for the workflow, check the draft release, publish it. This would be the first public binary release: 26.1.0-beta's workflow failed.
