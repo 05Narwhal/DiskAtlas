@@ -975,7 +975,11 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("escape", host_ops::EditCancel, editing),
     ]);
     // Copy, cut and paste are the field's own, not the files' of a list around it.
-    leave_to_field(cx, RENAMING, &[&["secondary-c", "secondary-x", "secondary-v"]]);
+    leave_to_field(
+        cx,
+        RENAMING,
+        &[&["secondary-c", "secondary-x", "secondary-v"]],
+    );
     cx.bind_keys([
         KeyBinding::new("menu", menu::Open, Some(SIDEBAR)),
         KeyBinding::new("shift-f10", menu::Open, Some(SIDEBAR)),
@@ -1205,4 +1209,37 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("enter", Press, button),
         KeyBinding::new("space", Press, button),
     ]);
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{KeyContext, Keystroke, TestAppContext};
+
+    use super::*;
+
+    /// The panel's one-letter keys and the clipboard keys must reach the listener of a field
+    /// inside Quick Look: no binding, the panel's included, may take them.
+    #[gpui::test]
+    fn fields_in_quick_look_keep_their_keys(cx: &mut TestAppContext) {
+        cx.update(init);
+        let keymap = cx.update(|cx| cx.key_bindings());
+        let keymap = keymap.borrow();
+        for field in [BYTES_FIND, BYTES_GO_TO, PDF_INPUT] {
+            let contexts = [QUICK_LOOK, field].map(|name| {
+                KeyContext::parse(name).unwrap_or_else(|error| panic!("{name}: {error}"))
+            });
+            for key in [
+                "k",
+                "0",
+                "space",
+                "secondary-c",
+                "secondary-x",
+                "secondary-v",
+            ] {
+                let typed = Keystroke::parse(key).unwrap_or_else(|error| panic!("{key}: {error}"));
+                let (bound, _) = keymap.bindings_for_input(&[typed], &contexts);
+                assert!(bound.is_empty(), "{key} in {field}: {bound:?}");
+            }
+        }
+    }
 }

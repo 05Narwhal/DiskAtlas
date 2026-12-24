@@ -33,7 +33,7 @@ use gpui::{
 
 use crate::assets::icon;
 use crate::components::menu::{MenuItem, MenuSlot};
-use crate::components::rename_text::rename_text;
+use crate::components::rename_text::{field_key, rename_text};
 use crate::keymap::{BUTTON, PROPERTIES, RENAMING, controls, host_ops, workspace};
 use crate::platform::file_meta::MAX_COMMENT;
 use crate::state::checksum::{Checksum, Phase, running_text};
@@ -43,7 +43,7 @@ use crate::state::labels;
 use crate::state::properties::{
     Header, LABELS_SECTION, LabelChange, Properties, PropertiesEnv, PropertiesTarget,
 };
-use crate::state::rename::RenameEdit;
+use crate::state::rename::{FieldKey, Limit, RenameEdit, Rules};
 use crate::theme::colors::{label_colour, mix};
 use crate::theme::{
     Colors, Theme, fonts, metrics, motion,

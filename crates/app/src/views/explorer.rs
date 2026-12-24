@@ -22,6 +22,7 @@ mod columns;
 #[cfg(feature = "test-driver")]
 mod test_hooks;
 
+use crate::components::rename_text::field_key;
 use std::cell::Cell;
 use std::f32::consts::FRAC_PI_2;
 use std::ops::Range;
@@ -89,7 +90,7 @@ use crate::state::menus::{BUILT, MAX_ROW_FACTS, MenuState, MenuTarget, RowFacts,
 use crate::state::navigation::Location;
 use crate::state::order::{SortColumn, SortSpec};
 use crate::state::portable;
-use crate::state::rename::RenameEdit;
+use crate::state::rename::{ANY_LENGTH, FieldKey, RenameEdit};
 use crate::state::search::{Search, SearchEvent};
 use crate::state::selection::Selection;
 use crate::state::sources::{Availability, ExtractRequest, SourceId, SourcesEvent};

@@ -30,10 +30,10 @@ use gpui::{
 };
 
 use crate::components::copy_ui::outline_button;
-use crate::components::rename_text::rename_text;
+use crate::components::rename_text::{field_key, field_line, rename_text};
 use crate::keymap::{BUTTON, COMPRESS_SHEET, PDF_INPUT, RENAMING, controls, host_ops, pdf};
 use crate::state::compress::{self, DEFAULT_LEVEL_INDEX, FORMATS, LEVELS, Request, SPLITS};
-use crate::state::rename::RenameEdit;
+use crate::state::rename::{ANY_LENGTH, FieldKey, Limit, RenameEdit, Rules};
 use crate::theme::{
     Colors, Theme, metrics, motion,
     scale::{elevation, radius, space, text},

@@ -20,6 +20,8 @@
 //! It floats over the top of the file list like the Compress sheet, rises in and fades, takes the
 //! keyboard and gives it back. Enter unlocks, Esc cancels, Tab walks the controls.
 
+use crate::components::rename_text::{field_key, field_line};
+use crate::state::rename::{FieldKey, Limit, RenameEdit, Rules};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -27,8 +29,8 @@ use disk_atlas_lib::crypt::veracrypt::{KEYFILES_MAX, VeraSecret};
 
 use gpui::{
     Animation, AnimationExt, AnyElement, ClickEvent, Context, Entity, FocusHandle, IntoElement,
-    KeyDownEvent, PathPromptOptions, Render, SharedString, Stateful, Subscription, Window, div,
-    prelude::*, px, transparent_black,
+    KeyDownEvent, Keystroke, PathPromptOptions, Render, SharedString, Stateful, Subscription,
+    Window, div, prelude::*, px, transparent_black,
 };
 
 use crate::components::copy_ui::outline_button;

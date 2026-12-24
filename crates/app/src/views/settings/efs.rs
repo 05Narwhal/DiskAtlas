@@ -24,11 +24,12 @@ use gpui::{
 };
 
 use super::{EditKey, ROW_HEIGHT, SettingsView, edit_key, sizes};
+use crate::components::rename_text::field_line;
 use crate::state::efs_keys::{self, Import, KeysChanged};
-use crate::state::rename::RenameEdit;
+use crate::state::rename::{Limit, RenameEdit, Rules};
 use crate::theme::{
     Colors,
-    scale::{space, text},
+    scale::{radius, space, text},
 };
 
 /// The most characters of a certificate file's password.
@@ -77,20 +78,6 @@ impl EfsPage {
                 .collect(),
             _watch: cx.observe_global::<KeysChanged>(|_, cx| cx.notify()),
         }
-    }
-
-    /// The password dots with a cursor, while one is being typed.
-    fn dots(&self) -> Option<String> {
-        let adding = self.adding.as_ref()?;
-        let edit = &adding.password;
-        let total = edit.text().chars().count();
-        let at = edit.text()[..edit.selection().end.min(edit.text().len())]
-            .chars()
-            .count();
-        let mut shown: String = "\u{2022}".repeat(at);
-        shown.push('\u{2502}');
-        shown.push_str(&"\u{2022}".repeat(total.saturating_sub(at)));
-        Some(shown)
     }
 
     /// Forgets a certificate file that was being added.
@@ -289,22 +276,41 @@ impl SettingsView {
         if let Some(adding) = &self.efs.adding {
             let label = adding.import.label.clone();
             let trying = adding.trying;
-            let dots = self.efs.dots().unwrap_or_default();
-            let field = Self::text_button(
-                "settings-efs-password",
-                if trying {
-                    SharedString::from("Opening\u{2026}")
-                } else if dots.chars().count() <= 1 {
-                    SharedString::from("Password\u{2026}")
-                } else {
-                    SharedString::from(dots)
-                },
-                &self.efs.focus[2],
-                colors,
+            let placeholder = if trying {
+                Some("Opening\u{2026}")
+            } else if adding.password.is_empty() {
+                Some("Password\u{2026}")
+            } else {
+                None
+            };
+            let line = field_line(
+                "settings-efs-password-line",
+                &adding.password,
+                true,
                 !trying,
-                !trying,
-            )
-            .min_w(gpui::px(200.));
+                &colors,
+                cx,
+                |this: &mut Self| this.efs.adding.as_mut().map(|a| &mut a.password),
+            );
+            let field = div()
+                .id("settings-efs-password")
+                .track_focus(&self.efs.focus[2])
+                .flex()
+                .flex_none()
+                .items_center()
+                .w(gpui::px(200.))
+                .h(sizes::CONTROL)
+                .px(space::S8)
+                .rounded(radius::field())
+                .bg(colors.field)
+                .border_1()
+                .border_color(colors.line)
+                .text_size(text::BODY.size)
+                .overflow_hidden()
+                .child(match placeholder {
+                    Some(words) => div().text_color(colors.ink3).child(words),
+                    None => div().flex_1().min_w_0().child(line),
+                });
             let add = Self::pressable(
                 Self::text_button(
                     "settings-efs-add",

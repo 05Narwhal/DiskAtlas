@@ -18,6 +18,8 @@
 //! come first; Enter runs the one under the cursor in the view that had the focus before. It fades
 //! in; reduced motion shows it at once. The palette only chooses: the window runs the command.
 
+use crate::components::rename_text::{field_key, field_line};
+use crate::state::rename::{ANY_LENGTH, FieldKey, RenameEdit};
 use gpui::{
     AnimationExt as _, AnyElement, App, Context, EventEmitter, FocusHandle, Focusable,
     KeyDownEvent, MouseButton, MouseDownEvent, ScrollWheelEvent, SharedString, Window, div,
@@ -27,7 +29,6 @@ use gpui::{
 use crate::keymap::{PALETTE, palette};
 use crate::state::keybinds::{self, Scope};
 use crate::state::palette as rules;
-use crate::state::rename;
 use crate::state::settings::Settings;
 use crate::theme::scale::{elevation, radius, size, space, text};
 use crate::theme::{Theme, motion};

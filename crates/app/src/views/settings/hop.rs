@@ -25,7 +25,7 @@ use gpui::{Context, Div, FocusHandle, ParentElement, Subscription, Window, div, 
 use super::{EditKey, ROW_HEIGHT, SettingsView, edit_key, sizes};
 use crate::state::hop::{Hop, Status};
 use crate::state::hop_job::{Direction, HistoryEntry};
-use crate::state::rename::RenameEdit;
+use crate::state::rename::{Limit, RenameEdit, Rules};
 use crate::state::settings::Settings;
 use crate::theme::{
     Colors,

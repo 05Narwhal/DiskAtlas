@@ -21,6 +21,8 @@
 //! the ring's lock is held for the copy and no longer. The list is virtualised. New lines do not
 //! animate (`x1` 9): the console must not slow the app that fills it.
 
+use crate::components::rename_text::{field_key, field_line};
+use crate::state::rename::{FieldKey, Limit, RenameEdit, Rules};
 use std::time::Duration;
 
 use gpui::{

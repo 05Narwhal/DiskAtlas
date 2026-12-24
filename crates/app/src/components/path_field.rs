@@ -24,14 +24,14 @@
 use std::path::PathBuf;
 
 use gpui::{
-    AnimationExt, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    IntoElement, KeyDownEvent, Render, SharedString, Window, div, prelude::*,
+    AnimationExt, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
+    KeyDownEvent, Render, SharedString, Window, div, prelude::*,
 };
 
-use crate::components::rename_text::rename_text;
+use crate::components::rename_text::{field_key, rename_text};
 use crate::state::navigation::{Crumb, Location, Navigation};
 use crate::state::path_input::{self, Env, Place};
-use crate::state::rename::RenameEdit;
+use crate::state::rename::{ANY_LENGTH, FieldKey, RenameEdit};
 use crate::state::sources::Sources;
 use crate::theme::{
     Colors, Theme, metrics,

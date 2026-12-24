@@ -32,13 +32,13 @@ use gpui::{
 };
 
 use crate::components::modal;
-use crate::components::rename_text::rename_text;
+use crate::components::rename_text::{field_key, rename_text};
 use crate::keymap::{BUTTON, RENAMING, controls, host_ops, workspace};
 use crate::platform::accounts::{account_name, account_sid};
 use crate::state::permissions::Lookup;
 use crate::state::permissions_edit::{COMMON, Draft, Entry, Inheritance, Right, principal_from};
 use crate::state::portable::PortableWriter;
-use crate::state::rename::RenameEdit;
+use crate::state::rename::{FieldKey, Limit, RenameEdit, Rules};
 use crate::state::transfers::{PermissionsChanged, Place, Spec, Transfers, Work};
 use crate::theme::{
     Colors, Icon, Theme, fonts, metrics, motion,

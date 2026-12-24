@@ -21,6 +21,9 @@
 //! from the view out first) and drawn with the search hits over them. Find searches every page
 //! in batches and jumps between matches; an encrypted file asks for its password.
 
+use crate::components::rename_text::{field_key, field_line};
+use crate::components::text_line::TextLine;
+use crate::state::rename::{FieldKey, Limit, RenameEdit, Rules};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;

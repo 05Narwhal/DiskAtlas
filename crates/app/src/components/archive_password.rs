@@ -20,6 +20,8 @@
 //! `PdfInput` key context), and the characters show as dots. Encrypted volumes ask in the unlock
 //! sheet (`unlock_sheet.rs`).
 
+use crate::components::rename_text::{field_key, field_line};
+use crate::state::rename::{FieldKey, Limit, RenameEdit, Rules};
 use gpui::{
     Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Render, SharedString, Subscription,
     Window, WindowId, div, prelude::*, px,

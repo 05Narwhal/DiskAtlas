@@ -29,19 +29,19 @@ use std::sync::atomic::AtomicBool;
 
 use disk_atlas_lib::extract::{CopyOptions, copy_out};
 use gpui::{
-    Action, AnimationExt, App, Bounds, ClipboardItem, Context, Div, Entity, FocusHandle,
-    FontWeight, IntoElement, KeyDownEvent, Pixels, PromptLevel, Render, SharedString, Stateful,
-    Subscription, WeakEntity, Window, div, point, prelude::*, svg,
+    Action, AnimationExt, App, Bounds, Context, Div, Entity, FocusHandle, FontWeight, IntoElement,
+    KeyDownEvent, Pixels, PromptLevel, Render, SharedString, Stateful, Subscription, WeakEntity,
+    Window, div, point, prelude::*, svg,
 };
 
 use crate::assets::icon;
 use crate::components::copy_ui::{self, outline_button};
 use crate::components::menu::{MenuItem, MenuSlot};
-use crate::components::rename_text::rename_text;
+use crate::components::rename_text::{field_key, rename_text};
 use crate::keymap::{BUTTON, controls};
 use crate::picker::{self, PickMode};
 use crate::state::listing::Listing;
-use crate::state::rename::RenameEdit;
+use crate::state::rename::{ANY_LENGTH, FieldKey, RenameEdit};
 use crate::state::transfers::items_of;
 use crate::theme::{
     Colors, Theme, metrics,

@@ -579,12 +579,18 @@ mod tests {
         let rules = Rules::text(Limit::Chars(8));
         let mut edit = RenameEdit::at_end("abc");
         let mut clip = String::new();
-        assert_eq!(press(&mut edit, "secondary-c", rules, &mut clip), FieldKey::Moved);
+        assert_eq!(
+            press(&mut edit, "secondary-c", rules, &mut clip),
+            FieldKey::Moved
+        );
         assert_eq!(clip, "", "nothing selected, nothing copied");
         press(&mut edit, "secondary-a", rules, &mut clip);
         press(&mut edit, "secondary-c", rules, &mut clip);
         assert_eq!(clip, "abc");
-        assert_eq!(press(&mut edit, "secondary-x", rules, &mut clip), FieldKey::Changed);
+        assert_eq!(
+            press(&mut edit, "secondary-x", rules, &mut clip),
+            FieldKey::Changed
+        );
         assert_eq!(edit.text(), "");
         press(&mut edit, "secondary-v", rules, &mut clip);
         press(&mut edit, "secondary-v", rules, &mut clip);

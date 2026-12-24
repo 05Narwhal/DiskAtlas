@@ -28,6 +28,8 @@
 //! Sections the table does not fill: Keyboard (a static list of the shortcuts the keymap binds,
 //! kept by hand next to `keymap.rs`), Advanced's actions, and About. Extensions appears with M8.
 
+use crate::components::rename_text::{field_key, field_line};
+use crate::state::rename::{FieldKey, Limit, RenameEdit, Rules};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::f32::consts::FRAC_PI_2;

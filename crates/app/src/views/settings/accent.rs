@@ -21,6 +21,8 @@
 //! The hex field takes its keys through the same interceptor as the label names; F's shared text
 //! field replaces it when it lands.
 
+use crate::components::rename_text::field_key;
+use crate::state::rename::{Limit, Rules};
 use gpui::{
     AnyElement, Bounds, Context, DispatchPhase, Div, IntoElement, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Window, canvas, div, hsla, linear_color_stop,

@@ -30,6 +30,8 @@
 //! Keys: the grid has the `BytesGrid` context, deeper than the panel's, so its arrow keys move the
 //! selection and not the file list's; the "Go to byte" field has `BytesGoTo` for the same reason.
 
+use crate::components::rename_text::{field_key, field_line};
+use crate::state::rename::{FieldKey, Limit, RenameEdit, Rules};
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
@@ -1346,7 +1348,13 @@ impl BytesView {
 
     /// The Find field above the grid: the text, Text / Hex, Previous and Next, and what the last
     /// search said or how many matches there are.
-    fn render_find(&self, find: &FindState, colors: &Colors, cx: &mut Context<Self>) -> AnyElement {
+    fn render_find(
+        &self,
+        find: &FindState,
+        focused: bool,
+        colors: &Colors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let ink = colors.ink;
         let typed = if find.text.is_empty() {
             div()
@@ -1361,7 +1369,7 @@ impl BytesView {
                 "bytes-find-line",
                 &find.text,
                 false,
-                true,
+                focused,
                 colors,
                 cx,
                 |this: &mut Self| this.find.as_mut().map(|find| &mut find.text),
@@ -1552,7 +1560,13 @@ impl BytesView {
     }
 
     /// The "Go to byte" field above the grid.
-    fn render_go_to(&self, go_to: &GoTo, colors: &Colors, cx: &mut Context<Self>) -> Div {
+    fn render_go_to(
+        &self,
+        go_to: &GoTo,
+        focused: bool,
+        colors: &Colors,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let ink = colors.ink;
         let typed = if go_to.text.is_empty() {
             div()
@@ -1564,7 +1578,7 @@ impl BytesView {
                 "bytes-go-to-line",
                 &go_to.text,
                 false,
-                true,
+                focused,
                 colors,
                 cx,
                 |this: &mut Self| this.go_to.as_mut().map(|go_to| &mut go_to.text),
@@ -1938,16 +1952,16 @@ impl Render for BytesView {
             .focus(move |style| style.border_color(ink2))
             .child(measure(Rc::clone(&self.grid_bounds)))
             .child(list);
-        let go_to = self
-            .go_to
-            .as_ref()
-            .map(|go_to| self.render_go_to(go_to, &colors, cx));
+        let go_to = self.go_to.as_ref().map(|go_to| {
+            let focused = self.go_to_focus.is_focused(window);
+            self.render_go_to(go_to, focused, &colors, cx)
+        });
         // The side column gives way when the window is too narrow for the whole grid.
         let side = show_side.then(|| self.render_side(&colors, cx));
-        let find = self
-            .find
-            .as_ref()
-            .map(|find| self.render_find(find, &colors, cx));
+        let find = self.find.as_ref().map(|find| {
+            let focused = self.find_focus.is_focused(window);
+            self.render_find(find, focused, &colors, cx)
+        });
         let first = self.first_visible_byte();
         let shown = ((self.grid_bounds.get().size.height / metrics::BYTES_ROW_HEIGHT).ceil()
             as u64)

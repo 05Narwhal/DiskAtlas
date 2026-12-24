@@ -23,9 +23,9 @@ use std::path::{Path, PathBuf};
 use gpui::{Action, AnyElement, App, SharedString, actions};
 
 use super::*;
-use crate::components::rename_text::{rename_text, word_actions};
+use crate::components::rename_text::{field_key, rename_text, word_actions};
 use crate::keymap::RENAMING;
-use crate::state::rename::RenameEdit;
+use crate::state::rename::{ANY_LENGTH, FieldKey, RenameEdit};
 use crate::state::sidebar_layout::{Move, UserSection};
 
 actions!(
@@ -334,8 +334,6 @@ impl Sidebar {
 
     fn rename_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
-        let modifiers = keystroke.modifiers;
-        let (shift, command) = (modifiers.shift, modifiers.secondary());
         let Some((_, edit)) = self.renaming.as_mut() else {
             return;
         };
