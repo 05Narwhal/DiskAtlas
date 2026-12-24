@@ -120,7 +120,7 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: medium
 ## BG6 (row B6 of `.claude/docs/y6/lane-b.md`): DONE 2026-12-24
 
 **Comparison and steps:** `.claude/docs/y6/signing.md`. Recommendation: SignPath Foundation (free), else Certum
-(EUR 49 a year). Julian, `e1224181143cde`: **stay unsigned for now**, so signing steps 1 to 7 are not open work.
+(EUR 49 a year). The question `e1224181143cde` was skipped (Julian away; manager), so the choice is open.
 Nothing bought or applied for.
 
 **Fixed on the way.** A signature is appended to the file, so `payload.rs`, which read the trailer from the last

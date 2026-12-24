@@ -2,8 +2,8 @@
 
 Provider pages read 2026-12-24. Nothing was bought, applied for or uploaded.
 
-**Decision (Julian, 2026-12-24, `e1224181143cde`): stay unsigned for now.** The recommendation and steps below are kept
-for when that changes; nothing here is to be done until Julian asks.
+**Open for Julian:** which option (recommended: SignPath Foundation). The question `e1224181143cde` was skipped while
+Julian was away, so nothing is decided. Nothing is to be applied for or bought until he chooses.
 
 ## What signing does and does not do
 
