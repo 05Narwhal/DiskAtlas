@@ -626,6 +626,8 @@ Crate `main`s (nothing pushed or published): `atlas-f2fs` `a43c222`, `atlas-btrf
 
 **Test data**: this unit's images, fuzz folders and `target\` folders are deleted; scripts are kept (`app\shots.sh`, `app\shoot.ps1`, `f2fs\big\compact.sh`).
 
+**For later UI sessions**: a cloaked test instance (`docs/test-pipe.md`, built with `--features test-driver`) takes screenshots without showing a window or using the mouse: open images over the pipe and `PostMessage` only what the pipe lacks (clicks, right clicks, typing as `WM_KEYDOWN`/`WM_KEYUP`; `WM_CHAR` alone never reached the password field). Wait for the process to exit before the next run, or its ping hits the dying pipe. Worked example: `app\shoot.ps1`.
+
 **Open.**
 
 - missing: a realtime device that is itself inside LUKS cannot be picked (unlocking it says the data is not recognised) -> Z
