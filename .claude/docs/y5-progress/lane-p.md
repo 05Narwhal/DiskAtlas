@@ -104,7 +104,7 @@ Row I3 of `.claude/docs/y6/lane-i.md`. Engine only: no file under `crates/app` c
 | `push` (one thread, walks the whole index) | 0.33 to 0.48 s |
 | load without a log / with three records | 0.34 s / 0.54 s |
 
-**Gates** (at `14015279`): `cargo test -p disk-atlas-lib --lib search::` 161 passed, 11 ignored; clippy `-p disk-atlas-lib` with `--all-targets --all-features -D warnings` and `--lib` with no features clean; `cargo fmt --all --check` passes. The app, with no file of its own changed: `cargo test -p disk-atlas state::search::` 27 passed.
+**Gates** (run before the rebase; the engine commit is now `9b62d570`, and the search tests passed again, 161, on `dev` at `a52d0718`): `cargo test -p disk-atlas-lib --lib search::` 161 passed, 11 ignored; clippy `-p disk-atlas-lib` with `--all-targets --all-features -D warnings` and `--lib` with no features clean; `cargo fmt --all --check` passes. The app, with no file of its own changed: `cargo test -p disk-atlas state::search::` 27 passed.
 
 **For IX4.**
 - `push` needs the old index, so call it when a refresh installs the new one (both are in hand); holding the old one until the next save would keep a second index in memory. `append_to` at the save cadence. On any error, do a full save.
