@@ -632,6 +632,14 @@ impl Render for StatusBar {
     }
 }
 
+#[cfg(feature = "test-driver")]
+impl StatusBar {
+    /// The archive password strip of this window.
+    pub(crate) fn test_password_strip(&self) -> Entity<PasswordStrip> {
+        self.password.clone()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

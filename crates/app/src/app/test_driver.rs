@@ -17,11 +17,12 @@
 //! request does to this window, and the JSON that says what the window shows. Nothing here takes
 //! the focus, moves the cursor or activates the window.
 
-use gpui::{Context, Focusable, Window};
+use gpui::{Action, Context, Focusable, Window};
 use serde_json::{Value, json};
 
 use super::Workspace;
-use crate::platform::test_pipe::{Outcome, Request, Target};
+use crate::keymap::{context, file_list, host_ops, quick_look, workspace};
+use crate::platform::test_pipe::{self, Outcome, Request, Target, Tick};
 
 /// Most selected rows `state` lists by name.
 const LISTED_SELECTION: usize = 50;
@@ -69,6 +70,64 @@ impl Workspace {
                 }
                 Outcome::Json(json!({ "queued": true }))
             }
+            Request::Menu { name } => {
+                let done = self.explorer.update(cx, |explorer, cx| {
+                    explorer.test_open_menu(name.as_deref(), window, cx)
+                });
+                outcome(done.map(|()| json!({ "menu": self.explorer.read(cx).test_menu(cx) })))
+            }
+            Request::MenuPick { label, submenu } => outcome(
+                self.test_menu_pick(&label, submenu.as_deref(), window, cx)
+                    .map(|()| json!({ "picked": label })),
+            ),
+            Request::Enter(name) => outcome(
+                self.explorer
+                    .update(cx, |explorer, cx| explorer.test_enter(&name, cx))
+                    .map(|()| json!({ "queued": true })),
+            ),
+            Request::Password { text, recovery } => outcome(
+                self.test_password(&text, recovery, window, cx)
+                    .map(|()| json!({ "queued": true })),
+            ),
+            Request::NameEdit(text) => outcome(
+                self.test_write_gate(cx)
+                    .and_then(|()| {
+                        self.explorer.update(cx, |explorer, cx| {
+                            explorer.test_name_edit(&text, window, cx)
+                        })
+                    })
+                    .map(|()| json!({ "queued": true })),
+            ),
+            Request::Answer { button, tick } => {
+                let tick: &[usize] = match tick {
+                    None => &[],
+                    Some(Tick::Source) => &[0],
+                    Some(Tick::Destination) => &[1],
+                    Some(Tick::Both) => &[0, 1],
+                };
+                let here = window.window_handle().window_id();
+                outcome(
+                    self.test_write_gate(cx)
+                        .and_then(|()| {
+                            crate::components::modal::test_answer(cx, here, &button, tick)
+                        })
+                        .map(|()| json!({ "pressed": button })),
+                )
+            }
+            Request::Settings { section } => {
+                use crate::views::settings;
+                let section = match section.as_deref() {
+                    None => None,
+                    Some(word) => match settings::section_from_key(word) {
+                        Some(section) => Some(section),
+                        None => return Outcome::Failed(format!("no section called `{word}`")),
+                    },
+                };
+                settings::show(cx, section, "");
+                Outcome::Json(json!({ "queued": true }))
+            }
+            // The pipe picks the window and hands over what was inside.
+            Request::InWindow(..) => Outcome::Failed("a request names one window".into()),
             // A shot of another window is taken before this one is entered (`test_pipe`).
             Request::Shot { name, .. } => match crate::platform::test_pipe::window_handle(window) {
                 Some(hwnd) => Outcome::Shot { hwnd, name },
@@ -81,20 +140,16 @@ impl Workspace {
     /// moves inside the window only; the window is not activated. A command that view does not
     /// take is an error, not silently lost.
     fn test_command(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        use crate::platform::test_pipe;
         use crate::state::view::ViewMode;
         let Some(command) = crate::state::keybinds::command(&id) else {
             return Outcome::Failed(format!("no command called `{id}`"));
         };
-        if test_pipe::writes(&id) {
-            let listing = self.listing.read(cx);
-            if let Err(why) = test_pipe::write_allowed_here(
-                test_pipe::test_root(),
-                listing.host_folder_path(cx).as_deref(),
-                listing.in_results(),
-            ) {
-                return Outcome::Failed(why);
-            }
+        if test_pipe::writes(&id)
+            && let Err(why) = self
+                .test_write_gate(cx)
+                .and_then(|()| self.test_paste_into_gate(&id, cx))
+        {
+            return Outcome::Failed(why);
         }
         // The order the views are drawn in (`render`). The recycle bin and the disk view take no
         // focus of their own: only the window's commands reach them.
@@ -118,6 +173,111 @@ impl Workspace {
         }
         window.dispatch_action(action, cx);
         Outcome::Json(json!({ "queued": id }))
+    }
+
+    /// Whether something may be written from what the window shows now: writes are allowed and
+    /// the folder shown, links resolved, is below the root.
+    fn test_write_gate(&self, cx: &gpui::App) -> Result<(), String> {
+        if !test_pipe::Policy::from_env().allow_writes {
+            return Err(format!(
+                "this writes; start the app with {}=1 to allow it",
+                test_pipe::WRITES_ENV
+            ));
+        }
+        let listing = self.listing.read(cx);
+        // Resolved on the UI thread: a debug build's test hook, never a person's frame.
+        let folder = listing
+            .host_folder_path(cx)
+            .map(|folder| crate::resolve_path(&folder).unwrap_or(folder));
+        test_pipe::write_allowed_here(
+            test_pipe::test_root(),
+            folder.as_deref(),
+            listing.in_results(),
+        )
+    }
+
+    /// "Paste into" writes into the selected folder, not the one shown: a link there could lead
+    /// out of the root.
+    fn test_paste_into_gate(&self, id: &str, cx: &gpui::App) -> Result<(), String> {
+        let listing = self.listing.read(cx);
+        let linked = id == "paste_into"
+            && listing
+                .selected_positions(LISTED_SELECTION)
+                .into_iter()
+                .any(|position| listing.is_link_row(position));
+        if linked {
+            Err("`paste_into` does not paste into a link".into())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Chooses an item of the open menu, after judging what it does the way a command is judged.
+    fn test_menu_pick(
+        &mut self,
+        label: &str,
+        submenu: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let action = self
+            .explorer
+            .read(cx)
+            .test_menu_action(label, submenu, cx)?;
+        match menu_class(action.as_ref()) {
+            MenuClass::Reads => {}
+            MenuClass::Clipboard if test_pipe::private_clipboard() => {}
+            MenuClass::Writes => self.test_write_gate(cx)?,
+            MenuClass::Clipboard | MenuClass::Refused => {
+                return Err(format!("`{label}` is not available through the test pipe"));
+            }
+        }
+        self.explorer.update(cx, |explorer, cx| {
+            explorer.test_menu_pick(label, submenu, window, cx)
+        })
+    }
+
+    /// Types `text` into whatever asks this window for a password.
+    fn test_password(
+        &mut self,
+        text: &str,
+        recovery: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let question = self
+            .test_question(window, cx)
+            .ok_or("nothing asks for a password")?;
+        // A password that turns writing on is a write.
+        if question.write && !test_pipe::Policy::from_env().allow_writes {
+            return Err(format!(
+                "this password turns writing on; start the app with {}=1 to allow it",
+                test_pipe::WRITES_ENV
+            ));
+        }
+        if question.volume {
+            self.explorer.update(cx, |explorer, cx| {
+                explorer.test_unlock(text, recovery, window, cx)
+            })
+        } else {
+            let strip = self.statusbar.read(cx).test_password_strip();
+            strip.update(cx, |strip, cx| strip.test_submit(text, cx));
+            Ok(())
+        }
+    }
+
+    /// The password question this window shows: a volume's first, as the views do.
+    fn test_question(
+        &self,
+        window: &Window,
+        cx: &gpui::App,
+    ) -> Option<crate::state::sources::PasswordQuestion> {
+        let here = window.window_handle().window_id();
+        let sources = self.sources.read(cx);
+        sources
+            .volume_question()
+            .filter(|question| question.window.is_none_or(|asked| asked == here))
+            .or_else(|| sources.archive_question(here))
     }
 
     /// What the window shows, for a script to check without a picture.
@@ -179,6 +339,27 @@ impl Workspace {
             "quick_look_open": self.quick_look.read(cx).is_open(),
             "palette_open": self.palette.is_some(),
             "view": self.test_view(cx),
+            "prompt": self.test_question(window, cx).map(|question| json!({
+                "kind": if question.volume { "volume" } else { "archive" },
+                "name": question.name.as_ref(),
+                "format": question.format.as_ref(),
+                "wrong": question.wrong,
+                "trying": question.trying,
+                "write": question.write,
+                "failure": question.failure.as_ref().map(|why| why.as_ref()),
+            })),
+            "menu": self.explorer.read(cx).test_menu(cx),
+            "name_edit": self.explorer.read(cx).test_name_edit_state(),
+            "notice": self.explorer.read(cx).test_notice(),
+            "dialog": crate::components::modal::test_state(cx, window.window_handle().window_id()),
+            // Copies, moves and extracts run here; a script waits until it is false.
+            "busy": self.transfers.read(cx).is_busy(),
+            "settings": crate::views::settings::test_state(cx),
+            "main": window.window_handle().window_id().as_u64(),
+            "main_windows": crate::views::aux_window::main_windows(cx)
+                .iter()
+                .map(|handle| handle.window_id().as_u64())
+                .collect::<Vec<_>>(),
             "other_windows": crate::views::aux_window::others(cx)
                 .iter()
                 .map(|(_, key)| crate::platform::test_pipe::window_name(key))
@@ -208,5 +389,125 @@ impl Workspace {
                 ViewMode::Columns => "columns",
             }
         }
+    }
+}
+
+/// A result as the pipe answers it.
+fn outcome(result: Result<Value, String>) -> Outcome {
+    match result {
+        Ok(value) => Outcome::Json(value),
+        Err(why) => Outcome::Failed(why),
+    }
+}
+
+/// What choosing a menu item would do, as far as the pipe cares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuClass {
+    /// Changes what the window shows, or the app's own settings.
+    Reads,
+    /// Puts files on the clipboard: only an instance with its own.
+    Clipboard,
+    /// Changes files: the write gate.
+    Writes,
+    /// Starts another program, opens a native dialog, writes the system clipboard or takes a
+    /// disk away; and anything nobody has judged yet.
+    Refused,
+}
+
+/// Judges a menu item by its action. An action not listed here is refused, so a new menu item
+/// stays closed until somebody looks at it.
+fn menu_class(action: &dyn Action) -> MenuClass {
+    let any = action.as_any();
+    macro_rules! is {
+        ($($action:ty),+ $(,)?) => {
+            false $(|| any.is::<$action>())+
+        };
+    }
+    if is!(host_ops::CopyItems, host_ops::CutItems) {
+        MenuClass::Clipboard
+    } else if is!(
+        host_ops::PasteItems,
+        host_ops::NewFolder,
+        host_ops::Rename,
+        host_ops::MoveToTrash,
+        context::Duplicate,
+        context::ToggleHidden,
+        context::LabelRed,
+        context::LabelOrange,
+        context::LabelYellow,
+        context::LabelGreen,
+        context::LabelBlue,
+        context::LabelPurple,
+        context::LabelGray,
+        context::ClearLabel,
+        context::ExtractHere,
+        context::ExtractToFolder,
+        context::Compress,
+        context::RotateLeft,
+        context::RotateRight,
+    ) {
+        MenuClass::Writes
+    } else if is!(
+        file_list::Open,
+        file_list::ShowPackageContents,
+        file_list::ShowOriginal,
+        file_list::ShowInFolder,
+        quick_look::Toggle,
+        workspace::Refresh,
+        workspace::ShowList,
+        workspace::ShowIcons,
+        workspace::ShowColumns,
+        workspace::ShowSpaceMap,
+        workspace::ShowOnDisk,
+        workspace::ToggleHidden,
+        workspace::ToggleSystemItems,
+        workspace::ToggleHiddenSidebar,
+        workspace::ToggleSystemVolumes,
+        workspace::CalculateSize,
+        workspace::Properties,
+        context::Properties,
+        context::SortByRelevance,
+        context::SortByName,
+        context::SortByFolder,
+        context::SortByModified,
+        context::SortBySize,
+        context::SortByResourceFork,
+        context::SortByKind,
+        context::SortAscending,
+        context::SortDescending,
+        context::SortFoldersFirst,
+        context::SelectSameKind,
+        context::ChecksumItem,
+        context::CompressDialog,
+        context::OpenInDiskAtlas,
+        context::PinFolder,
+        context::PinCurrentFolder,
+    ) {
+        MenuClass::Reads
+    } else {
+        MenuClass::Refused
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn menu_items_are_judged_by_what_they_do_and_unknown_ones_are_closed() {
+        assert_eq!(menu_class(&host_ops::CopyItems), MenuClass::Clipboard);
+        assert_eq!(menu_class(&host_ops::PasteItems), MenuClass::Writes);
+        assert_eq!(menu_class(&host_ops::MoveToTrash), MenuClass::Writes);
+        assert_eq!(menu_class(&context::Duplicate), MenuClass::Writes);
+        assert_eq!(menu_class(&file_list::Open), MenuClass::Reads);
+        // These start another program, ask with a native dialog or write the system clipboard.
+        assert_eq!(menu_class(&file_list::OpenInApp), MenuClass::Refused);
+        assert_eq!(menu_class(&context::OpenWith), MenuClass::Refused);
+        assert_eq!(menu_class(&context::OpenTerminal), MenuClass::Refused);
+        assert_eq!(menu_class(&context::Share), MenuClass::Refused);
+        assert_eq!(menu_class(&context::CopyPath), MenuClass::Refused);
+        assert_eq!(menu_class(&context::ExtractTo), MenuClass::Refused);
+        assert_eq!(menu_class(&workspace::CopyToComputer), MenuClass::Refused);
+        assert_eq!(menu_class(&context::EjectDisk), MenuClass::Refused);
     }
 }

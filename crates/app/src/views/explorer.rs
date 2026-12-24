@@ -19,6 +19,8 @@
 //! data of its own beyond the scroll position and focus.
 
 mod columns;
+#[cfg(feature = "test-driver")]
+mod test_hooks;
 
 use std::cell::Cell;
 use std::f32::consts::FRAC_PI_2;

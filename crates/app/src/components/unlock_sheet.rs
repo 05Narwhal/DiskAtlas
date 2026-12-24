@@ -881,3 +881,38 @@ impl Render for UnlockSheet {
             .into_any_element()
     }
 }
+
+#[cfg(feature = "test-driver")]
+impl UnlockSheet {
+    /// The pipe's `password`: types `secret` into the field (the recovery key's with `recovery`)
+    /// and presses the button, as a person does.
+    pub(crate) fn test_submit(
+        &mut self,
+        secret: &str,
+        recovery: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if !matches!(self.phase, Phase::Open(_)) {
+            return Err("the unlock sheet is not open".into());
+        }
+        if self.trying() {
+            return Err("a password is being tried".into());
+        }
+        if recovery != self.use_recovery {
+            if self.layout().is_none() {
+                return Err("this volume takes no recovery key".into());
+            }
+            self.flip(window, cx);
+        }
+        self.slot = Slot::Main;
+        self.forget();
+        self.insert(secret, cx);
+        if self.secret().is_none() {
+            self.forget();
+            return Err("that is not a whole secret for this volume".into());
+        }
+        self.submit(cx);
+        Ok(())
+    }
+}

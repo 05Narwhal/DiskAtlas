@@ -22,6 +22,9 @@
 //! folder, and the wait for that copy happens on the clipboard thread, never the UI thread.
 //!
 //! Elsewhere there is no system clipboard here: the app's own record is all there is.
+//!
+//! A confined test instance (feature `test-driver`) keeps a clipboard of its own here and never
+//! touches the system one, so a script can copy and paste on a computer somebody is using.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -75,6 +78,10 @@ pub struct Files {
 
 /// Puts host files on the clipboard. Never blocks the caller.
 pub fn set_files(paths: Vec<PathBuf>, cut: bool) -> Stamp {
+    #[cfg(feature = "test-driver")]
+    if own::on() {
+        return own::set(paths, cut);
+    }
     os::set_files(paths, cut)
 }
 
@@ -83,35 +90,121 @@ pub fn set_files(paths: Vec<PathBuf>, cut: bool) -> Stamp {
 /// group descriptor and streams read from the engine; the stage `render` makes is the fallback
 /// for the ones that refuse. Never blocks the caller.
 pub fn set_late(text: String, render: Render, virtuals: Option<VirtualSource>) -> Stamp {
+    #[cfg(feature = "test-driver")]
+    if own::on() {
+        // No other program is offered anything: the app's record holds the rows.
+        return own::set(Vec::new(), false);
+    }
     os::set_late(text, render, virtuals)
 }
 
 /// Whether the clipboard still holds what `stamp` names. Cheap, safe on the UI thread, and moves
 /// no clipboard data.
 pub fn is_current(stamp: &Stamp) -> bool {
+    #[cfg(feature = "test-driver")]
+    if own::on() {
+        return own::is_current(stamp);
+    }
     os::is_current(stamp)
 }
 
 /// Whether the clipboard holds a file list.
 pub fn has_files() -> bool {
+    #[cfg(feature = "test-driver")]
+    if own::on() {
+        return own::has_files();
+    }
     os::has_files()
 }
 
 /// The files on the clipboard. Blocking: run it on a background thread. Not for our own late set
 /// (ask [`is_current`] first): reading that one stages its files.
 pub fn read_files() -> Option<Files> {
+    #[cfg(feature = "test-driver")]
+    if own::on() {
+        return own::read_files();
+    }
     os::read_files()
 }
 
 /// Empties the clipboard if it still holds what `stamp` names. Never blocks.
 pub fn clear(stamp: &Stamp) {
+    #[cfg(feature = "test-driver")]
+    if own::on() {
+        return own::clear(stamp);
+    }
     os::clear(stamp);
 }
 
 /// For app quit: a late object cannot answer once we are gone, so it is taken off the clipboard.
 /// Waits for that, but not long.
 pub fn shutdown() {
+    #[cfg(feature = "test-driver")]
+    if own::on() {
+        return;
+    }
     os::shutdown();
+}
+
+/// The clipboard of a confined test instance: one list of files, in this process.
+#[cfg(feature = "test-driver")]
+mod own {
+    use std::sync::{Mutex, PoisonError};
+
+    use super::{Files, PathBuf, Stamp};
+
+    struct Store {
+        serial: u64,
+        paths: Vec<PathBuf>,
+        cut: bool,
+    }
+
+    static STORE: Mutex<Store> = Mutex::new(Store {
+        serial: 0,
+        paths: Vec::new(),
+        cut: false,
+    });
+
+    pub(super) fn on() -> bool {
+        crate::platform::test_pipe::private_clipboard()
+    }
+
+    fn store() -> std::sync::MutexGuard<'static, Store> {
+        STORE.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn set(paths: Vec<PathBuf>, cut: bool) -> Stamp {
+        let mut store = store();
+        store.serial += 1;
+        store.paths = paths;
+        store.cut = cut;
+        Stamp::new(store.serial, store.serial)
+    }
+
+    pub(super) fn is_current(stamp: &Stamp) -> bool {
+        store().serial == stamp.serial
+    }
+
+    pub(super) fn has_files() -> bool {
+        !store().paths.is_empty()
+    }
+
+    pub(super) fn read_files() -> Option<Files> {
+        let store = store();
+        (!store.paths.is_empty()).then(|| Files {
+            paths: store.paths.clone(),
+            cut: store.cut,
+            stamp: Stamp::new(store.serial, store.serial),
+        })
+    }
+
+    pub(super) fn clear(stamp: &Stamp) {
+        let mut store = store();
+        if store.serial == stamp.serial {
+            store.serial += 1;
+            store.paths.clear();
+        }
+    }
 }
 
 #[cfg(not(windows))]

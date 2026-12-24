@@ -1359,6 +1359,112 @@ impl Render for Menu {
     }
 }
 
+// ---- the test pipe (`app/test_driver.rs`) --------------------------------------------------
+
+#[cfg(feature = "test-driver")]
+impl Menu {
+    /// The items as the pipe's `state` lists them; separators are left out.
+    pub(crate) fn test_items(&self) -> serde_json::Value {
+        test_json(&self.items)
+    }
+
+    /// The row called `label` (an action row button goes by its tip), in the submenu `submenu`
+    /// when given: where it is and what it does. A greyed row and a submenu are errors.
+    pub(crate) fn test_find(
+        &self,
+        label: &str,
+        submenu: Option<&str>,
+    ) -> Result<(Option<usize>, usize, Box<dyn Action>), String> {
+        let (sub, items) = match submenu {
+            None => (None, &self.items),
+            Some(wanted) => self
+                .items
+                .iter()
+                .enumerate()
+                .find_map(|(at, item)| match item {
+                    MenuItem::Submenu { label, items, .. } if label.as_ref() == wanted => {
+                        Some((Some(at), items))
+                    }
+                    _ => None,
+                })
+                .ok_or_else(|| format!("no submenu called `{wanted}`"))?,
+        };
+        let (at, item) = items
+            .iter()
+            .enumerate()
+            .find(|(_, item)| match item {
+                MenuItem::Action { label: have, .. } | MenuItem::Submenu { label: have, .. } => {
+                    have.as_ref() == label
+                }
+                MenuItem::IconButton { tip, .. } => tip.as_ref() == label,
+                MenuItem::Separator => false,
+            })
+            .ok_or_else(|| format!("no item called `{label}`"))?;
+        match item {
+            MenuItem::Action {
+                action, enabled, ..
+            }
+            | MenuItem::IconButton {
+                action, enabled, ..
+            } => match enabled {
+                Enabled::Yes => Ok((sub, at, action.boxed_clone())),
+                Enabled::No { reason } => Err(format!("`{label}` is greyed: {reason}")),
+            },
+            _ => Err(format!("`{label}` is a submenu; give it as `submenu`")),
+        }
+    }
+
+    /// Chooses the row `test_find` found, as a click on it does.
+    pub(crate) fn test_choose(
+        &mut self,
+        sub: Option<usize>,
+        at: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(sub) = sub {
+            self.open_submenu(sub, true, cx);
+        }
+        self.choose(sub.is_some(), at, window, cx);
+    }
+}
+
+#[cfg(feature = "test-driver")]
+fn test_json(items: &[MenuItem]) -> serde_json::Value {
+    use serde_json::json;
+    let reason = |enabled: &Enabled| match enabled {
+        Enabled::Yes => None,
+        Enabled::No { reason } => Some(reason.to_string()),
+    };
+    items
+        .iter()
+        .filter_map(|item| match item {
+            MenuItem::Action {
+                label,
+                enabled,
+                checked,
+                ..
+            } => Some(json!({
+                "label": label.as_ref(),
+                "enabled": matches!(enabled, Enabled::Yes),
+                "reason": reason(enabled),
+                "checked": checked.unwrap_or(false),
+            })),
+            MenuItem::IconButton { tip, enabled, .. } => Some(json!({
+                "label": tip.as_ref(),
+                "button": true,
+                "enabled": matches!(enabled, Enabled::Yes),
+                "reason": reason(enabled),
+            })),
+            MenuItem::Submenu { label, items, .. } => Some(json!({
+                "label": label.as_ref(),
+                "items": test_json(items),
+            })),
+            MenuItem::Separator => None,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

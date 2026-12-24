@@ -3603,6 +3603,44 @@ impl Render for SettingsView {
     }
 }
 
+// ---- the test pipe (`app/test_driver.rs`) --------------------------------------------------
+
+/// What the open Settings window shows, for the pipe's `state`: the section, the search, and on
+/// the storage page the sizes it has counted. `None` while there is no window.
+#[cfg(feature = "test-driver")]
+pub(crate) fn test_state(cx: &App) -> Option<serde_json::Value> {
+    let slot = cx.try_global::<SettingsSlot>()?;
+    slot.handle.filter(|handle| cx.windows().contains(handle))?;
+    let view = slot.view.as_ref()?.upgrade()?;
+    let view = view.read(cx);
+    let storage = (view.section == Section::Advanced).then(|| {
+        let disks: Vec<serde_json::Value> = crate::state::storage_scan::shared(cx)
+            .map(|scan| {
+                scan.read(cx)
+                    .rows()
+                    .iter()
+                    .map(|row| {
+                        serde_json::json!({
+                            "label": row.label.as_ref(),
+                            "measured": row.breakdown.is_some(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        serde_json::json!({
+            "cache": view.storage,
+            "squares": view.usage.cards.test_state(),
+            "disks": disks,
+        })
+    });
+    Some(serde_json::json!({
+        "section": section_key(view.section),
+        "query": view.query,
+        "storage": storage,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;

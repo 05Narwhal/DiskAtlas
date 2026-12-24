@@ -1293,3 +1293,18 @@ impl SettingsView {
 fn open_now(cx: &gpui::App) -> Vec<PathBuf> {
     storage_scan::shared(cx).map_or_else(Vec::new, |model| model.read(cx).open_paths(cx))
 }
+
+#[cfg(feature = "test-driver")]
+impl Cards {
+    /// The squares of the storage page, for the test pipe: `null` while one is being measured.
+    pub(super) fn test_state(&self) -> serde_json::Value {
+        serde_json::json!({
+            "temp": self.temp.as_ref().map(|temp| temp.bytes),
+            "own": self.own.as_ref().map(|(_, total)| total),
+            "bins": self.bins.as_ref().map(|bins| serde_json::json!({
+                "items": bins.rows.len(),
+                "bytes": bins.bytes,
+            })),
+        })
+    }
+}

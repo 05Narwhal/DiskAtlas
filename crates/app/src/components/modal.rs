@@ -125,6 +125,9 @@ pub struct Extras {
 struct State {
     pending: Option<Extras>,
     last_checked: bool,
+    /// The dialogs made so far and still alive, with their windows (the test pipe answers one).
+    #[cfg(feature = "test-driver")]
+    open: Vec<(gpui::WindowId, gpui::WeakEntity<Modal>)>,
 }
 
 impl Global for State {}
@@ -185,6 +188,13 @@ fn build(
         Extras::default()
     };
     let view = cx.new(|cx| Modal::new(level, message, detail, actions, extras, cx));
+    #[cfg(feature = "test-driver")]
+    if cx.has_global::<State>() {
+        let entry = (window.window_handle().window_id(), view.downgrade());
+        let open = &mut cx.global_mut::<State>().open;
+        open.retain(|(_, modal)| modal.upgrade().is_some());
+        open.push(entry);
+    }
     handle.with_view(view, window, cx)
 }
 
@@ -947,6 +957,71 @@ impl Render for Modal {
                     .child(panel),
             )
     }
+}
+
+// ---- the test pipe (`app/test_driver.rs`) --------------------------------------------------
+
+/// The dialog `window` shows now, the newest one that has not been answered.
+#[cfg(feature = "test-driver")]
+fn test_open(cx: &App, window: gpui::WindowId) -> Option<gpui::Entity<Modal>> {
+    cx.try_global::<State>()?
+        .open
+        .iter()
+        .rev()
+        .filter(|(at, _)| *at == window)
+        .filter_map(|(_, modal)| modal.upgrade())
+        .find(|modal| modal.read(cx).leaving.is_none())
+}
+
+/// What the dialog of `window` says, for the pipe's `state`.
+#[cfg(feature = "test-driver")]
+pub(crate) fn test_state(cx: &App, window: gpui::WindowId) -> Option<serde_json::Value> {
+    let modal = test_open(cx, window)?;
+    let modal = modal.read(cx);
+    Some(serde_json::json!({
+        "message": modal.message.as_ref(),
+        "detail": modal.detail.as_ref().map(|detail| detail.as_ref()),
+        "buttons": modal.actions.iter().map(|b| b.label().to_string()).collect::<Vec<_>>(),
+        "chooser": modal.extras.chooser.is_some(),
+    }))
+}
+
+/// The pipe's `answer`: presses the button that reads `button`. `tick` ticks the conflict
+/// chooser's columns first (0 the files coming, 1 those already there).
+#[cfg(feature = "test-driver")]
+pub(crate) fn test_answer(
+    cx: &mut App,
+    window: gpui::WindowId,
+    button: &str,
+    tick: &[usize],
+) -> Result<(), String> {
+    let modal = test_open(cx, window).ok_or("no dialog is open in this window")?;
+    modal.update(cx, |modal, cx| {
+        let ix = modal
+            .actions
+            .iter()
+            .position(|b| b.label().as_ref() == button)
+            .ok_or_else(|| format!("no button called `{button}`"))?;
+        if !tick.is_empty() {
+            if modal.extras.chooser.is_none() {
+                return Err("this dialog has nothing to tick".to_owned());
+            }
+            for &column in tick {
+                if !modal.picks.column_on(column) {
+                    modal.picks.toggle_column(column);
+                }
+            }
+        }
+        if ix == 0 && modal.extras.chooser.is_some() {
+            if !modal.picks.any() {
+                return Err("tick a column first".to_owned());
+            }
+            modal.proceed(cx);
+        } else {
+            modal.choose(ix, cx);
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]

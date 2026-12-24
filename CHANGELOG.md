@@ -8,6 +8,9 @@ the release notes.
 
 ### Fixed
 
+- **FAT: items two or more folders deep could not be changed.** On a FAT12, FAT16 or FAT32 volume with writing on,
+  renaming, deleting, replacing or re-dating a file or folder that deep could fail with "node does not exist" once a
+  folder above it had been read. Nothing was written. Disk Atlas 26.1.0-beta has this fault.
 - **F2FS: files written by Linux could become unreadable.** After Disk Atlas replaced the content of a file that Linux
   had written, Linux could fail to read it ("Structure needs cleaning") or could read other data once the old space
   was used again. Disk Atlas 26.1.0-beta has this fault. It no longer leaves the old cached extent behind; a volume

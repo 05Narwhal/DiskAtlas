@@ -31,6 +31,14 @@
 //! {"id":6,"cmd":"search","text":"kind:picture"}     ("" leaves the search)
 //! {"id":7,"cmd":"shot","name":"after-search"}       (a PNG in <temp>\disk-atlas-test\shots)
 //! {"id":9,"cmd":"shot","name":"prefs","window":"settings"}   (another window of the app)
+//! {"id":10,"cmd":"menu","name":"a.txt"}              (the row menu; without `name`, the folder's)
+//! {"id":11,"cmd":"menu_pick","label":"Duplicate","submenu":"More"}
+//! {"id":12,"cmd":"enter","name":"files.zip"}         (into a folder or an archive)
+//! {"id":13,"cmd":"password","text":"..."}            (into the question that asks for one)
+//! {"id":14,"cmd":"name_edit","text":"new.txt"}       (ends the rename that is open)
+//! {"id":15,"cmd":"answer","button":"Cancel"}         (answers the app's own dialog)
+//! {"id":16,"cmd":"settings","section":"storage"}
+//! {"id":17,"cmd":"state","main":4294967297}          (another main window, by its `state.main`)
 //! ```
 //!
 //! Every reply has `id` (as sent, when it is a string or a number), `ok`, and either `error` or
@@ -44,8 +52,10 @@
 //! `DISK_ATLAS_TEST_ALLOW_WRITES=1`. With `DISK_ATLAS_TEST_ROOT=<folder>` set, `open` and
 //! `select` only reach paths below that folder, and the app indexes only what lies below it
 //! (`DISK_ATLAS_TEST_INDEX_DRIVES=1` lifts that). A command that writes needs both variables and a
-//! folder below the root shown: `go_up` can leave the root. The clipboard is the person's, so no
-//! command that reads or writes it runs at all. A path is never a device (`\\.\`, `\\?\`).
+//! folder below the root shown: `go_up` can leave the root. The clipboard is the person's: copy,
+//! cut and paste run only in an instance with a root, which keeps a clipboard of its own
+//! ([`private_clipboard`]) and never touches the system one. A path is never a device
+//! (`\\.\`, `\\?\`).
 //! Writes still ask in the app, as they do for a person.
 //!
 //! `DISK_ATLAS_TEST_CLOAK=1` makes the instance cloak its own windows (`DWMWA_CLOAK`): never on
@@ -113,6 +123,38 @@ pub enum Request {
         name: String,
         window: Option<String>,
     },
+    /// Opens the context menu of the row called `name`, or of the folder shown.
+    Menu { name: Option<String> },
+    /// Chooses the item `label` of the open menu, in the submenu `submenu` when given.
+    MenuPick {
+        label: String,
+        submenu: Option<String>,
+    },
+    /// Goes into the folder or archive row called this, as a double click does. A file is
+    /// refused: it would open in another program.
+    Enter(String),
+    /// Types this into the question that asks for a password (a volume's or an archive's) and
+    /// sends it; `recovery` uses the recovery key field.
+    Password { text: String, recovery: bool },
+    /// Gives the rename that is open this name, as Enter does.
+    NameEdit(String),
+    /// Presses the button of the app's own dialog that reads `button`; `tick` ticks a column of
+    /// the conflict chooser first.
+    Answer { button: String, tick: Option<Tick> },
+    /// Opens the Settings window, on the section with this key when given.
+    Settings { section: Option<String> },
+    /// A request for the main window with this id (`state.main_windows`), not the active one.
+    InWindow(u64, Box<Request>),
+}
+
+/// The column of the conflict chooser `answer` ticks before it presses the button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tick {
+    /// The files that are being copied.
+    Source,
+    /// The files that are already there.
+    Destination,
+    Both,
 }
 
 /// What `select` picks.
@@ -131,22 +173,25 @@ pub struct Policy {
     pub root: Option<PathBuf>,
     /// Commands that write are allowed.
     pub allow_writes: bool,
+    /// The instance keeps a clipboard of its own, so copy, cut and paste touch nobody's.
+    pub private_clipboard: bool,
 }
 
 impl Policy {
     /// Reads [`ROOT_ENV`] and [`WRITES_ENV`].
     pub fn from_env() -> Self {
+        let root = std::env::var_os(ROOT_ENV)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from);
         Self {
-            root: std::env::var_os(ROOT_ENV)
-                .filter(|value| !value.is_empty())
-                .map(PathBuf::from),
+            private_clipboard: root.is_some(),
+            root,
             allow_writes: std::env::var(WRITES_ENV).is_ok_and(|value| value == "1"),
         }
     }
 }
 
-/// Commands that start another program, open a native dialog, take a volume away or touch the
-/// clipboard (the person's: a paste moves what they had cut): never.
+/// Commands that start another program, open a native dialog or take a volume away: never.
 const NEVER_COMMANDS: &[&str] = &[
     "delete_permanently",
     "eject",
@@ -156,12 +201,12 @@ const NEVER_COMMANDS: &[&str] = &[
     "show_in_folder",
     "open_image",
     "open_image_folder",
-    "copy",
-    "cut",
-    "paste",
-    "paste_into",
     "copy_to_computer",
 ];
+
+/// Commands that read or write the clipboard: only with a clipboard of the instance's own
+/// (the person's holds what they cut, and a paste would move it).
+const CLIPBOARD_COMMANDS: &[&str] = &["copy", "cut", "paste", "paste_into"];
 
 /// Commands that change files: only with [`WRITES_ENV`].
 const WRITING_COMMANDS: &[&str] = &[
@@ -172,6 +217,8 @@ const WRITING_COMMANDS: &[&str] = &[
     "rename",
     "undo",
     "redo",
+    "paste",
+    "paste_into",
 ];
 
 /// Whether the command `id` changes files.
@@ -236,6 +283,13 @@ pub fn scans(at: Option<&Path>) -> bool {
     may_scan(test_root(), at, drives_too)
 }
 
+/// Whether this instance keeps a clipboard of its own instead of the system's
+/// (`platform::clipboard`): a confined one, so a test can copy and paste without touching the
+/// person's.
+pub fn private_clipboard() -> bool {
+    test_root().is_some()
+}
+
 /// Whether the pipe may run the command `id`.
 pub fn command_allowed(id: &str, policy: &Policy) -> Result<(), String> {
     if crate::state::keybinds::command(id).is_none() {
@@ -243,6 +297,11 @@ pub fn command_allowed(id: &str, policy: &Policy) -> Result<(), String> {
     }
     if NEVER_COMMANDS.contains(&id) {
         return Err(format!("`{id}` is not available through the test pipe"));
+    }
+    if CLIPBOARD_COMMANDS.contains(&id) && !policy.private_clipboard {
+        return Err(format!(
+            "`{id}` uses the clipboard; start the app with {ROOT_ENV} so it keeps its own"
+        ));
     }
     if writes(id) && !policy.allow_writes {
         return Err(format!(
@@ -375,6 +434,37 @@ fn need<'a>(object: &'a Map<String, Value>, name: &str) -> Result<&'a str, Strin
 }
 
 fn parse_object(object: &Map<String, Value>, policy: &Policy) -> Result<Request, String> {
+    let request = parse_command(object, policy)?;
+    match object.get("main") {
+        None | Some(Value::Null) => Ok(request),
+        Some(value) => {
+            let id = value
+                .as_u64()
+                .ok_or("`main` is a window id from `state.main_windows`")?;
+            Ok(Request::InWindow(id, Box::new(request)))
+        }
+    }
+}
+
+fn needs_writes(cmd: &str, policy: &Policy) -> Result<(), String> {
+    if policy.allow_writes {
+        Ok(())
+    } else {
+        Err(format!(
+            "`{cmd}` writes; start the app with {WRITES_ENV}=1 to allow it"
+        ))
+    }
+}
+
+/// A label of a menu item or a dialog button: what the app shows.
+fn check_label(text: &str, what: &str) -> Result<(), String> {
+    if text.is_empty() {
+        return Err(format!("{what} is empty"));
+    }
+    check_text(text, MAX_NAME_CHARS, what)
+}
+
+fn parse_command(object: &Map<String, Value>, policy: &Policy) -> Result<Request, String> {
     let cmd = need(object, "cmd")?;
     Ok(match cmd {
         "ping" => Request::Ping,
@@ -409,6 +499,79 @@ fn parse_object(object: &Map<String, Value>, policy: &Policy) -> Result<Request,
             Request::Shot {
                 name: name.to_owned(),
                 window: window.map(str::to_owned),
+            }
+        }
+        "menu" => {
+            let name = text_field(object, "name")?;
+            if let Some(name) = name {
+                check_name(name)?;
+            }
+            Request::Menu {
+                name: name.map(str::to_owned),
+            }
+        }
+        "menu_pick" => {
+            let label = need(object, "label")?;
+            check_label(label, "`label`")?;
+            let submenu = text_field(object, "submenu")?;
+            if let Some(submenu) = submenu {
+                check_label(submenu, "`submenu`")?;
+            }
+            Request::MenuPick {
+                label: label.to_owned(),
+                submenu: submenu.map(str::to_owned),
+            }
+        }
+        "enter" => {
+            let name = need(object, "name")?;
+            check_name(name)?;
+            Request::Enter(name.to_owned())
+        }
+        "password" => {
+            let text = need(object, "text")?;
+            check_text(text, MAX_TEXT_CHARS, "`text`")?;
+            if text.is_empty() {
+                return Err("`text` is empty".into());
+            }
+            let recovery = match object.get("recovery") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(on)) => *on,
+                Some(_) => return Err("`recovery` is true or false".into()),
+            };
+            Request::Password {
+                text: text.to_owned(),
+                recovery,
+            }
+        }
+        "name_edit" => {
+            needs_writes(cmd, policy)?;
+            let text = need(object, "text")?;
+            check_name(text)?;
+            Request::NameEdit(text.to_owned())
+        }
+        "answer" => {
+            needs_writes(cmd, policy)?;
+            let button = need(object, "button")?;
+            check_label(button, "`button`")?;
+            let tick = match text_field(object, "tick")? {
+                None => None,
+                Some("source") => Some(Tick::Source),
+                Some("destination") => Some(Tick::Destination),
+                Some("both") => Some(Tick::Both),
+                Some(_) => return Err("`tick` is source, destination or both".into()),
+            };
+            Request::Answer {
+                button: button.to_owned(),
+                tick,
+            }
+        }
+        "settings" => {
+            let section = text_field(object, "section")?;
+            if let Some(section) = section {
+                check_shot_name(section)?;
+            }
+            Request::Settings {
+                section: section.map(str::to_owned),
             }
         }
         other => return Err(format!("no command `{}`", clip(other))),
@@ -710,6 +873,10 @@ fn resolve(request: Request, policy: &Policy) -> Result<Request, String> {
             let found = crate::resolve_path(&path).ok_or("there is no such file or folder")?;
             Ok(Request::Select(Target::Path(below_root(found)?)))
         }
+        Request::InWindow(id, inner) => Ok(Request::InWindow(
+            id,
+            Box::new(resolve(*inner, policy)?),
+        )),
         other => Ok(other),
     }
 }
@@ -719,6 +886,10 @@ fn handle(cx: &mut App, request: Request) -> Outcome {
     if request == Request::Ping {
         return Outcome::Json(json!({ "pong": true, "windows": cx.windows().len() }));
     }
+    let (wanted, request) = match request {
+        Request::InWindow(id, inner) => (Some(id), *inner),
+        other => (None, other),
+    };
     if let Request::Shot {
         name,
         window: Some(wanted),
@@ -726,8 +897,15 @@ fn handle(cx: &mut App, request: Request) -> Outcome {
     {
         return other_window_shot(cx, name, wanted);
     }
-    let Some(main) = crate::active_workspace(cx) else {
-        return Outcome::Failed("no main window is open".into());
+    let main = match wanted {
+        Some(id) => crate::views::aux_window::main_windows(cx)
+            .into_iter()
+            .find(|handle| handle.window_id().as_u64() == id)
+            .and_then(|handle| handle.downcast::<crate::app::Workspace>()),
+        None => crate::active_workspace(cx),
+    };
+    let Some(main) = main else {
+        return Outcome::Failed("there is no such main window".into());
     };
     main.update(cx, |workspace, window, cx| {
         workspace.test_apply(request, window, cx)
@@ -1163,6 +1341,7 @@ mod tests {
         let policy = Policy {
             root: Some(PathBuf::from(abs("scratch"))),
             allow_writes: false,
+            private_clipboard: true,
         };
         let open = |path: String| {
             parse(
@@ -1185,6 +1364,7 @@ mod tests {
         let writing = Policy {
             root: None,
             allow_writes: true,
+            private_clipboard: false,
         };
         assert!(command_allowed("select_all", &closed).is_ok());
         assert!(command_allowed("toggle_hidden", &closed).is_ok());
@@ -1194,18 +1374,105 @@ mod tests {
         }
         for id in WRITING_COMMANDS {
             assert!(command_allowed(id, &closed).is_err(), "{id}");
-            assert!(command_allowed(id, &writing).is_ok(), "{id}");
+            let clipboard = CLIPBOARD_COMMANDS.contains(id);
+            assert_eq!(command_allowed(id, &writing).is_ok(), !clipboard, "{id}");
         }
         assert!(command_allowed("quit", &writing).is_err());
-        // The clipboard is never touched, writes allowed or not.
-        for id in ["copy", "cut", "paste", "paste_into", "copy_to_computer"] {
+        // The system clipboard is never touched, writes allowed or not: without a clipboard of
+        // its own the instance refuses copy, cut and paste.
+        for id in CLIPBOARD_COMMANDS {
             assert!(command_allowed(id, &writing).is_err(), "{id}");
         }
+        let own = Policy {
+            root: Some(PathBuf::from(abs("scratch"))),
+            allow_writes: false,
+            private_clipboard: true,
+        };
+        assert!(command_allowed("copy", &own).is_ok());
+        assert!(command_allowed("cut", &own).is_ok());
+        assert!(command_allowed("paste", &own).is_err());
+        let own = Policy {
+            allow_writes: true,
+            ..own
+        };
+        assert!(command_allowed("paste", &own).is_ok());
+        assert!(command_allowed("copy_to_computer", &own).is_err());
         assert!(command_allowed("rename", &closed).is_err());
         // Every id on the lists is a real command, so a rename cannot silently open one.
-        for id in NEVER_COMMANDS.iter().chain(WRITING_COMMANDS) {
+        for id in NEVER_COMMANDS
+            .iter()
+            .chain(WRITING_COMMANDS)
+            .chain(CLIPBOARD_COMMANDS)
+        {
             assert!(crate::state::keybinds::command(id).is_some(), "{id}");
         }
+    }
+
+    #[test]
+    fn the_new_requests_are_checked_and_those_that_write_need_writes() {
+        assert_eq!(
+            request(r#"{"cmd":"menu"}"#),
+            Ok(Request::Menu { name: None })
+        );
+        assert_eq!(
+            request(r#"{"cmd":"menu_pick","label":"Duplicate","submenu":"More"}"#),
+            Ok(Request::MenuPick {
+                label: "Duplicate".into(),
+                submenu: Some("More".into()),
+            })
+        );
+        assert_eq!(
+            request(r#"{"cmd":"enter","name":"a.zip","main":7}"#),
+            Ok(Request::InWindow(7, Box::new(Request::Enter("a.zip".into()))))
+        );
+        assert_eq!(
+            request(r#"{"cmd":"password","text":"secret","recovery":true}"#),
+            Ok(Request::Password {
+                text: "secret".into(),
+                recovery: true,
+            })
+        );
+        assert_eq!(
+            request(r#"{"cmd":"settings","section":"storage"}"#),
+            Ok(Request::Settings {
+                section: Some("storage".into()),
+            })
+        );
+        for bad in [
+            r#"{"cmd":"menu","name":"a/b"}"#,
+            r#"{"cmd":"menu_pick"}"#,
+            r#"{"cmd":"menu_pick","label":""}"#,
+            r#"{"cmd":"enter"}"#,
+            r#"{"cmd":"enter","name":"a","main":"x"}"#,
+            r#"{"cmd":"enter","name":"a","main":-1}"#,
+            r#"{"cmd":"password"}"#,
+            r#"{"cmd":"password","text":""}"#,
+            r#"{"cmd":"password","text":"a","recovery":1}"#,
+            r#"{"cmd":"settings","section":"..\\x"}"#,
+            // Both write, and the default policy does not allow it.
+            r#"{"cmd":"name_edit","text":"b.txt"}"#,
+            r#"{"cmd":"answer","button":"Cancel"}"#,
+        ] {
+            assert!(request(bad).is_err(), "{bad}");
+        }
+        let writing = Policy {
+            allow_writes: true,
+            ..Policy::default()
+        };
+        let parse_writing = |text: &str| parse(text.as_bytes(), &writing).1;
+        assert_eq!(
+            parse_writing(r#"{"cmd":"name_edit","text":"b.txt"}"#),
+            Ok(Request::NameEdit("b.txt".into()))
+        );
+        assert!(parse_writing(r#"{"cmd":"name_edit","text":"a/b"}"#).is_err());
+        assert_eq!(
+            parse_writing(r#"{"cmd":"answer","button":"Continue","tick":"both"}"#),
+            Ok(Request::Answer {
+                button: "Continue".into(),
+                tick: Some(Tick::Both),
+            })
+        );
+        assert!(parse_writing(r#"{"cmd":"answer","button":"Continue","tick":"all"}"#).is_err());
     }
 
     #[test]
