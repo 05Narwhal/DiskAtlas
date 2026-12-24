@@ -103,6 +103,8 @@ pub const SEARCH_FIELD: &str = "SearchField";
 pub const RENAMING: &str = "Renaming";
 /// Added to the file list's context while the name bar (live filter, select by pattern) is open.
 pub const NAME_BAR: &str = "NameBar";
+/// Added to the name bar's context while it takes a pattern: it is a text field then.
+pub const NAME_SELECT: &str = "NameSelect";
 
 /// Key context of the command palette (`components/palette.rs`).
 pub const PALETTE: &str = "CommandPalette";
@@ -1128,6 +1130,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("escape", name_bar::Clear, bar),
         KeyBinding::new("enter", name_bar::Commit, bar),
     ]);
+    // The Select bar's copy, paste and caret keys are its own. The Filter bar stays open while
+    // the files are worked on, so there they remain the list's.
+    leave_to_field(cx, NAME_SELECT, &[EDIT_KEYS]);
     // Backspace stays the palette's own action.
     leave_to_field(cx, PALETTE, &[CARET_KEYS]);
     let palette_keys = Some(PALETTE);
@@ -1265,6 +1270,7 @@ mod tests {
             &[PROPERTIES, RENAMING],
             &[SIDEBAR, RENAMING],
             &[SETTINGS_WINDOW],
+            &["FileList NameBar NameSelect"],
         ];
         for field in fields {
             let contexts: Vec<_> = field

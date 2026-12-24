@@ -22,7 +22,7 @@ mod columns;
 #[cfg(feature = "test-driver")]
 mod test_hooks;
 
-use crate::components::rename_text::field_key;
+use crate::components::rename_text::{field_key, field_line};
 use std::cell::Cell;
 use std::f32::consts::FRAC_PI_2;
 use std::ops::Range;
@@ -675,7 +675,7 @@ pub struct Explorer {
     emoji_hover: bool,
     /// The name bar: the live filter or select by pattern (Y5 Q2). The text is typed with the
     /// list focused, so the arrow keys keep moving through the rows it leaves.
-    name_bar: Option<(NameBarMode, String)>,
+    name_bar: Option<(NameBarMode, RenameEdit)>,
     /// How many steps the history had recorded when this window last looked: a newer one that
     /// came from the sidebar is announced here with a toast.
     seen_steps: u64,
@@ -1469,11 +1469,11 @@ impl Explorer {
         match &self.name_bar {
             Some((open, _)) if *open == mode => self.close_name_bar(cx),
             Some((NameBarMode::Filter, _)) => {
-                self.name_bar = Some((mode, String::new()));
+                self.name_bar = Some((mode, RenameEdit::at_end("")));
                 self.listing
                     .update(cx, |listing, cx| listing.set_filter("", cx));
             }
-            _ => self.name_bar = Some((mode, String::new())),
+            _ => self.name_bar = Some((mode, RenameEdit::at_end(""))),
         }
         cx.notify();
     }
@@ -1492,7 +1492,7 @@ impl Explorer {
         let Some((_, text)) = self.name_bar.as_mut() else {
             return false;
         };
-        text.extend(typed.chars().filter(|ch| !ch.is_control()));
+        text.insert(typed);
         self.bar_changed(cx);
         true
     }
@@ -1500,7 +1500,7 @@ impl Explorer {
     /// The bar's text changed: a filter narrows the folder at once.
     fn bar_changed(&mut self, cx: &mut Context<Self>) {
         if let Some((NameBarMode::Filter, text)) = &self.name_bar {
-            let text = text.clone();
+            let text = text.text().to_owned();
             self.listing
                 .update(cx, |listing, cx| listing.set_filter(&text, cx));
         }
@@ -1542,7 +1542,7 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) {
         if let Some((_, text)) = self.name_bar.as_mut() {
-            text.pop();
+            text.backspace();
             self.bar_changed(cx);
         }
     }
@@ -1555,10 +1555,11 @@ impl Explorer {
     ) {
         if let Some((_, text)) = self.name_bar.as_mut() {
             let kept = text
+                .text()
                 .trim_end()
                 .rfind(char::is_whitespace)
                 .map_or(0, |at| at + 1);
-            text.truncate(kept);
+            *text = RenameEdit::at_end(&text.text()[..kept]);
             self.bar_changed(cx);
         }
     }
@@ -1583,7 +1584,7 @@ impl Explorer {
                 self.name_bar = None;
                 let count = self
                     .listing
-                    .update(cx, |listing, cx| listing.select_matching(&text, cx));
+                    .update(cx, |listing, cx| listing.select_matching(text.text(), cx));
                 let said = match count {
                     0 => "Nothing matches".to_owned(),
                     1 => "Selected 1 item".to_owned(),
@@ -1614,6 +1615,14 @@ impl Explorer {
                 cx.notify();
             }
             cx.stop_propagation();
+            return;
+        }
+        // The pattern bar is a text field: typing, the caret and the clipboard are its own.
+        if let Some((NameBarMode::Select, edit)) = &mut self.name_bar {
+            if field_key(edit, keystroke, ANY_LENGTH, cx) != FieldKey::Ignored {
+                cx.notify();
+                cx.stop_propagation();
+            }
             return;
         }
         // Shift is how capitals are typed; the rest make the key a shortcut, not text.
@@ -6512,9 +6521,12 @@ impl Render for Explorer {
         let list_view = div()
             .key_context(if self.renaming.is_some() {
                 RENAMING
-            } else if self.name_bar.is_some() {
+            } else if let Some((mode, _)) = &self.name_bar {
                 // Two identifiers: the list's keys stay, the name bar's come on top.
-                "FileList NameBar"
+                match mode {
+                    NameBarMode::Filter => "FileList NameBar",
+                    NameBarMode::Select => "FileList NameBar NameSelect",
+                }
             } else {
                 FILE_LIST
             })
@@ -6791,7 +6803,19 @@ impl Render for Explorer {
                             }
                             NameBarMode::Select => String::new(),
                         };
-                        name_bar::view(*mode, text, note.into(), cx)
+                        let field = (*mode == NameBarMode::Select).then(|| {
+                            field_line(
+                                "name-bar-text",
+                                text,
+                                false,
+                                true,
+                                &Theme::get(cx).colors,
+                                cx,
+                                |this: &mut Self| this.name_bar.as_mut().map(|(_, edit)| edit),
+                            )
+                            .into_any_element()
+                        });
+                        name_bar::view(*mode, text.text(), field, note.into(), cx)
                     }),
             )
             .when(self.renaming.is_some(), |view| {

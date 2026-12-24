@@ -23,8 +23,9 @@ in both views. Dark and light screenshots.
 - Keymap test only (`every_field_keeps_the_clipboard_keys`, contexts not driven): permissions account,
   sidebar rename, settings label / hex / hop / EFS, PDF Find and password, archive password, unlock sheet.
   The picker's field has no context of its own and was neither driven nor listed in the test.
-- **Not covered:** the Filter and Select-by-pattern bar above the list. There Ctrl+A/C/X/V act on the files.
-  Asked as `e12241105376cd` (creative, not blocking).
+- The bar above the list (Julian, `e12241105376cd`): the Select-by-pattern bar is now a text field
+  (`NameSelect` context; copy, cut, paste, select all driven live). The Filter bar stays as it was:
+  Ctrl+A/C/X/V act on the files (also checked live).
 
 **Test pipe notes.** A drag cannot be sent: the hidden window gets a buttonless move right after the press
 (drag mapping was checked with a temporary build that ignored it). Changing `dpi` back mid-run skews later
@@ -36,4 +37,4 @@ line from the sibling repo, not from BG1.
 **Flaky test seen (not from BG1, file untouched here).** `state::sources::tests::a_volume_of_an_unfinished_format_read_through_windows_takes_the_hosts_format_name` failed in one full run of three: tests calling `swapped_to_windows("Data", one mount)` share one temp folder, and each removes it when done (`sources.rs:5625`). The other two full runs: 1642 passed, 28 ignored.
 
 ## Open
-missing: the name bar question `e12241105376cd` -> manager / Julian; a real mouse drag in both previews -> Julian's check list; the flaky `sources.rs` test above -> manager
+missing: a real mouse drag in both previews -> Julian's check list; the flaky `sources.rs` test above -> manager

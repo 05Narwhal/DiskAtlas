@@ -57,8 +57,15 @@ impl Mode {
     }
 }
 
-/// The bar, with `typed` in it and `note` (a count) at the right.
-pub fn view(mode: Mode, typed: &str, note: SharedString, cx: &App) -> AnyElement {
+/// The bar, with `typed` in it and `note` (a count) at the right. `field`, when given, draws the
+/// text with its caret and selection in place of the plain line (the pattern bar).
+pub fn view(
+    mode: Mode,
+    typed: &str,
+    field: Option<AnyElement>,
+    note: SharedString,
+    cx: &App,
+) -> AnyElement {
     let theme = Theme::get(cx);
     let colors = theme.colors;
     let empty = typed.is_empty();
@@ -108,16 +115,21 @@ pub fn view(mode: Mode, typed: &str, note: SharedString, cx: &App) -> AnyElement
                 .bg(colors.field)
                 .overflow_hidden()
                 .text_color(if empty { colors.ink3 } else { colors.ink })
-                .child(div().min_w_0().truncate().child(shown))
-                .when(!empty, |field| {
-                    field.child(
-                        div()
-                            .flex_none()
-                            .ml(px(1.))
-                            .w(px(1.5))
-                            .h(px(16.))
-                            .bg(colors.ink),
-                    )
+                .map(|line| match field.filter(|_| !empty) {
+                    Some(field) => line.child(div().flex_1().min_w_0().child(field)),
+                    None => {
+                        line.child(div().min_w_0().truncate().child(shown))
+                            .when(!empty, |line| {
+                                line.child(
+                                    div()
+                                        .flex_none()
+                                        .ml(px(1.))
+                                        .w(px(1.5))
+                                        .h(px(16.))
+                                        .bg(colors.ink),
+                                )
+                            })
+                    }
                 }),
         )
         .child(
