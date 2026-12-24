@@ -122,6 +122,7 @@ impl SavedIndex {
             }
         }
         if !due {
+            index_trace::line(|| format!("{name}: not saved, a base was written too recently"));
             return false;
         }
         match write_base(dir, &name, index, dicts) {

@@ -1547,6 +1547,9 @@ fn save_to_cache(dir: &Path, name: &str, index: &Index) -> io::Result<(PathBuf, 
         let journal = persist::save_journaled(index, &mut out)
             .map_err(|error| io::Error::other(error.to_string()))?;
         out.flush()?;
+        // On disk before it takes the old file's place: a base now lives for days, with the
+        // changes appended behind it.
+        out.get_ref().sync_all()?;
         // The file closes here, before the rename.
         drop(out);
         fs::rename(&temp, &target)?;

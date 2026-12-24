@@ -119,6 +119,9 @@ fn a_change_is_appended_behind_the_base_and_loads_back() {
     // A later run goes on with the same log.
     let next = SavedIndex::default();
     let loaded = next.load(&scene.file(), ID).expect("loads");
+    // As `run_job` does with a loaded index, before the first change is logged.
+    let identity = loaded.identity().expect("an identity");
+    let loaded = loaded.with_identity(identity);
     let fourth = scene.with_file(&loaded, "fourth.txt");
     next.push(&loaded, &fourth);
     assert!(scene.save(&next, &fourth));
