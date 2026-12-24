@@ -65,7 +65,9 @@ mod windows {
         ImpersonateLoggedOnUser, LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, LogonUserW,
         RevertToSelf,
     };
-    use windows_sys::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, SECURITY_IDENTIFICATION,
+    };
 
     type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -388,22 +390,42 @@ mod windows {
             );
         }
 
-        // A folder closed to the account: only a new snapshot can say so.
+        // A folder closed to the account: only a new snapshot can say so. A
+        // handle stays on it and its permissions change twice, so the journal
+        // names only the first change.
         account.leave()?;
         let later = root.join("later");
-        let status = std::process::Command::new("icacls.exe")
-            .arg(&later)
-            .args(["/inheritance:r", "/grant:r"])
-            .args(["*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"])
-            .stdout(std::process::Stdio::null())
-            .status()?;
-        checks.check(status.success(), "the permissions of `later` were changed");
+        let held = OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&later)?;
+        let icacls = |args: &[&str]| -> Result<bool> {
+            let status = std::process::Command::new("icacls.exe")
+                .arg(&later)
+                .args(args)
+                .stdout(std::process::Stdio::null())
+                .status()?;
+            Ok(status.success())
+        };
+        let first = icacls(&["/grant", "*S-1-5-32-546:(RX)"])?;
+        std::thread::sleep(Duration::from_secs(6));
+        let second = icacls(&[
+            "/inheritance:r",
+            "/grant:r",
+            "*S-1-5-18:(OI)(CI)F",
+            "*S-1-5-32-544:(OI)(CI)F",
+        ])?;
+        checks.check(
+            first && second,
+            "the permissions of `later` were changed twice",
+        );
+        std::thread::sleep(Duration::from_secs(6));
         std::fs::write(later.join("after-name.txt"), b"x")?;
         account.enter()?;
         std::thread::sleep(Duration::from_secs(6));
         match stream(pipe, 4, &changes(next_usn))? {
             Err(code) => checks.check(
-                checks.restricted && code == 3,
+                code == 3,
                 "a folder that went out of sight asks for a new snapshot",
             ),
             Ok((changed, ..)) => checks.check(
@@ -415,6 +437,7 @@ mod windows {
             .map_err(|code| format!("snapshot refused with {code}"))?;
         checks.private(&after, "after-name.txt", "after the folder closed");
         checks.private(&after, "before.txt", "after the folder closed");
+        drop(held);
         Ok(())
     }
 

@@ -42,12 +42,30 @@ pub trait Access {
     fn may_list(&self, descriptor: &[u8]) -> bool;
 }
 
+/// Most bytes of distinct descriptors kept for a volume. A volume has a few
+/// thousand; users write them, so there is a bound.
+const MAX_TABLE_BYTES: usize = 256 << 20;
+
 /// The security descriptors of a volume's folders, equal ones stored once.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct DirAcls {
     of: HashMap<u128, u32>,
     table: Vec<Arc<[u8]>>,
     ids: HashMap<Arc<[u8]>, u32>,
+    /// Bytes the table may still take. Past them a new descriptor is not kept,
+    /// and its folders stay hidden.
+    room: usize,
+}
+
+impl Default for DirAcls {
+    fn default() -> Self {
+        Self {
+            of: HashMap::new(),
+            table: Vec::new(),
+            ids: HashMap::new(),
+            room: MAX_TABLE_BYTES,
+        }
+    }
 }
 
 impl DirAcls {
@@ -56,6 +74,7 @@ impl DirAcls {
             return Some(id);
         }
         let id = u32::try_from(self.table.len()).ok()?;
+        self.room = self.room.checked_sub(descriptor.len())?;
         let shared: Arc<[u8]> = Arc::from(descriptor);
         self.table.push(Arc::clone(&shared));
         self.ids.insert(shared, id);
@@ -232,6 +251,15 @@ mod tests {
         a.set(100, Some(b"open"));
         a.set(100, None);
         assert_eq!(a.id_of(100), None);
+        // A full table keeps what it has and hides what is new.
+        let mut full = DirAcls {
+            room: 4,
+            ..DirAcls::default()
+        };
+        full.set(1, Some(b"open"));
+        full.set(2, Some(b"other"));
+        full.set_all(&[3], b"open");
+        assert_eq!((full.id_of(2), full.id_of(3)), (None, full.id_of(1)));
         let mut b = DirAcls::default();
         b.set(101, Some(b"closed"));
         b.set(102, Some(b"open"));

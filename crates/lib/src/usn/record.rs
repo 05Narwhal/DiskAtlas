@@ -42,6 +42,8 @@ pub const REASON_FILE_DELETE: u32 = 0x0000_0200;
 pub const REASON_SECURITY_CHANGE: u32 = 0x0000_0800;
 /// `USN_REASON_RENAME_OLD_NAME`.
 pub const REASON_RENAME_OLD_NAME: u32 = 0x0000_1000;
+/// `USN_REASON_CLOSE`: the last handle was closed, and the reasons start anew.
+pub const REASON_CLOSE: u32 = 0x8000_0000;
 
 const V2_HEADER: usize = 60;
 const V3_HEADER: usize = 76;

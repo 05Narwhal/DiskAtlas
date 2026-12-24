@@ -19,6 +19,7 @@
 use std::io::{self, Read, Write};
 use std::ops::ControlFlow;
 use std::sync::PoisonError;
+use std::sync::atomic::Ordering;
 
 use disk_atlas_lib::ipc::ProtocolError;
 use disk_atlas_lib::usn::wire::{
@@ -35,20 +36,49 @@ use crate::state::{
 /// in memory so the volume's lock is held for the walk, never for the pipe.
 const MAX_REPLY_BYTES: usize = 1 << 30;
 
-/// A `Vec` that refuses to grow past [`MAX_REPLY_BYTES`].
-struct Capped(Vec<u8>);
+/// The buffer of one reply. It refuses to grow past [`MAX_REPLY_BYTES`], or
+/// when all replies together would pass the service's budget; what it holds is
+/// given back when it is dropped, after it was sent.
+struct Capped<'a> {
+    bytes: Vec<u8>,
+    service: &'a Service,
+}
 
-impl Write for Capped {
+impl<'a> Capped<'a> {
+    fn new(service: &'a Service) -> Self {
+        Self {
+            bytes: Vec::new(),
+            service,
+        }
+    }
+}
+
+impl Write for Capped<'_> {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        if self.0.len().saturating_add(data.len()) > MAX_REPLY_BYTES {
+        if self.bytes.len().saturating_add(data.len()) > MAX_REPLY_BYTES {
             return Err(io::Error::other("reply too large"));
         }
-        self.0.extend_from_slice(data);
+        let budget = self.service.reply_budget;
+        self.service
+            .replying
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |held| {
+                held.checked_add(data.len()).filter(|&all| all <= budget)
+            })
+            .map_err(|_| io::Error::other("too many replies at once"))?;
+        self.bytes.extend_from_slice(data);
         Ok(data.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+impl Drop for Capped<'_> {
+    fn drop(&mut self) {
+        self.service
+            .replying
+            .fetch_sub(self.bytes.len(), Ordering::SeqCst);
     }
 }
 
@@ -161,14 +191,14 @@ fn snapshot<S: Write>(
     let Some(volume) = service.get(drive) else {
         return refuse(stream, id, &Refusal::NoVolume);
     };
-    let mut buf = Capped(Vec::new());
+    let mut buf = Capped::new(service);
     let built = {
         // The read lock covers the walk into memory only.
         let st = volume.read().unwrap_or_else(PoisonError::into_inner);
         build_snapshot(&st, access, ChunkWriter::new(&mut buf, id))
     };
     match built {
-        Ok(()) => send(stream, &buf.0),
+        Ok(()) => send(stream, &buf.bytes),
         Err(why) => refuse(stream, id, &why),
     }
 }
@@ -176,7 +206,7 @@ fn snapshot<S: Write>(
 fn build_snapshot(
     st: &VolumeState,
     access: &dyn Access,
-    mut writer: ChunkWriter<'_, Capped>,
+    mut writer: ChunkWriter<'_, Capped<'_>>,
 ) -> Result<(), Refusal> {
     let mut view = view(st, access);
     if !view.contents_visible(st.root_frn) {
@@ -206,7 +236,7 @@ fn build_snapshot(
         return Err(Refusal::Failed);
     }
     writer
-        .finish(st.journal_id, st.next_usn)
+        .finish(st.position_id(), st.next_usn)
         .map_err(|_| Refusal::Failed)
 }
 
@@ -222,14 +252,14 @@ fn changes<S: Write>(
     let Some(volume) = service.get(drive) else {
         return refuse(stream, id, &Refusal::NoVolume);
     };
-    let mut buf = Capped(Vec::new());
+    let mut buf = Capped::new(service);
     let built = {
         let st = volume.read().unwrap_or_else(PoisonError::into_inner);
         let writer = ChunkWriter::new(&mut buf, id);
         build_changes(&st, access, writer, journal_id, since_usn)
     };
     match built {
-        Ok(()) => send(stream, &buf.0),
+        Ok(()) => send(stream, &buf.bytes),
         Err(why) => refuse(stream, id, &why),
     }
 }
@@ -249,7 +279,7 @@ fn tombstone(frn: u128) -> WireRecord {
 fn build_changes(
     st: &VolumeState,
     access: &dyn Access,
-    mut writer: ChunkWriter<'_, Capped>,
+    mut writer: ChunkWriter<'_, Capped<'_>>,
     journal_id: u64,
     since_usn: i64,
 ) -> Result<(), Refusal> {
@@ -275,9 +305,13 @@ fn build_changes(
     for logged in batches.flat_map(|b| b.records.iter()) {
         let record = &logged.record;
         let seen = !is_metafile(record.frn) && view.contents_visible(record.parent);
+        // A deletion whose folder is gone too: who may have held the entry
+        // can no longer be told, and the nameless drop says nothing.
+        let orphaned =
+            record.deleted && record.parent != st.root_frn && st.tree.get(record.parent).is_none();
         let out = if seen && !record.deleted {
             record.clone()
-        } else if seen || logged.moved {
+        } else if seen || logged.moved || orphaned {
             tombstone(record.frn)
         } else {
             continue;
@@ -285,7 +319,7 @@ fn build_changes(
         writer.push(out).map_err(|_| Refusal::Failed)?;
     }
     writer
-        .finish(st.journal_id, st.next_usn)
+        .finish(st.position_id(), st.next_usn)
         .map_err(|_| Refusal::Failed)
 }
 
@@ -414,6 +448,7 @@ pub mod tests {
                 Change {
                     record: record.clone(),
                     security: descriptor.is_some(),
+                    closed: true,
                 }
             })
             .collect();
@@ -541,6 +576,79 @@ pub mod tests {
     }
 
     #[test]
+    fn a_folder_deleted_with_its_contents_drops_every_entry() {
+        let service = service();
+        let deleted = |frn, parent, name: &str, dir| {
+            let record = WireRecord {
+                deleted: true,
+                ..entry(frn, parent, name, dir)
+            };
+            (record, None)
+        };
+        apply(
+            &service,
+            1500,
+            &[
+                deleted(101, 100, "a.txt", false),
+                deleted(100, 5, "public", true),
+                deleted(202, 200, "hidden.txt", false),
+            ],
+        );
+        let got = records(&LIMITED, &service, ask(1000)).unwrap();
+        // The hidden file's folder is still there, so it is not even named by id.
+        assert_eq!(got, [tombstone(101), tombstone(100)]);
+    }
+
+    #[test]
+    fn a_change_the_journal_does_not_name_asks_for_a_snapshot() {
+        let service = service();
+        // Permissions changed while a handle stays open.
+        let volume = service.get('C').unwrap();
+        let open = |to, closed, descriptor: &[u8]| {
+            let mut st = volume.write().unwrap();
+            let change = Change {
+                record: entry(100, 5, "public", true),
+                security: true,
+                closed,
+            };
+            let read = HashMap::from([(100u128, Some(descriptor.to_vec()))]);
+            st.apply(to, vec![change], &read).unwrap();
+        };
+        open(1500, false, b"open");
+        assert!(records(&LIMITED, &service, ask(1500)).unwrap().is_empty());
+        {
+            // The next poll: no record, and the folder is read again.
+            let mut st = volume.write().unwrap();
+            assert_eq!(st.stale_folders(&[]), [100]);
+            let read = HashMap::from([(100u128, Some(b"closed".to_vec()))]);
+            st.apply(1500, Vec::new(), &read).unwrap();
+        }
+        assert_eq!(
+            records(&LIMITED, &service, ask(1500)),
+            Err(ERR_NEED_SNAPSHOT)
+        );
+        let after = records(&LIMITED, &service, Request::Snapshot { volume: 'C' }).unwrap();
+        assert_eq!(names(&after), ["public", "secret"]);
+        // The close record ends the watching.
+        open(1600, true, b"closed");
+        assert!(volume.read().unwrap().stale_folders(&[]).is_empty());
+    }
+
+    #[test]
+    fn replies_past_the_budget_are_refused_and_given_back() {
+        let mut full = service();
+        full.reply_budget = 16;
+        assert_eq!(
+            records(&ADMIN, &full, Request::Snapshot { volume: 'C' }),
+            Err(ERR_INTERNAL)
+        );
+        assert_eq!(full.replying.load(Ordering::SeqCst), 0);
+        let roomy = service();
+        records(&ADMIN, &roomy, Request::Snapshot { volume: 'C' }).unwrap();
+        assert_eq!(roomy.replying.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
     fn a_folder_entering_or_leaving_sight_needs_a_snapshot() {
         // Its permissions are tightened: a client that saw inside must start over,
         // one that lists everything does not.
@@ -603,6 +711,7 @@ pub mod tests {
             let change = |r| Change {
                 record: r,
                 security: false,
+                closed: true,
             };
             let read = HashMap::from([(400u128, None)]);
             st.apply(

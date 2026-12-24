@@ -17,7 +17,8 @@
 //! bounded log of the changes it has applied, so a client holding a recent
 //! USN can catch up without a new snapshot.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use disk_atlas_lib::usn::wire::{VolumeInfo, WireRecord};
@@ -45,6 +46,8 @@ pub struct Change {
     pub record: WireRecord,
     /// The entry's security descriptor changed.
     pub security: bool,
+    /// The last handle on the entry was closed with this record.
+    pub closed: bool,
 }
 
 /// A record in the log.
@@ -93,6 +96,12 @@ pub struct VolumeState {
     pub acls: DirAcls,
     log: VecDeque<Batch>,
     log_records: usize,
+    /// Folders whose permissions changed while a handle stayed open. The
+    /// journal names a reason once until the last close, so a further change
+    /// writes nothing: these are read again on every poll.
+    unsettled: HashSet<u128>,
+    /// Raised when a permission change the journal did not name is found.
+    epoch: u64,
 }
 
 impl VolumeState {
@@ -112,17 +121,27 @@ impl VolumeState {
             acls,
             log: VecDeque::new(),
             log_records: 0,
+            unsettled: HashSet::new(),
+            epoch: 0,
         }
     }
 
-    /// The folders among `changes` whose descriptor must be read before
-    /// [`apply`](Self::apply): new ones, and ones whose security changed.
+    /// The journal id clients hold a position in. It changes when something
+    /// changed that the log cannot tell, so that they take a new snapshot.
+    pub fn position_id(&self) -> u64 {
+        self.journal_id.wrapping_add(self.epoch)
+    }
+
+    /// The folders whose descriptor must be read before
+    /// [`apply`](Self::apply): new ones, ones whose security changed, and
+    /// unsettled ones.
     pub fn stale_folders(&self, changes: &[Change]) -> Vec<u128> {
         let mut folders: Vec<u128> = changes
             .iter()
             .filter(|c| c.record.dir && !c.record.deleted)
             .filter(|c| c.security || self.acls.id_of(c.record.frn).is_none())
             .map(|c| c.record.frn)
+            .chain(self.unsettled.iter().copied())
             .collect();
         folders.sort_unstable();
         folders.dedup();
@@ -141,8 +160,22 @@ impl VolumeState {
     ) -> Result<(), UsnError> {
         let mut records = Vec::with_capacity(changes.len());
         let mut shifted = Vec::new();
-        for Change { record, .. } in changes {
+        let mut named = HashSet::new();
+        for Change {
+            record,
+            security,
+            closed,
+        } in changes
+        {
             let frn = record.frn;
+            if record.deleted || closed {
+                self.unsettled.remove(&frn);
+            } else if record.dir && security {
+                self.unsettled.insert(frn);
+            }
+            if read.contains_key(&frn) {
+                named.insert(frn);
+            }
             let before = self.tree.get(frn).map(|(parent, _, _)| parent);
             let acl = self.acls.id_of(frn);
             self.tree.apply_wire(&record)?;
@@ -166,6 +199,21 @@ impl VolumeState {
             records.push(Logged { record, moved });
         }
         self.push_batch(to, records, shifted);
+        // Unsettled folders no record named: the journal position may not
+        // have moved, so a changed descriptor cannot be told through the log.
+        let mut silent = false;
+        for (&frn, descriptor) in read {
+            if !named.contains(&frn) && (frn == self.root_frn || self.tree.get(frn).is_some()) {
+                let before = self.acls.id_of(frn);
+                self.acls.set(frn, descriptor.as_deref());
+                silent |= before != self.acls.id_of(frn);
+            }
+        }
+        if silent {
+            self.epoch = self.epoch.wrapping_add(1);
+            self.log.clear();
+            self.log_records = 0;
+        }
         Ok(())
     }
 
@@ -197,7 +245,7 @@ impl VolumeState {
         journal_id: u64,
         since_usn: i64,
     ) -> Option<impl Iterator<Item = &Batch> + Clone> {
-        if journal_id != self.journal_id {
+        if journal_id != self.position_id() {
             return None;
         }
         let skip = if since_usn == self.next_usn {
@@ -209,10 +257,28 @@ impl VolumeState {
     }
 }
 
+/// Most bytes all replies being built or sent hold at once: two large volumes.
+/// A request past it is refused, and the app scans the drive itself.
+pub const REPLY_BUDGET: usize = 2 << 30;
+
 /// The volumes being served.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Service {
     volumes: RwLock<BTreeMap<char, Arc<RwLock<VolumeState>>>>,
+    /// Bytes replies hold now, and the most they may.
+    pub replying: AtomicUsize,
+    /// See [`replying`](Self::replying).
+    pub reply_budget: usize,
+}
+
+impl Default for Service {
+    fn default() -> Self {
+        Self {
+            volumes: RwLock::default(),
+            replying: AtomicUsize::new(0),
+            reply_budget: REPLY_BUDGET,
+        }
+    }
 }
 
 impl Service {
@@ -260,7 +326,7 @@ impl Service {
                 let st = v.read().unwrap_or_else(PoisonError::into_inner);
                 VolumeInfo {
                     drive,
-                    journal_id: st.journal_id,
+                    journal_id: st.position_id(),
                     next_usn: st.next_usn,
                 }
             })

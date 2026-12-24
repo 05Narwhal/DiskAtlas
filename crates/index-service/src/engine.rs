@@ -26,7 +26,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use disk_atlas_lib::usn::record::REASON_SECURITY_CHANGE;
+use disk_atlas_lib::usn::record::{REASON_CLOSE, REASON_SECURITY_CHANGE};
 use disk_atlas_lib::usn::wire::WireRecord;
 use disk_atlas_lib::usn::{UsnError, UsnTree, Volume};
 use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
@@ -304,6 +304,7 @@ fn catch_up(
                     hidden: rec.attributes & ATTR_HIDDEN != 0,
                 },
                 security: rec.reason & REASON_SECURITY_CHANGE != 0,
+                closed: rec.reason & REASON_CLOSE != 0,
             });
         }
         Ok(())

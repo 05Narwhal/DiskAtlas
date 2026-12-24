@@ -46,6 +46,26 @@ function Invoke-Step([string]$title, [string]$exe, [string[]]$arguments, [int]$s
     if ($code -ne 0) { $script:failed += 1 }
 }
 
+# Waits for one "indexed" or "skipped" line per local NTFS drive.
+function Wait-Indexed {
+    $drives = @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | Where-Object FileSystem -eq 'NTFS' |
+            ForEach-Object { $_.DeviceID.TrimEnd(':') })
+    Write-Line "waiting for the service to index: $($drives -join ', ')"
+    $started = Get-Date
+    do {
+        Start-Sleep -Seconds 2
+        $lines = @(Get-Content -LiteralPath $serviceLog -ErrorAction SilentlyContinue)
+        $missing = @($drives | Where-Object { $d = $_; -not ($lines -match "\] ${d}: (indexed|skipped)") })
+    } while ($missing -and ((Get-Date) - $started).TotalSeconds -lt 600)
+    if ($missing) {
+        Write-Line "FAILED: not indexed after 600 s: $($missing -join ', ')"
+        $script:failed += 1
+    }
+    Write-Line ("indexed after {0:N0} s" -f ((Get-Date) - $started).TotalSeconds)
+    Get-Process -Name 'disk-atlas-index' -ErrorAction SilentlyContinue |
+        ForEach-Object { Write-Line ("service working set: {0:N0} MB" -f ($_.WorkingSet64 / 1MB)) }
+}
+
 function Remove-Tree {
     if (Test-Path -LiteralPath $tree) {
         icacls.exe $tree /reset /T /C /Q | Out-Null
@@ -113,23 +133,12 @@ try {
         sc.exe $query $serviceName | ForEach-Object { Write-Line "  $_" }
     }
 
-    # One "indexed" or "skipped" line per local NTFS drive.
-    $drives = @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | Where-Object FileSystem -eq 'NTFS' |
-            ForEach-Object { $_.DeviceID.TrimEnd(':') })
-    Write-Line "waiting for the service to index: $($drives -join ', ')"
-    $started = Get-Date
-    do {
-        Start-Sleep -Seconds 2
-        $lines = @(Get-Content -LiteralPath $serviceLog -ErrorAction SilentlyContinue)
-        $missing = @($drives | Where-Object { $d = $_; -not ($lines -match "\] ${d}: (indexed|skipped)") })
-    } while ($missing -and ((Get-Date) - $started).TotalSeconds -lt 600)
-    if ($missing) {
-        Write-Line "FAILED: not indexed after 600 s: $($missing -join ', ')"
-        $script:failed += 1
-    }
-    Write-Line ("indexed after {0:N0} s" -f ((Get-Date) - $started).TotalSeconds)
-    Get-Process -Name 'disk-atlas-index' -ErrorAction SilentlyContinue |
-        ForEach-Object { Write-Line ("service working set: {0:N0} MB" -f ($_.WorkingSet64 / 1MB)) }
+    Wait-Indexed
+
+    # Installing over a running service, as an update does: stop, change, start again.
+    foreach ($line in @(Get-Content -LiteralPath $serviceLog -ErrorAction SilentlyContinue)) { Write-Line "  $line" }
+    Invoke-Step 'install again over the running service' $indexExe @('install') 60
+    Wait-Indexed
 
     foreach ($dir in $Work.Substring(0, 3), (Split-Path $Work), $Work) {
         icacls.exe $dir | ForEach-Object { Write-Line "  $_" }
