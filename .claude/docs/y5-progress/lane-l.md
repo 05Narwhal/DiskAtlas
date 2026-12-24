@@ -664,15 +664,15 @@ The supervisor ended the session at the account limit. No HANDOFF or LANE-DONE: 
   `destroy` of the old inode in `fastapply.rs`.
 - Against Linux (`X:\disk-atlas-testing\y5-l\ext\fc\rewrite13.sh`, log `run13b.log`, images in WSL `~/y5l-l13/fc`):
   `e2fsck -fn` rc 0 and our tree and the kernel's equal to the kernel's replay for basic, big, create, fixture, frag,
-  frag2, holes, link, mkdir, newdir, ranges, rename, rmdir; `reuse` differs (above); `inline` refused (the kernel
-  cannot replay it either; check the image is unchanged). trunc, unlink, write, xattr: read `run13b.log`.
+  frag2, holes, link, mkdir, newdir, ranges, rename, rmdir, trunc, unlink, write, xattr; `reuse` differs (above); `inline` refused (the kernel
+  cannot replay it either; check the image is unchanged). The run finished.
 - Gates: clippy `--all-targets` clean at `abc3f0e`, fmt. The whole suite passed (140, 1 ignored; about 29 min) BEFORE
   the last two fixes (inode bitmap decides what is on disk; plan before writing); after them only `fast_commit` tests
   ran (8 passed). Crash cuts: `fc1` and `fcr` are in `recovery_survives_a_cut_anywhere`.
 
 ### Next, in order
 
-1. Finish ext fast commits: the `reuse` attribute, the rest of `run13b.log`, full suite, cuts over more of the Linux images (`e2fsck` on a replayed
+1. Finish ext fast commits: the `reuse` attribute, full suite, cuts over more of the Linux images (`e2fsck` on a replayed
    copy), writer fuzz 10 min, advisor review, capability note (`capabilities.rs:38`), README, CHANGELOG, fast-forward
    crate `main`, regenerate `docs/capabilities.md` (also the F2FS row), app `CHANGELOG.md`.
 2. ext external journal. Measured with e2fsprogs 1.47.4 (`ext\xj\measure.sh`): the journal device's ext superblock has
