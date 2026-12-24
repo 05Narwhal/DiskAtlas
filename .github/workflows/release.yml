@@ -64,6 +64,8 @@ jobs:
     name: Windows x64
     needs: verify
     runs-on: windows-latest
+    # A hung download must not hold the release for GitHub's 6 h default.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
@@ -92,6 +94,8 @@ jobs:
     needs: verify
     # The oldest runner image keeps the AppImage and the .deb working on older distributions.
     runs-on: ubuntu-22.04
+    # A hung download must not hold the release for GitHub's 6 h default.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
@@ -129,6 +133,8 @@ jobs:
     name: macOS ${{ matrix.arch }}
     needs: verify
     runs-on: ${{ matrix.os }}
+    # A hung download must not hold the release for GitHub's 6 h default.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
