@@ -263,7 +263,8 @@ impl UsnTree {
 
     /// Reports every entry reachable from `root_frn`, a folder before what it
     /// holds, with scan-local ids from `FIRST_SCAN_ID` and the root's children
-    /// listed under [`SCAN_ROOT`]. Files carry size 0 (USN records have none).
+    /// listed under [`SCAN_ROOT`]. No entry carries a size or a date: USN records
+    /// have none, and unknown is not 0.
     ///
     /// NTFS metafiles (records below 24 other than the root) are left out
     /// and not counted; `$Extend`'s children then fall out as orphans.
@@ -291,7 +292,7 @@ impl UsnTree {
                 } else {
                     NodeKind::File
                 },
-                size: if s.dir { None } else { Some(0) },
+                size: None,
                 resource_size: None,
                 modified: None,
                 flags: if s.hidden {

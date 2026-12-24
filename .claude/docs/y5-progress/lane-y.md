@@ -223,3 +223,15 @@ Silent mode now prints the job's note (`main.rs`), so a diag sees it.
 **Search on a service-built index** (to be confirmed by a test): `usn/tree.rs` gives every file size 0
 and no date, so size and date filters and columns would be wrong, and `take_over` replaces a walked
 index that has both.
+
+**Firewall fixed** (`job.rs`): the rule is made and removed through `HNetCfg.FwPolicy2` with its own
+120 s limit, and removed after the service has stopped. The diag, installer run as SYSTEM beside the
+reading service: an old-style rule present before, 1 new rule after install, 0 after uninstall, no
+firewall note (0 failed steps).
+
+**Julian (`e12241420445b0`): keep the app's own scan, no later switch.** Manager: an index from the
+service shows size and date as unknown, size and date filters and sorts must not be silently wrong, a
+stopped service must not leave a frozen index. Done: `take_over`/`await_service` removed;
+`IndexStore::sizeless` + `need_sizes` (the app walks that drive once a size or date search wants it);
+`usn` scan gives no size instead of 0. So "switched to the index service" in step 4 above is obsolete.
+- missing: the index service sends sizes and dates -> Z (Y6; not to be built now)

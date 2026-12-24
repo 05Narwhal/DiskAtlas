@@ -304,6 +304,8 @@ fn remove_file(path: &Path) -> io::Result<()> {
 pub const SERVICE_EXE: &str = "disk-atlas-index.exe";
 /// How long one `install` or `uninstall` of the service may take before it is given up on.
 const SERVICE_WAIT: Duration = Duration::from_secs(30);
+/// How long the firewall step may take: PowerShell as SYSTEM on a busy computer is slow to start.
+const FIREWALL_WAIT: Duration = Duration::from_secs(120);
 
 /// What the install does about the service, decided from plain facts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -325,11 +327,11 @@ fn service_plan(o: &InstallOptions, in_payload: bool, registered_before: bool) -
 fn run_service_exe(exe: &Path, verb: &str) -> Result<(), String> {
     let mut command = std::process::Command::new(exe);
     command.arg(verb);
-    run_bounded(command)
+    run_bounded(command, SERVICE_WAIT)
 }
 
-/// Runs a prepared command without a window and waits at most [`SERVICE_WAIT`].
-fn run_bounded(mut command: std::process::Command) -> Result<(), String> {
+/// Runs a prepared command without a window and waits at most `wait`.
+fn run_bounded(mut command: std::process::Command, wait: Duration) -> Result<(), String> {
     use std::process::Stdio;
     command
         .stdin(Stdio::null())
@@ -359,7 +361,7 @@ fn run_bounded(mut command: std::process::Command) -> Result<(), String> {
                     text
                 });
             }
-            Ok(None) if start.elapsed() < SERVICE_WAIT => {
+            Ok(None) if start.elapsed() < wait => {
                 thread::sleep(Duration::from_millis(100));
             }
             Ok(None) => {
@@ -378,22 +380,27 @@ fn run_bounded(mut command: std::process::Command) -> Result<(), String> {
 /// only by an all-users install; a just-me install leaves it to Windows' own first-listen prompt.
 const FIREWALL_GROUP: &str = "Disk Atlas Hop";
 
-/// PowerShell text that removes this program's Hop rules and, for an add, makes the one rule. The program path
-/// travels in an environment variable, never inside the text, so no path can change what runs.
+/// PowerShell text that removes this program's Hop rules and, for an add, makes the one rule. It uses the
+/// firewall's COM object: the `NetSecurity` cmdlets did not finish within half a minute when setup ran as
+/// SYSTEM beside the starting index service. The program path travels in an environment variable, never
+/// inside the text, so no path can change what runs.
 fn firewall_script(add: bool) -> String {
+    // `Remove` goes by name alone, so a rule gets a name of its own first.
     let remove = format!(
-        "$ErrorActionPreference='Stop';$p=$env:DISK_ATLAS_HOP_PROGRAM;\
-         Get-NetFirewallRule -Group '{FIREWALL_GROUP}' -ErrorAction SilentlyContinue|\
-         Where-Object{{(Get-NetFirewallApplicationFilter -AssociatedNetFirewallRule $_).Program -ieq $p}}|\
-         Remove-NetFirewallRule;"
+        "$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';$p=$env:DISK_ATLAS_HOP_PROGRAM;\
+         $fw=New-Object -ComObject HNetCfg.FwPolicy2;\
+         foreach($r in @($fw.Rules|Where-Object{{$_.Grouping -eq '{FIREWALL_GROUP}' -and $_.ApplicationName -ieq $p}}))\
+         {{$r.Name='{FIREWALL_GROUP} '+[guid]::NewGuid();$fw.Rules.Remove($r.Name)}};"
     );
     if !add {
         return remove;
     }
+    // Protocol 17 is UDP, direction 1 inbound, action 1 allow, profiles 3 Domain and Private.
     format!(
-        "{remove}New-NetFirewallRule -DisplayName '{FIREWALL_GROUP}' -Group '{FIREWALL_GROUP}' -Direction Inbound \
-         -Action Allow -Protocol UDP -Program $p -Profile Private,Domain \
-         -Description 'Lets Disk Atlas receive files from devices you paired with (Hop) and answer device discovery on private networks.'|Out-Null"
+        "{remove}$r=New-Object -ComObject HNetCfg.FWRule;$r.Name='{FIREWALL_GROUP}';$r.Grouping='{FIREWALL_GROUP}';\
+         $r.ApplicationName=$p;$r.Protocol=17;$r.Direction=1;$r.Action=1;$r.Profiles=3;$r.Enabled=$true;\
+         $r.Description='Lets Disk Atlas receive files from devices you paired with (Hop) and answer device discovery on private networks.';\
+         $fw.Rules.Add($r)"
     )
 }
 
@@ -410,7 +417,7 @@ fn run_firewall(program: &Path, add: bool) -> Result<(), String> {
         ])
         .arg(firewall_script(add))
         .env("DISK_ATLAS_HOP_PROGRAM", program);
-    run_bounded(command)
+    run_bounded(command, FIREWALL_WAIT)
 }
 
 type ServiceRunner<'a> = &'a dyn Fn(&Path, &str) -> Result<(), String>;
@@ -664,11 +671,19 @@ fn uninstall(dir: &Path, keep_data: bool, emit: &mut dyn FnMut(Event)) -> Result
         .is_file()
         .then(|| run_service_exe(&app, "--undo-integrations"))
         .and_then(Result::err);
-    // The rule is only ever made by an elevated install; an elevated uninstall removes it, a plain one cannot.
-    let firewall = (win::is_elevated() && dir.join("disk-atlas.exe").is_file())
-        .then(|| run_firewall(&dir.join("disk-atlas.exe"), false))
-        .and_then(Result::err);
     let note = uninstall_with(dir, keep_data, emit, &run_service_exe)?;
+    // The rule is only ever made by an elevated install; an elevated uninstall removes it, a plain one
+    // cannot. After the service has stopped: beside it reading the drives this took too long.
+    let firewall = win::is_elevated()
+        .then(|| {
+            emit(Event::Progress {
+                done: 1,
+                total: 1,
+                file: "Removing the Hop firewall rule".to_owned(),
+            });
+            run_firewall(&dir.join("disk-atlas.exe"), false)
+        })
+        .and_then(Result::err);
     let mut notes: Vec<String> = note.into_iter().collect();
     if let Some(why) = integrations {
         notes.push(format!(
@@ -957,14 +972,14 @@ mod tests {
             add.starts_with(&remove),
             "an add replaces an older rule first"
         );
-        assert!(!remove.contains("New-NetFirewallRule"));
+        assert!(!remove.contains("FWRule"));
         for needle in [
-            "Inbound",
-            "Allow",
-            "UDP",
-            "Private,Domain",
-            "-Program $p",
-            "'Disk Atlas Hop'",
+            "Protocol=17",
+            "Direction=1",
+            "Action=1",
+            "Profiles=3",
+            "ApplicationName=$p",
+            "Grouping='Disk Atlas Hop'",
         ] {
             assert!(add.contains(needle), "{needle}");
         }

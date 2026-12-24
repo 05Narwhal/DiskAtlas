@@ -38,6 +38,7 @@ pub use super::index_store::IndexState;
 use super::index_store::{IndexEvent, IndexStore};
 use super::listing::{Listing, ListingEvent, LoadState};
 use super::navigation::{Location, Navigation, NavigationEvent};
+use super::order::SortColumn;
 use super::scoped_search::{ScopedSearch, ScopedState, build_scoped};
 use super::search_tags::{Chip, SearchScope, Spec};
 use super::settings::Settings;
@@ -354,11 +355,28 @@ impl Search {
     /// the first listing.
     fn report(&self, cx: &mut Context<Self>) {
         let current = self.current_source(cx);
-        let loading = self.listing.read(cx).state() == &LoadState::Loading;
+        let listing = self.listing.read(cx);
+        let loading = listing.state() == &LoadState::Loading;
+        let by_size_or_date = listing.in_results()
+            && matches!(
+                listing.sort().column,
+                SortColumn::Size | SortColumn::Modified
+            );
         let (id, active) = (cx.entity_id(), self.active);
         self.store.update(cx, |store, cx| {
-            store.report(id, current, loading, active, cx)
+            store.report(id, current, loading, active, cx);
+            if let Some(source) = current.filter(|_| by_size_or_date) {
+                store.need_sizes(source, cx);
+            }
         });
+    }
+
+    /// A search by size or date of `source` needs an index that holds them.
+    fn want_sizes(&self, source: SourceId, cx: &mut Context<Self>) {
+        if self.filters.size.is_some() || self.filters.modified.is_some() {
+            self.store
+                .update(cx, |store, cx| store.need_sizes(source, cx));
+        }
     }
 
     /// What the field can suggest (X4 W6): the values the scope's volumes hold. This folder and
@@ -648,6 +666,7 @@ impl Search {
         let Some(source) = self.current_source(cx) else {
             return;
         };
+        self.want_sizes(source, cx);
         let (index, from_folder) = if let Some(index) = self.store.read(cx).ready(source) {
             // The full index covers the folder: the small one is not needed any more.
             self.scoped = None;
@@ -888,6 +907,9 @@ impl Search {
         });
         let mut ready: Vec<(SourceId, SharedString, Arc<Index>, Option<PathBuf>)> = Vec::new();
         let mut pending: Vec<SharedString> = Vec::new();
+        for id in self.disk_sources(cx) {
+            self.want_sizes(id, cx);
+        }
         {
             let store = self.store.read(cx);
             let sources = self.sources.read(cx);
@@ -2668,6 +2690,28 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_size_search_makes_the_app_walk_a_drive_whose_index_has_no_sizes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let tree = Tree::new("sizeless");
+        let (search, listing, store, drive, covered) = covered_env(cx, &tree, &[], false);
+        drive_becomes_ready(cx, &tree, &store, drive, covered);
+        cx.update(|cx| {
+            store.update(cx, |store, _| store.set_sizeless_for_test(drive));
+            // A name search keeps the index it has.
+            assert!(store.read(cx).sized(covered).is_none());
+            search.update(cx, |search, _| search.filters.size = Some(0..=u64::MAX));
+        });
+        search_needle(cx, &search, &listing);
+        let started = std::time::Instant::now();
+        while cx.update(|cx| store.read(cx).sized(covered).is_none()) {
+            cx.run_until_parked();
+            assert!(started.elapsed() < Duration::from_secs(10), "not walked");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[gpui::test]

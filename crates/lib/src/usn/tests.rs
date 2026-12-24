@@ -292,6 +292,11 @@ fn tree_scan_builds_the_same_index_as_the_paths() {
     assert_eq!(parents["docs"], "C:");
     assert_eq!(parents["a.txt"], "C:");
     assert_eq!(parents["b.txt"], "docs");
+    // A journal has no sizes or dates: they are unknown, never 0.
+    assert!(
+        (1..index.len()).all(|i| index.entry(i).unwrap().size.is_none()
+            && index.entry(i).unwrap().modified.is_none())
+    );
 }
 
 fn rec(i: u64, name_len: usize) -> WireRecord {

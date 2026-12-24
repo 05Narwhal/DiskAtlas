@@ -159,8 +159,9 @@ pub struct IndexStore {
     /// The drives whose ready index came from the index service (X3 S4): kept current from its
     /// journal changes instead of the watcher, and without file sizes.
     service: HashMap<SourceId, ServiceLive>,
-    /// The drives the app watches itself while it looks for the service to take them over.
-    awaiting: HashMap<SourceId, RefreshJob>,
+    /// The drives whose ready index came from the service and so holds no sizes or dates, also
+    /// while the watcher that took the drive back is still reading them.
+    sizeless: HashSet<SourceId>,
     /// Sources the service failed for: they use the scan, the cache and the watcher.
     no_service: HashSet<SourceId>,
     /// The saved entry count of each build that has counted nothing yet: its saved index is
@@ -254,7 +255,7 @@ impl IndexStore {
             covers: HashMap::new(),
             views: HashMap::new(),
             service: HashMap::new(),
-            awaiting: HashMap::new(),
+            sizeless: HashSet::new(),
             no_service: HashSet::new(),
             loading: HashMap::new(),
             view_tasks: HashMap::new(),
@@ -369,7 +370,7 @@ impl IndexStore {
     /// Works out, on the background executor, the category sizes of `source`'s new ready
     /// `index` and keeps them (X5 S2). An index from the service has no sizes: none are kept.
     fn cut_kinds(&mut self, source: SourceId, index: Arc<Index>, cx: &mut Context<Self>) {
-        if self.service.contains_key(&source) {
+        if self.sizeless.contains(&source) {
             self.kinds.remove(&source);
             self.kind_tasks.remove(&source);
             return;
@@ -415,7 +416,7 @@ impl IndexStore {
     /// walks the drive instead).
     pub fn sized(&self, source: SourceId) -> Option<Arc<Index>> {
         let drive = self.covers.get(&source).copied().unwrap_or(source);
-        if self.service.contains_key(&drive) {
+        if self.sizeless.contains(&drive) {
             return None;
         }
         self.ready(source)
@@ -457,6 +458,12 @@ impl IndexStore {
         self.indexes
             .insert(drive, IndexState::Ready(Arc::new(index)));
         self.refresh_views(drive, cx);
+    }
+
+    /// Marks the ready index of `drive` as one from the service: it holds no sizes or dates.
+    #[cfg(test)]
+    pub(super) fn set_sizeless_for_test(&mut self, drive: SourceId) {
+        self.sizeless.insert(drive);
     }
 
     /// True when `source` has an index, a build or a place in the queue of its own.
@@ -760,7 +767,7 @@ impl IndexStore {
                 cx.emit(IndexEvent::Dropped(dropped));
             }
             self.stop_live(id, cx);
-            self.awaiting.remove(&id);
+            self.sizeless.remove(&id);
             self.dicts.remove(&id);
             self.pictures.remove(&id);
             self.picture_tasks.remove(&id);
@@ -955,6 +962,22 @@ impl IndexStore {
         self.queue.prioritize(source);
         cx.emit(IndexEvent::Changed);
         self.start_next(cx);
+    }
+
+    /// A search wants file sizes or dates, and the ready index of `source` came from the index
+    /// service, which has none: the app walks that drive itself and keeps its own index for the
+    /// rest of the run. Until it is ready the search walks the folder, as for any drive.
+    pub fn need_sizes(&mut self, source: SourceId, cx: &mut Context<Self>) {
+        let drive = self.covers.get(&source).copied().unwrap_or(source);
+        if !self.sizeless.contains(&drive)
+            || !matches!(self.indexes.get(&drive), Some(IndexState::Ready(_)))
+        {
+            return;
+        }
+        index_trace::line(|| format!("source {drive:?}: sizes wanted, the app walks the drive"));
+        self.sizeless.remove(&drive);
+        self.no_service.insert(drive);
+        self.rebuild(drive, cx);
     }
 
     /// Starts the queued builds that are due. A source a window is searching never waits behind
@@ -1426,6 +1449,10 @@ impl IndexStore {
         };
         live.unsaved = true;
         live.every = index_watch::refresh_every(index.len());
+        if caught_up {
+            // The compare listed every folder an index from the service had no times for.
+            self.sizeless.remove(&source);
+        }
         self.install_refreshed(source, index, dicts, cx);
         // The cache gets a caught-up index now, not at the next periodic save; the index is
         // searchable while it is written.
@@ -1599,7 +1626,6 @@ impl IndexStore {
             // The watcher takes the drive back and compares all of it first; the index
             // shown stays until that is done.
             self.start_live(source, true, cx);
-            self.await_service(source, cx);
             return;
         }
         match done.result {
@@ -1611,105 +1637,6 @@ impl IndexStore {
             // Cancelled, or not reachable for the moment: the mirror stays; ask again later.
             Err(Failure::Cancelled) => {}
             Err(error) => tracing::debug!(%error, "the index service did not answer"),
-        }
-    }
-
-    /// The app watches `source` itself; while the service is installed and may serve its
-    /// drive, looks for it and hands the drive over once it does. After a Windows start the
-    /// service is still reading the drives when the app asks first.
-    fn await_service(&mut self, source: SourceId, cx: &mut Context<Self>) {
-        let (Some(drive), Some(name)) = (
-            self.service_drive(source, cx),
-            self.sources
-                .read(cx)
-                .source(source)
-                .map(|s| s.fs.info().name.to_string()),
-        ) else {
-            return;
-        };
-        let cancel = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&cancel);
-        let task = cx.spawn(async move |this, cx| {
-            let installed = cx
-                .background_executor()
-                .spawn(async { index_service::installed() })
-                .await;
-            let (mut tries, mut failures) = (0_u32, 0_u32);
-            while installed && failures < 3 {
-                cx.background_executor()
-                    .timer(index_service::retry_after(tries))
-                    .await;
-                tries = tries.saturating_add(1);
-                // Still a ready index, and the setting still on.
-                let wanted = this.update(cx, |this, cx| {
-                    this.service_drive(source, cx).is_some()
-                        && matches!(this.indexes.get(&source), Some(IndexState::Ready(_)))
-                });
-                if !matches!(wanted, Ok(true)) {
-                    break;
-                }
-                let (name, flag) = (name.clone(), Arc::clone(&flag));
-                let built = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let _background = Background::enter();
-                        let _job =
-                            disk_atlas_lib::jobs::running(disk_atlas_lib::jobs::Job::IndexMirror);
-                        index_service::first_build(
-                            &index_service::connect,
-                            drive,
-                            &name,
-                            &flag,
-                            &AtomicU64::new(0),
-                        )
-                        .map(|built| built.map(|built| (Dictionaries::of(&built.index), built)))
-                    })
-                    .await;
-                match built {
-                    Ok(Some((dicts, built))) => {
-                        this.update(cx, |this, cx| this.take_over(source, built, dicts, cx))
-                            .ok();
-                        break;
-                    }
-                    Ok(None) | Err(Failure::Cancelled) => break,
-                    Err(Failure::Unavailable(_)) => {}
-                    Err(error) => {
-                        failures += 1;
-                        tracing::warn!(%error, "the index service failed; the drive stays watched");
-                    }
-                }
-            }
-        });
-        self.awaiting.insert(
-            source,
-            RefreshJob {
-                cancel,
-                _task: task,
-            },
-        );
-    }
-
-    /// The service's index of `source` takes the place of the watched one.
-    fn take_over(
-        &mut self,
-        source: SourceId,
-        built: index_service::Built,
-        dicts: Dictionaries,
-        cx: &mut Context<Self>,
-    ) {
-        if !matches!(self.indexes.get(&source), Some(IndexState::Ready(_)))
-            || self.build_tasks.contains_key(&source)
-        {
-            return;
-        }
-        index_trace::line(|| format!("source {source:?}: switched to the index service"));
-        // The storage bar keeps the parts it has: the service's index has no file sizes.
-        let kinds = self.kinds.get(&source).copied();
-        // Ends the watcher; from here the service's journal keeps the index current.
-        self.start_service_live(source, built.mirror, cx);
-        self.install_refreshed(source, built.index, dicts, cx);
-        if let Some(kinds) = kinds {
-            self.kinds.insert(source, kinds);
         }
     }
 
@@ -1760,12 +1687,12 @@ impl IndexStore {
                             index_trace::line(|| {
                                 format!("source {id:?}: built from the index service")
                             });
-                            self.awaiting.remove(&id);
+                            self.sizeless.insert(id);
                             self.start_service_live(id, mirror, cx);
                         }
                         None => {
+                            self.sizeless.remove(&id);
                             self.start_live(id, stale, cx);
-                            self.await_service(id, cx);
                         }
                     }
                     self.refresh_views(id, cx);

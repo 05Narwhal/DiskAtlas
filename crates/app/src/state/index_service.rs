@@ -23,10 +23,9 @@
 //! Any failure (no service, a different protocol version, a server that is not the service,
 //! a bad frame) is a [`Failure`], and the caller falls back to scanning the drive itself.
 //!
-//! The service is not always there when first asked: after a Windows start it needs minutes to
-//! read the drives, and it can be stopped or restarted while the app runs. The caller looks
-//! again ([`retry_after`], [`first_build`]) and takes the drive back when the service stays
-//! away ([`gone`]).
+//! The service holds names only, no sizes or dates, so its index never takes the place of one
+//! the app walked itself. It can also be stopped while the app runs: the caller takes the drive
+//! back when it stays away ([`gone`]).
 
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -48,21 +47,6 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 const CHUNK_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the service may be unreachable before the app watches its drive itself again.
 const GIVE_UP_AFTER: Duration = Duration::from_secs(60);
-/// The gap between looks for a service that does not serve a drive yet: short while it is
-/// likely still reading the drives, long after [`QUICK_TRIES`] looks.
-const RETRY_QUICK: Duration = Duration::from_secs(20);
-const RETRY_SLOW: Duration = Duration::from_secs(300);
-const QUICK_TRIES: u32 = 30;
-
-/// The wait before the look that follows `tries` earlier ones.
-pub fn retry_after(tries: u32) -> Duration {
-    if tries < QUICK_TRIES {
-        RETRY_QUICK
-    } else {
-        RETRY_SLOW
-    }
-}
-
 /// Notes whether one ask reached the service. True once it has been unreachable since `since`
 /// for so long that the mirror should be given up.
 pub fn gone(since: &mut Option<Instant>, unreachable: bool, now: Instant) -> bool {
@@ -350,18 +334,6 @@ impl<S: Read + Write + Send + Bounded> Link for Session<S> {
                 Err(Failure::Other(format!("service error {code}: {message}")))
             }
         }
-    }
-}
-
-/// Whether the service is registered on this computer, running or not. Blocking.
-pub fn installed() -> bool {
-    #[cfg(windows)]
-    {
-        win::installed()
-    }
-    #[cfg(not(windows))]
-    {
-        false
     }
 }
 
@@ -659,13 +631,6 @@ mod win {
             .flatten()
     }
 
-    /// Whether the service manager knows the service.
-    pub(super) fn installed() -> bool {
-        ServiceManager::local_computer(None::<&OsStr>, ServiceManagerAccess::CONNECT)
-            .and_then(|manager| manager.open_service(SERVICE_NAME, ServiceAccess::QUERY_STATUS))
-            .is_ok()
-    }
-
     /// Opens the pipe for blocking reads and writes, waiting up to [`PIPE_WAIT`] while every
     /// instance is busy. Any other error, such as "no such pipe", is final.
     fn open_pipe() -> Option<File> {
@@ -940,7 +905,6 @@ mod tests {
         assert!(matches!(early, Err(Failure::Unavailable(_))));
         let built = first_build(&later, 'C', "C:", &cancel, &progress);
         assert_eq!(hits(&built.unwrap().unwrap().index, "report"), 1);
-        assert!(retry_after(0) < retry_after(1000));
     }
 
     #[test]
