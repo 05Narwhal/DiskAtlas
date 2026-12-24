@@ -1,51 +1,34 @@
 # Lane O (Y6 lane B in Y5's run), branch `y6-b-bugs`, worktree `.worktrees/y5-o`
 
-## BG1 (row B1 of `.claude/docs/y6/lane-b.md`): IN PROGRESS, stopped for an account switch 2026-12-24 (second time)
+## BG1 (row B1 of `.claude/docs/y6/lane-b.md`): DONE 2026-12-24
 
-The worktree and branch exist; do not add them again.
+Branch `y6-b-bugs`, worktree `.worktrees/y5-o`. Gates: fmt, clippy (app, all targets and features) clean;
+`cargo test -p disk-atlas --features test-driver` 1643 passed, 28 ignored.
 
-### Done
-- Code from the first session now **compiles**, with no warnings; `cargo test -p disk-atlas
-  --features test-driver`: **1641 passed, 0 failed** (run before the last `test_pipe.rs` edit).
-  - One key handler for every field: `RenameEdit::key` (`state/rename.rs`), `field_key` /
-    `field_line` (`components/rename_text.rs`); secret fields never copy.
-  - `keymap.rs`: field contexts bind `NoAction`, so Quick Look's panel keys no longer eat typing;
-    new test `keymap::tests::fields_in_quick_look_keep_their_keys` passes.
-  - (b) hit-test canvases in `selectable_text.rs` got `top_0().left_0()`.
-  - Byte view Find / Go to show a caret only when focused.
-  - `settings/efs.rs`: the password uses `field_line` with `secret = true` (selection shows).
-- New debug-only test-pipe requests `key`, `mouse`, `dpi` (`platform/test_pipe.rs`,
-  `docs/test-pipe.md`), for checking fields and 100/125/150 % scaling in a cloaked instance.
-- Main search box (`components/search_field.rs`) has its own IME handler with select all, copy,
-  cut and paste already.
+**Causes.** (a) no shared key handler for text fields, and Quick Look's panel keys took typed letters.
+(b) the hit-test canvas sat below its row (fixed with `top_0().left_0()`), and a text line (19 to 21 px)
+was taller than its row (18 px Quick Look, 15 px side pane), so the top pixels of a line picked the one
+above. (c) the side pane listened for copy and select all, but no key was bound there (new context
+`DetailsText`).
 
-### Next
-1. `cargo build -j 4 -p disk-atlas --features test-driver --bin disk-atlas`. The last code commit
-   (`9e1a3624`, `mouse` / `dpi` sends moved into `cx.spawn`) **builds**, but a sent click has not yet
-   been seen to arrive (`cx.defer` ran them while GPUI held the app borrowed, so they did nothing;
-   keys work by another path). Check first: click another row, read `state`.
-2. Drive script: `X:\disk-atlas-testing\profiles\y5-o-drive.ps1` (dot-source; `Start-Bg1`,
-   `Stop-Bg1`, `k`, `cmd`, `m`, `shot`). Scratch files are in `...\profiles\y5-o\files`
-   (`note.txt`, `long.txt` with wrapped lines, `sub`). The window shot is offset from client
-   points by 8 px in x, 0 in y; side preview text lines are at y 203 / 218 / 233, x from 906.
-   **Save Julian's clipboard before any Ctrl+C / Ctrl+V test and put it back after.**
-3. (c) side preview selection: drag there, `k 'secondary-c'`, read the clipboard. Note that Ctrl+C
-   goes to the file list while it has the focus, and the details pane may not take focus on a
-   press; if the highlight shows but Ctrl+C does not copy the text, that is (c).
-4. Check copy / cut / paste / select all in every field and list the fields here: rename, search,
-   path, compress name and password, picker, sidebar rename, permissions account, properties
-   comment, settings search / label / hex / hop / efs, log find, palette, byte view Find and Go to,
-   PDF Find and password, archive password, unlock sheet.
-5. Quick Look selection at 100, 125, 150 % (`dpi` request), scrolled and wrapped; screenshots dark
-   and light. Confirm typing `space k m i p s 0 - = + . ,` in Quick Look's fields.
-6. Gates: `cargo fmt --all --check`, `cargo clippy -p disk-atlas --all-targets --all-features -- -D
-   warnings`, tests again, `graphify update .`.
+**Checked in a cloaked instance.** Side pane: double click, drag, Ctrl+C, Ctrl+A. Quick Look: the line
+under the pointer at 100, 125 and 150 %, also scrolled by part of a row; long lines are cut, not wrapped,
+in both views. Dark and light screenshots.
 
-Memory was short on 2026-12-24 (two background builds were reaped): use `-j 4`, one build at a time.
-`Cargo.lock` shows one added line (`md-5` under an atlas crate) from the sibling repo, not from BG1:
-not committed.
+**Text fields, copy / cut / paste / select all.**
+- Driven live: rename, main search, path, command palette, settings search, log find, byte view Find and
+  Go to, side pane (copy, select all), Quick Look (copy). Byte view Find also takes `space k m i p s 0 - = + . ,`.
+- Not driven (same `field_key` / `field_line`, unit tests only): compress name and password (right-click
+  menu, the pipe has none), picker, sidebar rename, permissions account, properties comment, settings
+  label / hex / hop / EFS, PDF Find and password, archive password, unlock sheet. Password fields never copy.
+- **Not covered:** the Filter and Select-by-pattern bar above the list. There Ctrl+A/C/X/V act on the files.
+  Asked as `e12241105376cd` (creative, not blocking).
 
-Not covered on purpose: the list's name bar (type-ahead), where Ctrl+C keeps copying the files.
+**Test pipe notes.** A drag cannot be sent: the hidden window gets a buttonless move right after the press
+(drag mapping was checked with a temporary build that ignored it). Changing `dpi` back mid-run skews later
+clicks: use a fresh instance. A test script that owns the clipboard stalls the app's copy for 5 s.
+Drive script: `X:\disk-atlas-testing\profiles\y5-o-drive.ps1`. `Cargo.lock` has one uncommitted `md-5`
+line from the sibling repo, not from BG1.
 
 ## Open
-missing: (b) and (c) not checked in the running app; per-field clipboard checks and list; screenshots; clippy -> BG1
+missing: the name bar question `e12241105376cd` -> manager / Julian; a real mouse drag in both previews -> Julian's check list

@@ -1003,7 +1003,7 @@ fn input(cx: &mut App, wanted: Option<&str>, request: &Request) -> Outcome {
             .into_iter()
             .rev()
             .find(|(_, key)| window_name(key) == wanted)
-            .map(|(handle, _)| handle.into()),
+            .map(|(handle, _)| handle),
         None => crate::active_workspace(cx).map(Into::into),
     };
     let Some(handle) = handle else {
