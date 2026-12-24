@@ -36,6 +36,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
     FILE_ID_128, FILE_ID_DESCRIPTOR, FILE_ID_DESCRIPTOR_0, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE,
     FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdType, OPEN_EXISTING, OpenFileById, READ_CONTROL,
+    SYNCHRONIZE,
 };
 use windows_sys::Win32::System::Pipes::ImpersonateNamedPipeClient;
 use windows_sys::Win32::System::Threading::{
@@ -243,7 +244,12 @@ impl Access for ClientToken {
     }
 }
 
-/// `AccessCheck` for `FILE_LIST_DIRECTORY` with an impersonation token.
+/// What listing a folder takes. `FindFirstFile`, and so every ordinary program,
+/// also opens the folder with `SYNCHRONIZE`: a folder that grants only the list
+/// right is refused to them, and is not shown here either.
+const TO_LIST: u32 = FILE_LIST_DIRECTORY | SYNCHRONIZE;
+
+/// `AccessCheck` for [`TO_LIST`] with an impersonation token.
 fn check(token: HANDLE, descriptor: &[u8]) -> bool {
     if descriptor.is_empty() || descriptor.len() > MAX_DESCRIPTOR as usize {
         return false;
@@ -275,7 +281,7 @@ fn check(token: HANDLE, descriptor: &[u8]) -> bool {
         AccessCheck(
             aligned.as_mut_ptr().cast(),
             token,
-            FILE_LIST_DIRECTORY,
+            TO_LIST,
             &mapping,
             privileges.as_mut_ptr().cast(),
             &mut privileges_len,
@@ -283,7 +289,7 @@ fn check(token: HANDLE, descriptor: &[u8]) -> bool {
             &mut status,
         )
     };
-    ok != 0 && status != 0 && granted & FILE_LIST_DIRECTORY != 0
+    ok != 0 && status != 0 && granted & TO_LIST == TO_LIST
 }
 
 #[cfg(test)]
@@ -350,6 +356,9 @@ pub mod tests {
         assert!(me.may_list(&descriptor("O:SYG:SYD:(A;;FA;;;WD)")));
         assert!(!me.may_list(&descriptor("O:SYG:SYD:(D;;FA;;;WD)(A;;FA;;;WD)")));
         assert!(!me.may_list(&descriptor("O:SYG:SYD:(A;;FA;;;SY)")));
+        // The list right without SYNCHRONIZE, as on .NET's BreadcrumbStore.
+        assert!(!me.may_list(&descriptor("O:SYG:SYD:(A;;0x200a9;;;WD)")));
+        assert!(me.may_list(&descriptor("O:SYG:SYD:(A;;0x1200a9;;;WD)")));
         // Read attributes only is not the right to list.
         assert!(!me.may_list(&descriptor("O:SYG:SYD:(A;;0x80;;;WD)")));
         assert!(!me.may_list(&[]));
