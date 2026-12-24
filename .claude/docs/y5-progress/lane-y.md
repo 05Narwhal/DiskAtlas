@@ -103,7 +103,7 @@ again after, is read again only at its last close.
 
 - The first live run ended with one failed check: a limited account on C: was sent names from
   `C:\ProgramData\Microsoft\NetFramework\BreadcrumbStore`, which grants Everyone the list right
-  without `SYNCHRONIZE`; `FindFirstFile` refuses that. Fixed in `1f65a4ca` (both rights required).
+  without `SYNCHRONIZE`; `FindFirstFile` refuses that. Fixed in `fbe62667` (both rights required).
 - Steps 1 and 2 above are done on that commit (24 service tests, 10 usn tests, clippy, fmt, release
   build, staged). The rerun is queued as `e122410442324a`. Then steps 4 and 5.
 
@@ -144,7 +144,7 @@ folders listed, 0 refused.
 - Snapshot: 4.0 to 5.1 s for the limited account. Service working set 1.6 GB.
 
 **Review.** The advisor saw the approach and the service code. The two fixes the live runs led to
-(`1f65a4ca`, `f35723b1`) came after and were reviewed by their tests alone.
+(`fbe62667`, `b1c5a7db`) came after and were reviewed by their tests alone.
 
 **Limits, by design.** A folder moved from a hidden place into sight makes clients that cannot list it
 take a new snapshot.
