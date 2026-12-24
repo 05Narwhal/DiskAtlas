@@ -551,28 +551,28 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
 ## L12 (2026-12-24): F2FS writing over `fsync`'d files; a data bug found and fixed; unit done
 
-`main` of `atlas-f2fs` is at `08df126` (nothing pushed or published). App: `docs/capabilities.md` regenerated, the F2FS preflight test in `fs/writable.rs`, release notes, the `release:F2FS` evidence row.
+`main` of `atlas-f2fs` is at `57ab185` (nothing pushed or published). App: `docs/capabilities.md` regenerated, the F2FS preflight test in `fs/writable.rs`, release notes, the `release:F2FS` evidence row.
 
 **Done**
 - **Writing over `fsync`'d files** (`write/rollforward.rs`): mounting writes nothing; the first change writes what the reader recovered into a checkpoint of its own (data blocks stay where `fsync` put them, nodes and folder blocks go to segments that hold nothing of the chain, `check_volume` runs before the pack). A volume without the unmount flag is taken when it has a chain. Refused: a chain cut, damaged or too long, a folder or a compressed file in it, an encrypted, immutable, append-only or verity item, blocks that disagree with the segment table, a volume that fails the check.
 - **Data bug fixed, published in 26.1.0-a and 26.1.1-a and in the app's 26.1.0-beta**: an inode rewritten by us kept Linux's cached extent (`i_ext`), so after an overwrite Linux failed to read the file or could read other data. Manager decision (e1224015401f4d): no publish now; it ships with the next publish and release, named in the notes (both CHANGELOGs).
 - `check()` no longer leaves every node it read to be written again by the next change; the check of a compressed file walks the slots it has (the carried L9 item); the check keeps a bounded node cache.
+- **`check()` reports a cached extent that does not match its file's blocks** (manager decision, e122404063347b), so a volume hit by the old bug is not called clean. Test `check_finds_a_cached_extent_that_names_other_blocks` recreates the old writer's inode.
 - Commit-time advisor review, all acted on before the merge: the guards on folders and saved files; page-aligned appends with `fsync` and `fdatasync` measured against Linux (equal); a before/after content check in `fuzz_write` for the crashed volumes. Its hard-link question: a count that disagrees with the names is damage, so a refusal; in `ln a b; sync; rm b; fsync a` Linux checkpoints and leaves no chain.
 
-**Gates**: `atlas-f2fs` 77 tests (7 ignored), capability table, doc test; fmt and both clippy forms. App: `disk-atlas-lib` capability and F2FS tests.
+**Gates**: `atlas-f2fs` 78 tests (7 ignored), capability table, doc test; fmt and both clippy forms. App: `disk-atlas-lib` capability and F2FS tests.
 **Crash cuts**, strict `fsck.f2fs`, 0 bad: first write on the four crashed volumes 281 images (Fail, DropSilently, TearSector); ordinary operations 358, 358, 373.
 **Kernel 7.2.15 (QEMU)**: 36 recovery images list as its own recovery does; the append volume too; 30 of 31 writer images list as our reader does. `many.img` (10,000 files) passed `fsck` and has no listing: it outruns the emulator's 400 s limit.
-**Fuzz**, no finding: `f2fs_write` 630 s, `f2fs_patched` 300 s; `f2fs_mount` 120 s reaches the superblock only (no seeds). Cuts and fuzz ran before the node-cache bound, which changes no write.
+**Fuzz**, no finding: `f2fs_write` 630 s and 332 s more with the extent check, `f2fs_patched` 300 s; `f2fs_mount` 120 s reaches the superblock only (no seeds). Cuts and fuzz ran before the node-cache bound, which changes no write.
 
 **Test data**: this unit's images, cut and fuzz folders and `target\` folders are deleted; scripts in `X:\disk-atlas-testing\y5-l\f2fs\` and the extracted kernel in `~/y5l-f2fs/kernel` are kept.
 
 **Open.**
 
-- missing: `check()` does not compare `i_ext` with the real addresses, so it calls a volume hit by the old bug clean (`fsck.f2fs` finds and repairs it) -> Z
-- missing: the `## [Unreleased]` heading in `CHANGELOG.md` must become the version before tagging (`bump.ps1` and the release workflow look for `[<version>]`), or the fixed bug is not in the release notes -> Z
-- missing: a crashed volume with nothing `fsync` saved is still refused (as before); its summaries could be rebuilt the same way, a scope call -> Z
+- missing: a crashed F2FS volume with nothing `fsync` saved is still refused (as before this unit); its node summaries can be rebuilt the way `write/engine.rs` now does for a chain -> L10
 - missing: the app offers writing for a volume whose first change is then refused (a saved encrypted or append-only file) -> L11
 - missing: a refused recovery is redone in full on every change (48 refused changes: 13.5 s on a damaged fuzz image under AddressSanitizer) -> L11
+- unverified: release notes of the next version: `CHANGELOG.md` keeps `## [Unreleased]` with the F2FS data bug; `bump.ps1` and the release workflow look for `[<version>]`, so Julian's release step renames it (no version bumped or tagged here) -> Z
 - unverified: first-change time on a large crashed volume is not measured; no crashed casefold volume was made -> Z
 
 NEXT: L10

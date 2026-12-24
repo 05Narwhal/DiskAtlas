@@ -11,7 +11,7 @@ the release notes.
 - **F2FS: files written by Linux could become unreadable.** After Disk Atlas replaced the content of a file that Linux
   had written, Linux could fail to read it ("Structure needs cleaning") or could read other data once the old space
   was used again. Disk Atlas 26.1.0-beta has this fault. It no longer leaves the old cached extent behind; a volume
-  already written that way is repaired by `fsck.f2fs` on Linux.
+  already written that way is repaired by `fsck.f2fs` on Linux, and Disk Atlas's check now reports it.
 
 ### Changed
 
