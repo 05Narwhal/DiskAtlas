@@ -135,6 +135,15 @@ impl ViewState {
         }
     }
 
+    /// Leaves the Recycle Bin for the folder behind it. For a click that goes to the folder
+    /// already shown: the navigation does not change then, so nothing else would close the bin.
+    pub fn leave_recycle(&mut self, cx: &mut Context<Self>) {
+        if self.recycle {
+            self.recycle = false;
+            self.changed(cx);
+        }
+    }
+
     /// The disk whose view is open.
     pub fn disk(&self) -> Option<DiskId> {
         self.disk

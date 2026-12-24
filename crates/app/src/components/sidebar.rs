@@ -767,12 +767,14 @@ impl Sidebar {
             return true;
         }
         if let Some(path) = self.menu_place_path(cx) {
+            self.view.update(cx, |view, cx| view.leave_recycle(cx));
             goto::go_to_host(&self.sources, &self.navigation, path, cx);
             return true;
         }
         let Some(source) = self.menu_source(cx) else {
             return false;
         };
+        self.view.update(cx, |view, cx| view.leave_recycle(cx));
         let to = Location::root(&source);
         self.navigation
             .update(cx, |navigation, cx| navigation.navigate(to, cx));
@@ -1725,6 +1727,7 @@ impl Sidebar {
                 colors.ink
             })
             .on_click(cx.listener(move |this, _, _, cx| {
+                this.view.update(cx, |view, cx| view.leave_recycle(cx));
                 let to = Location::root(&target);
                 this.navigation
                     .update(cx, |navigation, cx| navigation.navigate(to, cx));
@@ -2118,6 +2121,7 @@ impl Sidebar {
                 if bin {
                     this.view.update(cx, |view, cx| view.show_recycle(cx));
                 } else {
+                    this.view.update(cx, |view, cx| view.leave_recycle(cx));
                     goto::go_to_host(&this.sources, &this.navigation, path.clone(), cx);
                 }
             }))
@@ -2200,6 +2204,7 @@ impl Sidebar {
             .cursor_pointer()
             .text_color(colors.ink2)
             .on_click(cx.listener(move |this, _, _, cx| {
+                this.view.update(cx, |view, cx| view.leave_recycle(cx));
                 let to = to.clone();
                 this.navigation
                     .update(cx, |navigation, cx| navigation.navigate(to, cx));
@@ -2451,6 +2456,7 @@ impl Sidebar {
             .rounded(radius::row())
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
+                this.view.update(cx, |view, cx| view.leave_recycle(cx));
                 this.sources
                     .update(cx, |sources, cx| sources.open_snapshot(volume, id, cx));
             }))
@@ -2961,6 +2967,7 @@ impl Sidebar {
             .rounded(radius::row())
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
+                this.view.update(cx, |view, cx| view.leave_recycle(cx));
                 let to = Location::root(&target);
                 this.navigation
                     .update(cx, |navigation, cx| navigation.navigate(to, cx));
