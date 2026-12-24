@@ -2,6 +2,8 @@
 
 Nothing below has been run. Every step pushes, publishes or deploys, so it needs Julian's answer first.
 
+**Open with Julian (2026-12-24, e122415164891b).** The manager answered "Wait" because Julian is away and irreversible steps are skipped until he decides. That is not a refusal by Julian: the question below is still his. Keep the prepared branches as they are.
+
 ## Ready
 
 - App: branch `release-26.2.0-beta` (worktree `.worktrees/rel-26.2.0`): `dev` plus the capability page as the released crates describe it, and the atlas crates from crates.io at 26.2.0-a. `Cargo.lock` is not committed: the crates are not online yet.
@@ -16,6 +18,25 @@ Nothing below has been run. Every step pushes, publishes or deploys, so it needs
 2. macOS arm64. The release workflow cannot build it: the FFmpeg download site (osxexperts.net) no longer resolves. Recommended: drop the arm64 package this time (the Intel .dmg runs under Rosetta). The release job `needs` the macOS job, so this needs a workflow change before tagging.
 3. Trailer lines. Four commits that would be pushed for the first time (c841f272, 97ffafe9, a580d3ab, 2d7fe9cf) carry a `Claude-Session:` line, against the no-trailer rule. Removing them means rewriting `dev`. `atlas-archive` 4a01279 and af9b5a9 are already public.
 4. Yank `atlas-ntfs` and `atlas-f2fs` 26.1.0-a and 26.1.1-a (both have data-loss bugs). Recommended: yank after 26.2.0-a is online.
+
+## Crates alone, the app held back (manager's question)
+
+Yes. The fixes need only four crates at 26.2.0-a, none of them a new name: `atlas-casefold`, `atlas-fs-core`, `atlas-f2fs`, `atlas-ntfs`. In that order, `cargo publish` in each worktree under `rl1\crates`, push those four branches, then yank `atlas-ntfs` and `atlas-f2fs` 26.1.x. The app can follow after Julian's hand checks.
+
+- crates.io lists no published crate that depends on `atlas-ntfs` or `atlas-f2fs`, so yanking them breaks no other crate.
+- The public source at `v26.1.0-beta` asks for 26.1.1-a. Its committed `Cargo.lock` still builds after a yank; a build that resolves afresh fails.
+- These are the whole Y5 state of the four crates, not the fixes alone.
+- A user who takes `atlas-ntfs` 26.2.0-a beside other 26.1.x atlas crates gets two `atlas-fs-core`, whose traits do not match.
+- `atlas-ntfs` 26.0.1-a and 26.0.2-a are also online and were not tested for the bugs.
+
+## Not in the pinned `dev` (manager's question)
+
+`d0ef29d2` lacks EJ2's fixes. They are on branch `y6-e-eject` (73c8a3a2 and its parents), not on `dev` as of 2026-12-24:
+
+- uninstalling can leave the Hop firewall rule behind, and installing can fail to make it (the step runs out of its 30 s);
+- the 0 B sizes and empty dates on drives read from the index service: size and date searches there walk the drive instead.
+
+Both are listed under Known problems. They should go in before the app is published: once EJ2 is handed off and on `dev`, rebase `release-26.2.0-beta`, run the gates again and drop the two lines. The crates-only route does not depend on this.
 
 ## Steps
 

@@ -159,7 +159,9 @@ Other fixes:
   bounds" error. Reload the folder.
 - APFS writing is experimental, and no writer has been tried on a Mac.
 - Windows: on a drive whose names come from the index service, search results show a size of 0 B and no
-  dates.
+  dates, and searches by size or date there are wrong.
+- Windows: uninstalling can leave the "Disk Atlas Hop" firewall rule behind, and installing for everyone
+  can fail to make it, when the PC is busy.
 - Classic HFS has no journal: a power cut while Disk Atlas writes one can leave a volume that Apple's
   `fsck.hfs` cannot always repair (it repaired 153 of 168 test cuts). The app says so before writing.
 - Linux RAID, LVM, ZFS, Storage Spaces and Fusion Drive support has been tried on test images only, not on
