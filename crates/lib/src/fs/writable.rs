@@ -1216,10 +1216,9 @@ mod tests {
         let error = super::f2fs_write_check(atlas_f2fs::test_image::load("x5-dirty"))
             .expect_err("a volume copied while mounted is refused");
         assert!(error.to_string().contains("unmounted"), "{error}");
-        // A crash after a clean unmount keeps that flag; the files fsync saved since are named.
+        // A crashed volume with files `fsync` saved is taken: the first change writes them first.
         let crashed = atlas_f2fs::test_image::crashed("crash-a").0;
-        let error = super::f2fs_write_check(crashed).expect_err("fsync'd files would be lost");
-        assert!(error.to_string().contains("fsync"), "{error}");
+        super::f2fs_write_check(crashed).expect("what fsync saved is written before anything else");
         assert!(writable_formats().contains(&"F2FS"));
     }
 

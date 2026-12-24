@@ -4,6 +4,20 @@ All notable changes to Disk Atlas are listed here, newest first. Versions are `Y
 an optional pre-release tag. The release workflow uses the section whose heading matches the tag as
 the release notes.
 
+## [Unreleased]
+
+### Fixed
+
+- **F2FS: files written by Linux could become unreadable.** After Disk Atlas replaced the content of a file that Linux
+  had written, Linux could fail to read it ("Structure needs cleaning") or could read other data once the old space
+  was used again. Disk Atlas 26.1.0-beta has this fault. It no longer leaves the old cached extent behind; a volume
+  already written that way is repaired by `fsck.f2fs` on Linux.
+
+### Changed
+
+- F2FS volumes that lost power or were unplugged with files saved by `fsync` can be written. The first change first
+  writes those files into a checkpoint of their own.
+
 ## [26.1.0-beta] - unreleased
 
 The first public release: the app that has been used daily by its author, with a tag for every
