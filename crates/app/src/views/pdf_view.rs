@@ -120,7 +120,7 @@ struct Glide {
 /// Find: the text, its matches and where the view is among them.
 #[derive(Default)]
 struct Find {
-    text: String,
+    text: RenameEdit,
     searching: bool,
     hits: HashMap<usize, Vec<HitRect>>,
     /// `(page, index in hits[page])`, in page order.
@@ -168,7 +168,7 @@ pub struct PdfView {
     find_epoch: u64,
     /// The password box has been given focus.
     asked_focus: bool,
-    password: String,
+    password: RenameEdit,
     /// Where focus goes back to when a box closes.
     restore: FocusHandle,
     input_focus: FocusHandle,
@@ -210,7 +210,7 @@ impl PdfView {
             find: None,
             find_epoch: 0,
             asked_focus: false,
-            password: String::new(),
+            password: RenameEdit::default(),
             restore,
             input_focus: cx.focus_handle(),
             reduced_motion: motion::reduced(cx),
@@ -799,7 +799,7 @@ impl PdfView {
         find.hits.clear();
         find.matches.clear();
         find.current = None;
-        let query = find.text.trim().to_owned();
+        let query = find.text.text().trim().to_owned();
         find.searching = !query.is_empty();
         cx.notify();
         let (Some(session), false) = (self.session.clone(), query.is_empty()) else {
@@ -916,37 +916,25 @@ impl PdfView {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let keystroke = &event.keystroke;
-        let modifiers = keystroke.modifiers;
         let locked = self.locked();
-        let target = if locked {
-            Some(&mut self.password)
+        let (target, rules) = if locked {
+            (
+                Some(&mut self.password),
+                Rules::secret(Limit::Chars(INPUT_MAX_CHARS)),
+            )
         } else {
-            self.find.as_mut().map(|find| &mut find.text)
+            (
+                self.find.as_mut().map(|find| &mut find.text),
+                Rules::text(Limit::Chars(INPUT_MAX_CHARS)),
+            )
         };
         let Some(target) = target else {
             return;
         };
-        if modifiers.secondary() && keystroke.key == "v" {
-            if let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                for c in pasted.chars().filter(|c| !c.is_control()) {
-                    if target.chars().count() < INPUT_MAX_CHARS {
-                        target.push(c);
-                    }
-                }
-            }
-        } else if modifiers.control || modifiers.platform || modifiers.alt {
-            return;
-        } else if keystroke.key == "backspace" {
-            target.pop();
-        } else if let Some(typed) = &keystroke.key_char {
-            for c in typed.chars().filter(|c| !c.is_control()) {
-                if target.chars().count() < INPUT_MAX_CHARS {
-                    target.push(c);
-                }
-            }
-        } else {
-            return;
+        match field_key(target, &event.keystroke, rules, cx) {
+            FieldKey::Ignored => return,
+            FieldKey::Moved => return cx.notify(),
+            FieldKey::Changed => {}
         }
         if locked {
             if let State::Locked { wrong, .. } = &mut self.state {
@@ -964,7 +952,7 @@ impl PdfView {
                 return;
             }
             *trying = true;
-            let password = self.password.clone();
+            let password = self.password.text().to_owned();
             self.open(Some(password), cx);
             cx.notify();
         } else {
@@ -1004,14 +992,11 @@ impl PdfView {
     fn field(
         &self,
         id: &'static str,
-        shown: String,
+        line: Option<TextLine>,
         placeholder: &'static str,
-        window: &Window,
         colors: &Colors,
     ) -> Stateful<gpui::Div> {
-        let focused = self.input_focus.is_focused(window);
         let ink = colors.ink;
-        let empty = shown.is_empty();
         div()
             .id(id)
             .key_context(PDF_INPUT)
@@ -1030,19 +1015,12 @@ impl PdfView {
             .focus(move |style| style.border_color(ink))
             .text_size(text::SMALL.size)
             .text_color(colors.ink)
-            .child(if empty {
-                div()
+            .child(match line {
+                Some(line) => line.into_any_element(),
+                None => div()
                     .text_color(colors.ink3)
                     .child(placeholder)
-                    .into_any_element()
-            } else {
-                div()
-                    .whitespace_nowrap()
-                    .child(SharedString::from(shown))
-                    .into_any_element()
-            })
-            .when(focused, |field| {
-                field.child(div().flex_none().w(px(1.)).h(px(14.)).ml(px(1.)).bg(ink))
+                    .into_any_element(),
             })
     }
 
@@ -1098,7 +1076,6 @@ impl PdfView {
                     this.close_find(window, cx);
                 }
             }))
-            .on_action(cx.listener(|_, _: &actions::Ignore, _, _| {}))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 this.key_down(event, cx);
             }))
@@ -1201,10 +1178,23 @@ impl PdfView {
         cx: &mut Context<Self>,
     ) -> (gpui::AnyElement, gpui::AnyElement, [gpui::AnyElement; 2]) {
         let find = self.find.as_ref();
-        let text = find.map(|find| find.text.clone()).unwrap_or_default();
+        let focused = self.input_focus.is_focused(window);
+        let line = find
+            .filter(|find| focused || !find.text.is_empty())
+            .map(|find| {
+                field_line(
+                    "pdf-find-line",
+                    &find.text,
+                    false,
+                    focused,
+                    colors,
+                    cx,
+                    |this: &mut Self| this.find.as_mut().map(|find| &mut find.text),
+                )
+            });
         let count = find.map_or(0, |find| find.matches.len());
         let status = match find {
-            Some(find) if find.text.trim().is_empty() => String::new(),
+            Some(find) if find.text.text().trim().is_empty() => String::new(),
             Some(find) if count == 0 && find.searching => "Searching\u{2026}".into(),
             Some(_) if count == 0 => "No matches".into(),
             Some(find) => format!(
@@ -1216,7 +1206,7 @@ impl PdfView {
             None => String::new(),
         };
         (
-            self.field("pdf-find-field", text, "Find in this PDF", window, colors)
+            self.field("pdf-find-field", line, "Find in this PDF", colors)
                 .into_any_element(),
             div()
                 .flex_none()
@@ -1243,7 +1233,18 @@ impl PdfView {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         // Focus the box the first time the form shows.
-        let masked = "\u{2022}".repeat(self.password.chars().count());
+        let focused = self.input_focus.is_focused(window);
+        let line = (focused || !self.password.is_empty()).then(|| {
+            field_line(
+                "pdf-password-line",
+                &self.password,
+                true,
+                focused,
+                colors,
+                cx,
+                |this: &mut Self| Some(&mut this.password),
+            )
+        });
         let note = if wrong {
             "That password is not right."
         } else if trying {
@@ -1264,7 +1265,7 @@ impl PdfView {
                     .text_color(colors.ink2)
                     .child("This PDF is password protected."),
             )
-            .child(self.field("pdf-password", masked, "Password", window, colors))
+            .child(self.field("pdf-password", line, "Password", colors))
             .child(
                 div()
                     .text_size(text::SMALL.size)

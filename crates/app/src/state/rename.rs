@@ -219,6 +219,186 @@ impl RenameEdit {
     }
 }
 
+/// How long a field's text may get.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Limit {
+    Chars(usize),
+    Bytes(usize),
+}
+
+/// The rules of a field that takes any text of any length (names and paths).
+pub const ANY_LENGTH: Rules<'static> = Rules::text(Limit::Bytes(usize::MAX));
+
+/// What a field takes and gives: its length limit, which characters it accepts (and as what),
+/// and whether it holds a secret, which can be pasted into but never copied or cut.
+#[derive(Clone, Copy)]
+pub struct Rules<'a> {
+    pub limit: Limit,
+    pub accept: &'a dyn Fn(char) -> Option<char>,
+    pub secret: bool,
+}
+
+/// Every character but the control characters, as typed.
+pub fn any_char(c: char) -> Option<char> {
+    (!c.is_control()).then_some(c)
+}
+
+impl<'a> Rules<'a> {
+    pub const fn text(limit: Limit) -> Rules<'static> {
+        Rules {
+            limit,
+            accept: &any_char,
+            secret: false,
+        }
+    }
+
+    pub const fn secret(limit: Limit) -> Rules<'static> {
+        Rules {
+            limit,
+            accept: &any_char,
+            secret: true,
+        }
+    }
+}
+
+/// What a key did to a field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldKey {
+    /// Not a field key: the owner handles it or lets it pass.
+    Ignored,
+    /// The caret, the selection or the clipboard changed; the text did not.
+    Moved,
+    /// The text changed.
+    Changed,
+}
+
+impl RenameEdit {
+    /// `text` with the caret after it and nothing selected.
+    pub fn at_end(text: impl Into<String>) -> Self {
+        let text = text.into();
+        let end = text.len();
+        Self {
+            text,
+            anchor: end,
+            cursor: end,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// The text, leaving the field empty.
+    pub fn take(&mut self) -> String {
+        std::mem::take(self).text
+    }
+
+    /// Inserts what `rules` accept of the first line of `typed`, as much as fits. Returns whether
+    /// the text changed.
+    pub fn insert_within(&mut self, typed: &str, rules: Rules<'_>) -> bool {
+        let selected = &self.text[self.selection()];
+        let (mut room, size): (usize, fn(char) -> usize) = match rules.limit {
+            Limit::Chars(max) => (
+                max.saturating_sub(self.text.chars().count() - selected.chars().count()),
+                |_| 1,
+            ),
+            Limit::Bytes(max) => (
+                max.saturating_sub(self.text.len() - selected.len()),
+                char::len_utf8,
+            ),
+        };
+        let mut fits = String::new();
+        let line = typed.lines().next().unwrap_or_default();
+        for c in line.chars().filter_map(rules.accept) {
+            if c.is_control() {
+                continue;
+            }
+            if size(c) > room {
+                break;
+            }
+            room -= size(c);
+            fits.push(c);
+        }
+        if fits.is_empty() {
+            return false;
+        }
+        self.insert(&fits);
+        true
+    }
+
+    /// One key in a single-line field, the same in every field of the app: typing, arrows (by
+    /// word with Ctrl or Alt), Home and End, Backspace and Delete, and select all, copy, cut and
+    /// paste with Ctrl (Cmd on macOS). `paste` reads the clipboard; `copy` writes it.
+    pub fn key(
+        &mut self,
+        keystroke: &gpui::Keystroke,
+        rules: Rules<'_>,
+        paste: impl FnOnce() -> Option<String>,
+        copy: impl FnOnce(String),
+    ) -> FieldKey {
+        let m = keystroke.modifiers;
+        let (shift, command) = (m.shift, m.secondary() && !m.alt);
+        let word = m.control || m.alt;
+        // Cmd+Left and Cmd+Right are the line's ends on macOS.
+        let line = cfg!(target_os = "macos") && m.platform;
+        let before = self.text.len();
+        match keystroke.key.as_str() {
+            "a" if command => self.select_all(),
+            key @ ("c" | "x") if command => {
+                let range = self.selection();
+                if rules.secret || range.is_empty() {
+                    return FieldKey::Moved;
+                }
+                copy(self.text[range].to_owned());
+                if key == "x" {
+                    self.backspace();
+                    return FieldKey::Changed;
+                }
+            }
+            "v" if command => {
+                return if paste().is_some_and(|text| self.insert_within(&text, rules)) {
+                    FieldKey::Changed
+                } else {
+                    FieldKey::Moved
+                };
+            }
+            "left" if line => self.home(shift),
+            "right" if line => self.end(shift),
+            "left" if word => self.word_left(shift),
+            "right" if word => self.word_right(shift),
+            "left" => self.left(shift),
+            "right" => self.right(shift),
+            "home" => self.home(shift),
+            "end" => self.end(shift),
+            "backspace" if word => self.delete_word_back(),
+            "delete" if word => self.delete_word_forward(),
+            "backspace" => self.backspace(),
+            "delete" => self.delete(),
+            _ => {
+                return match typed(keystroke) {
+                    Some(text) if self.insert_within(text, rules) => FieldKey::Changed,
+                    _ => FieldKey::Ignored,
+                };
+            }
+        }
+        if self.text.len() == before {
+            FieldKey::Moved
+        } else {
+            FieldKey::Changed
+        }
+    }
+}
+
+impl Default for RenameEdit {
+    fn default() -> Self {
+        Self::at_end(String::new())
+    }
+}
+
 /// A character's part in word jumps: spaces and punctuation (`.`, `-`, `_` included) are stops
 /// between words, everything else (letters, digits, marks) is inside one.
 fn is_word(c: char) -> bool {
@@ -386,6 +566,66 @@ mod tests {
         let wide = "é\u{1F600} x";
         assert!(wide.is_char_boundary(word_after(wide, 0)));
         assert!(wide.is_char_boundary(word_before(wide, wide.len())));
+    }
+
+    fn press(edit: &mut RenameEdit, key: &str, rules: Rules<'_>, clip: &mut String) -> FieldKey {
+        let keystroke = gpui::Keystroke::parse(key).expect("a keystroke");
+        let held = clip.clone();
+        edit.key(&keystroke, rules, || Some(held), |text| *clip = text)
+    }
+
+    #[test]
+    fn copy_cut_paste_and_select_all_work_in_a_field() {
+        let rules = Rules::text(Limit::Chars(8));
+        let mut edit = RenameEdit::at_end("abc");
+        let mut clip = String::new();
+        assert_eq!(press(&mut edit, "secondary-c", rules, &mut clip), FieldKey::Moved);
+        assert_eq!(clip, "", "nothing selected, nothing copied");
+        press(&mut edit, "secondary-a", rules, &mut clip);
+        press(&mut edit, "secondary-c", rules, &mut clip);
+        assert_eq!(clip, "abc");
+        assert_eq!(press(&mut edit, "secondary-x", rules, &mut clip), FieldKey::Changed);
+        assert_eq!(edit.text(), "");
+        press(&mut edit, "secondary-v", rules, &mut clip);
+        press(&mut edit, "secondary-v", rules, &mut clip);
+        assert_eq!(edit.text(), "abcabc");
+        // A paste stops at the limit, at the first line end and at a control character.
+        clip = "é1\u{1F600}3\nsecond".to_owned();
+        press(&mut edit, "secondary-v", rules, &mut clip);
+        assert_eq!(edit.text(), "abcabcé1");
+        press(&mut edit, "secondary-v", rules, &mut clip);
+        assert_eq!(edit.text(), "abcabcé1");
+    }
+
+    #[test]
+    fn a_secret_field_never_gives_its_text_to_the_clipboard() {
+        let rules = Rules::secret(Limit::Chars(64));
+        let mut edit = RenameEdit::at_end("hunter2");
+        let mut clip = "old".to_owned();
+        press(&mut edit, "secondary-a", rules, &mut clip);
+        press(&mut edit, "secondary-c", rules, &mut clip);
+        press(&mut edit, "secondary-x", rules, &mut clip);
+        assert_eq!((clip.as_str(), edit.text()), ("old", "hunter2"));
+        press(&mut edit, "secondary-v", rules, &mut clip);
+        assert_eq!(edit.text(), "old", "the selection is replaced by a paste");
+    }
+
+    #[test]
+    fn a_byte_limit_and_a_filter_hold_for_pasted_text() {
+        let hex = |c: char| c.is_ascii_hexdigit().then(|| c.to_ascii_uppercase());
+        let rules = Rules {
+            limit: Limit::Bytes(4),
+            accept: &hex,
+            secret: false,
+        };
+        let mut edit = RenameEdit::default();
+        let mut clip = "#a1-b2-c3".to_owned();
+        press(&mut edit, "secondary-v", rules, &mut clip);
+        assert_eq!(edit.text(), "A1B2");
+        // A filtered key changes nothing and is left to the owner.
+        assert_eq!(press(&mut edit, "f5", rules, &mut clip), FieldKey::Ignored);
+        let mut wide = RenameEdit::default();
+        assert!(!wide.insert_within("\u{1F600}x", Rules::text(Limit::Bytes(3))));
     }
 
     #[test]

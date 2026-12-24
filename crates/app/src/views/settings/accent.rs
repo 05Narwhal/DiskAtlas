@@ -142,33 +142,18 @@ impl SettingsView {
         let Some(edit) = &mut self.hex_edit else {
             return;
         };
-        let plain = !keystroke.modifiers.control && !keystroke.modifiers.platform;
-        let extend = keystroke.modifiers.shift;
-        let mut typed: Option<String> = None;
-        match keystroke.key.as_str() {
-            "escape" | "enter" => {
-                self.stop_recording();
-                cx.notify();
-                return;
-            }
-            "backspace" => edit.backspace(),
-            "delete" => edit.delete(),
-            "left" => edit.left(extend),
-            "right" => edit.right(extend),
-            "home" => edit.home(extend),
-            "end" => edit.end(extend),
-            "a" if !plain => edit.select_all(),
-            "v" if !plain => typed = cx.read_from_clipboard().and_then(|item| item.text()),
-            _ if plain => typed = keystroke.key_char.clone(),
-            _ => {}
+        if matches!(keystroke.key.as_str(), "escape" | "enter") {
+            self.stop_recording();
+            cx.notify();
+            return;
         }
-        if let Some(typed) = typed {
-            let digits: String = typed.chars().filter(char::is_ascii_hexdigit).collect();
-            let selected = edit.selection();
-            let room = 6 - edit.text().len().min(6) + (selected.end - selected.start);
-            let digits: String = digits.chars().take(room).collect();
-            edit.insert(&digits.to_uppercase());
-        }
+        let digit = |c: char| c.is_ascii_hexdigit().then(|| c.to_ascii_uppercase());
+        let rules = Rules {
+            limit: Limit::Chars(6),
+            accept: &digit,
+            secret: false,
+        };
+        field_key(edit, &keystroke, rules, cx);
         if let Some(value) = parse_hex(edit.text()) {
             self.accent_hsv = Some(rgb_to_hsv(value));
             self.apply_custom_accent(value, cx);

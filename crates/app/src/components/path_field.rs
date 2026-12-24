@@ -246,46 +246,17 @@ impl PathField {
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
-        let modifiers = keystroke.modifiers;
-        let shift = modifiers.shift;
-        let command = modifiers.secondary();
         let Some(edit) = self.edit.as_mut() else {
             return;
         };
         match keystroke.key.as_str() {
             "enter" => return self.submit(window, cx),
             "escape" => return self.close(cx),
-            "left" if modifiers.control || modifiers.alt => edit.word_left(shift),
-            "right" if modifiers.control || modifiers.alt => edit.word_right(shift),
-            "backspace" if modifiers.control || modifiers.alt => edit.delete_word_back(),
-            "delete" if modifiers.control || modifiers.alt => edit.delete_word_forward(),
-            "left" => edit.left(shift),
-            "right" => edit.right(shift),
-            "home" => edit.home(shift),
-            "end" => edit.end(shift),
-            "backspace" => edit.backspace(),
-            "delete" => edit.delete(),
-            "a" if command => edit.select_all(),
-            "v" if command => {
-                if let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    // One line: a pasted line break would end the path, not continue it.
-                    edit.insert(pasted.lines().next().unwrap_or_default());
+            _ => {
+                if field_key(edit, keystroke, ANY_LENGTH, cx) == FieldKey::Ignored {
+                    return;
                 }
             }
-            "c" | "x" if command => {
-                let range = edit.selection();
-                if !range.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(edit.text()[range].to_owned()));
-                    if keystroke.key == "x" {
-                        edit.backspace();
-                    }
-                }
-            }
-            _ if modifiers.control || modifiers.alt || modifiers.platform => return,
-            _ => match crate::state::rename::typed(keystroke) {
-                Some(typed) => edit.insert(typed),
-                None => return,
-            },
         }
         self.error = None;
         cx.stop_propagation();

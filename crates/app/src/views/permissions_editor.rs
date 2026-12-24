@@ -319,34 +319,13 @@ impl PermissionsEditor {
 
     fn account_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
-        let modifiers = keystroke.modifiers;
-        let typed = if modifiers.secondary() && keystroke.key == "v" {
-            cx.read_from_clipboard().and_then(|item| item.text())
-        } else if modifiers.control || modifiers.platform || modifiers.alt {
-            return;
-        } else if keystroke.key == "space" {
-            // GPUI 0.2.2 on Windows gives Space no `key_char`.
-            Some(" ".to_owned())
-        } else {
-            keystroke.key_char.clone()
-        };
-        let Some(typed) = typed else {
-            return;
-        };
-        let room = MAX_ACCOUNT.saturating_sub(self.account.text().chars().count());
-        let fits: String = typed
-            .lines()
-            .next()
-            .unwrap_or_default()
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(room)
-            .collect();
-        if !fits.is_empty() {
-            self.account.insert(&fits);
-            self.error = None;
-            cx.notify();
+        let rules = Rules::text(Limit::Chars(MAX_ACCOUNT));
+        match field_key(&mut self.account, keystroke, rules, cx) {
+            FieldKey::Ignored => return,
+            FieldKey::Changed => self.error = None,
+            FieldKey::Moved => {}
         }
+        cx.notify();
     }
 
     // ---- applying ----

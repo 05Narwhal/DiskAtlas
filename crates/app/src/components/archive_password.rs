@@ -54,7 +54,7 @@ pub struct PasswordStrip {
     input: FocusHandle,
     cancel: FocusHandle,
     open: FocusHandle,
-    password: String,
+    password: RenameEdit,
     /// The strip was showing at the last change, to move the focus once on each side.
     shown: bool,
     previous: Option<FocusHandle>,
@@ -97,7 +97,7 @@ impl PasswordStrip {
             input: cx.focus_handle().tab_stop(true),
             cancel: cx.focus_handle().tab_stop(true),
             open: cx.focus_handle().tab_stop(true),
-            password: String::new(),
+            password: RenameEdit::default(),
             shown: false,
             previous: None,
             entrance: None,
@@ -115,7 +115,7 @@ impl PasswordStrip {
         if self.password.is_empty() {
             return;
         }
-        let password = std::mem::take(&mut self.password);
+        let password = self.password.take();
         let window = self.window;
         self.sources.update(cx, |sources, cx| {
             sources.submit_archive_password(window, password, cx)
@@ -131,30 +131,10 @@ impl PasswordStrip {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let keystroke = &event.keystroke;
-        let modifiers = keystroke.modifiers;
-        if modifiers.secondary() && keystroke.key == "v" {
-            if let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                for c in pasted.chars().filter(|c| !c.is_control()) {
-                    if self.password.chars().count() < MAX_CHARS {
-                        self.password.push(c);
-                    }
-                }
-            }
-        } else if modifiers.control || modifiers.platform || modifiers.alt {
-            return;
-        } else if keystroke.key == "backspace" {
-            self.password.pop();
-        } else if let Some(typed) = &keystroke.key_char {
-            for c in typed.chars().filter(|c| !c.is_control()) {
-                if self.password.chars().count() < MAX_CHARS {
-                    self.password.push(c);
-                }
-            }
-        } else {
-            return;
+        let rules = Rules::secret(Limit::Chars(MAX_CHARS));
+        if field_key(&mut self.password, &event.keystroke, rules, cx) != FieldKey::Ignored {
+            cx.notify();
         }
-        cx.notify();
     }
 }
 
@@ -171,15 +151,22 @@ impl Render for PasswordStrip {
         } else {
             SharedString::from(format!("{name} is password protected."))
         };
-        let dots = SharedString::from("\u{2022}".repeat(self.password.chars().count()));
         let focused = self.input.is_focused(window);
+        let line = field_line(
+            "archive-password-line",
+            &self.password,
+            true,
+            focused,
+            &colors,
+            cx,
+            |this: &mut Self| Some(&mut this.password),
+        );
         let field = div()
             .id("archive-password")
             .key_context(PDF_INPUT)
             .track_focus(&self.input)
             .on_action(cx.listener(|this, _: &actions::Confirm, _, cx| this.submit(cx)))
             .on_action(cx.listener(|this, _: &actions::Close, _, cx| this.dismiss(cx)))
-            .on_action(cx.listener(|_, _: &actions::Ignore, _, _| {}))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 this.key_down(event, cx);
             }))
@@ -200,16 +187,13 @@ impl Render for PasswordStrip {
             .focus(move |style| style.border_color(ink))
             .text_size(text::SMALL.size)
             .text_color(colors.ink)
-            .child(if self.password.is_empty() {
+            .child(if self.password.is_empty() && !focused {
                 div()
                     .text_color(colors.ink3)
                     .child("Password")
                     .into_any_element()
             } else {
-                div().whitespace_nowrap().child(dots).into_any_element()
-            })
-            .when(focused, |field| {
-                field.child(div().flex_none().w(px(1.)).h(px(14.)).ml(px(1.)).bg(ink))
+                line.into_any_element()
             });
         let cancel = outline_button("archive-password-cancel", "Cancel", &self.cancel, &colors)
             .on_action(cx.listener(|this, _: &controls::Press, _, cx| this.dismiss(cx)))

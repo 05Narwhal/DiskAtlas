@@ -208,6 +208,8 @@ pub struct LogConsole {
     shown: Vec<usize>,
     levels: Levels,
     query: String,
+    /// The Find field: `query` with its caret and selection.
+    query_edit: RenameEdit,
     follow: bool,
     /// Long lines wrap (the default); off, each line is one clipped row.
     wrap: bool,
@@ -235,6 +237,7 @@ impl LogConsole {
             shown: Vec::new(),
             levels: Levels::ALL,
             query: String::new(),
+            query_edit: RenameEdit::default(),
             follow: true,
             wrap: true,
             selected: None,
@@ -286,6 +289,9 @@ impl LogConsole {
     }
 
     fn set_query(&mut self, query: String, cx: &mut Context<Self>) {
+        if self.query_edit.text() != query {
+            self.query_edit = RenameEdit::at_end(query.clone());
+        }
         self.query = query;
         self.refilter(cx);
     }
@@ -311,33 +317,12 @@ impl LogConsole {
     }
 
     fn find_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let keystroke = &event.keystroke;
-        let modifiers = keystroke.modifiers;
-        if keystroke.key == "backspace" {
-            let mut query = self.query.clone();
-            query.pop();
-            self.set_query(query, cx);
-        } else if modifiers.secondary() && keystroke.key == "v" {
-            if let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                self.append(&pasted, cx);
-            }
-        } else if !modifiers.control
-            && !modifiers.platform
-            && let Some(typed) = keystroke.key_char.as_deref()
-        {
-            self.append(typed, cx);
+        let rules = Rules::text(Limit::Bytes(MAX_QUERY_BYTES));
+        match field_key(&mut self.query_edit, &event.keystroke, rules, cx) {
+            FieldKey::Ignored => {}
+            FieldKey::Moved => cx.notify(),
+            FieldKey::Changed => self.set_query(self.query_edit.text().to_owned(), cx),
         }
-    }
-
-    fn append(&mut self, typed: &str, cx: &mut Context<Self>) {
-        let mut query = self.query.clone();
-        for ch in typed.chars().filter(|ch| !ch.is_control()) {
-            if query.len() + ch.len_utf8() > MAX_QUERY_BYTES {
-                break;
-            }
-            query.push(ch);
-        }
-        self.set_query(query, cx);
     }
 
     /// The row at `row` of the filtered list: dim time and place, the message in the level's
@@ -497,6 +482,15 @@ impl Render for LogConsole {
                 }),
             )
         };
+        let line = field_line(
+            "log-find-line",
+            &self.query_edit,
+            false,
+            find_focused,
+            &colors,
+            cx,
+            |this: &mut Self| Some(&mut this.query_edit),
+        );
         let find = div()
             .id("log-find")
             .track_focus(&self.find_focus)
@@ -514,13 +508,10 @@ impl Render for LogConsole {
             .border_color(transparent_black())
             .text_size(text::BODY.size)
             .overflow_hidden()
-            .child(if self.query.is_empty() {
+            .child(if self.query.is_empty() && !find_focused {
                 div().text_color(colors.ink3).child("Find")
             } else {
-                div()
-                    .text_color(colors.ink)
-                    .whitespace_nowrap()
-                    .child(self.query.clone())
+                div().flex_1().min_w_0().child(line)
             })
             .with_animation(
                 ("log-find-border", usize::from(find_focused)),

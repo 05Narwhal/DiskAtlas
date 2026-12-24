@@ -55,7 +55,7 @@ pub struct Palette {
     focus: FocusHandle,
     entries: Vec<Entry>,
     recent: Vec<String>,
-    text: String,
+    text: RenameEdit,
     /// Positions in `entries`, best first, for the current text.
     shown: Vec<usize>,
     /// The cursor, as a position in `shown`.
@@ -101,7 +101,7 @@ impl Palette {
             focus: cx.focus_handle(),
             entries,
             recent,
-            text: String::new(),
+            text: RenameEdit::default(),
             shown: Vec::new(),
             cursor: 0,
             top: 0,
@@ -120,7 +120,7 @@ impl Palette {
                 label: entry.command.label,
             })
             .collect();
-        self.shown = rules::order(&rows, &self.text, &self.recent);
+        self.shown = rules::order(&rows, self.text.text(), &self.recent);
         self.cursor = 0;
         self.top = 0;
     }
@@ -152,15 +152,14 @@ impl Palette {
         cx.emit(PaletteEvent::Run(id));
     }
 
-    fn typed(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.text.extend(text.chars().filter(|ch| !ch.is_control()));
-        self.refilter();
-        cx.notify();
-    }
-
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = rename::typed(&event.keystroke) {
-            self.typed(text, cx);
+        match field_key(&mut self.text, &event.keystroke, ANY_LENGTH, cx) {
+            FieldKey::Ignored => {}
+            FieldKey::Moved => cx.notify(),
+            FieldKey::Changed => {
+                self.refilter();
+                cx.notify();
+            }
         }
         // The palette is modal: no key reaches the list behind it.
         cx.stop_propagation();
@@ -232,11 +231,15 @@ impl Render for Palette {
         let theme = Theme::get(cx);
         let (colors, appearance) = (theme.colors, theme.appearance);
         let empty = self.text.is_empty();
-        let shown: SharedString = if empty {
-            "Type a command".into()
-        } else {
-            self.text.clone().into()
-        };
+        let line = field_line(
+            "palette-line",
+            &self.text,
+            false,
+            true,
+            &colors,
+            cx,
+            |this: &mut Self| Some(&mut this.text),
+        );
         let panel = div()
             .id("command-palette")
             .occlude()
@@ -261,16 +264,10 @@ impl Render for Palette {
                     .border_b_1()
                     .border_color(colors.line)
                     .text_color(if empty { colors.ink3 } else { colors.ink })
-                    .child(div().min_w_0().truncate().child(shown))
-                    .when(!empty, |field| {
-                        field.child(
-                            div()
-                                .flex_none()
-                                .ml(px(1.))
-                                .w(px(1.5))
-                                .h(px(16.))
-                                .bg(colors.ink),
-                        )
+                    .child(if empty {
+                        div().min_w_0().truncate().child("Type a command")
+                    } else {
+                        div().flex_1().min_w_0().child(line)
                     }),
             )
             .child(
@@ -332,17 +329,12 @@ impl Render for Palette {
             .on_action(cx.listener(|this, _: &palette::Run, _, cx| this.run_at(this.cursor, cx)))
             .on_action(cx.listener(|_, _: &palette::Close, _, cx| cx.emit(PaletteEvent::Close)))
             .on_action(cx.listener(|this, _: &palette::Backspace, _, cx| {
-                this.text.pop();
+                this.text.backspace();
                 this.refilter();
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &palette::DeleteWord, _, cx| {
-                let kept = this
-                    .text
-                    .trim_end()
-                    .rfind(char::is_whitespace)
-                    .map_or(0, |at| at + 1);
-                this.text.truncate(kept);
+                this.text.delete_word_back();
                 this.refilter();
                 cx.notify();
             }))

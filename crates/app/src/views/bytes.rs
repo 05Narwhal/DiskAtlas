@@ -108,13 +108,13 @@ enum Load {
 
 /// The "Go to byte" field.
 struct GoTo {
-    text: String,
+    text: RenameEdit,
     error: Option<String>,
 }
 
 /// The Find field and what its last search said.
 struct FindState {
-    text: String,
+    text: RenameEdit,
     mode: FindMode,
     /// What to say next to the field: an error, "No match", "Searching...".
     note: Option<String>,
@@ -216,7 +216,7 @@ impl BytesView {
         }
         if self.go_to.is_none() {
             self.go_to = Some(GoTo {
-                text: String::new(),
+                text: RenameEdit::default(),
                 error: None,
             });
         }
@@ -649,7 +649,7 @@ impl BytesView {
         }
         if self.find.is_none() {
             self.find = Some(FindState {
-                text: String::new(),
+                text: RenameEdit::default(),
                 mode: FindMode::Text,
                 note: None,
                 count: None,
@@ -699,39 +699,18 @@ impl BytesView {
         let Some(find) = &mut self.find else {
             return;
         };
-        let keystroke = &event.keystroke;
-        if keystroke.modifiers.control || keystroke.modifiers.platform || keystroke.modifiers.alt {
-            return;
-        }
         let mode = find.mode;
-        if keystroke.key == "backspace" {
-            find.text.pop();
-        } else if let Some(typed) = &keystroke.key_char {
-            for c in typed.chars().filter(|&c| byte_view::find_accepts(c, mode)) {
-                if find.text.chars().count() < byte_view::FIND_MAX_CHARS {
-                    find.text.push(c);
-                }
-            }
-        } else {
-            return;
-        }
-        self.find_edited(cx);
-    }
-
-    fn find_paste(&mut self, cx: &mut Context<Self>) {
-        let Some(find) = &mut self.find else {
-            return;
+        let accept = |c: char| byte_view::find_accepts(c, mode).then_some(c);
+        let rules = Rules {
+            limit: Limit::Chars(byte_view::FIND_MAX_CHARS),
+            accept: &accept,
+            secret: false,
         };
-        let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()) else {
-            return;
-        };
-        let mode = find.mode;
-        for c in pasted.chars().filter(|&c| byte_view::find_accepts(c, mode)) {
-            if find.text.chars().count() < byte_view::FIND_MAX_CHARS {
-                find.text.push(c);
-            }
+        match field_key(&mut find.text, &event.keystroke, rules, cx) {
+            FieldKey::Ignored => {}
+            FieldKey::Moved => cx.notify(),
+            FieldKey::Changed => self.find_edited(cx),
         }
-        self.find_edited(cx);
     }
 
     fn toggle_find_mode(&mut self, cx: &mut Context<Self>) {
@@ -742,7 +721,9 @@ impl BytesView {
             };
             // Characters hex mode does not take do not carry over.
             let mode = find.mode;
-            find.text.retain(|c| byte_view::find_accepts(c, mode));
+            let mut kept = find.text.text().to_owned();
+            kept.retain(|c| byte_view::find_accepts(c, mode));
+            find.text = RenameEdit::at_end(kept);
             self.find_edited(cx);
         }
     }
@@ -757,7 +738,7 @@ impl BytesView {
         let Some(find) = &mut self.find else {
             return;
         };
-        let pattern = match byte_view::parse_pattern(&find.text, find.mode) {
+        let pattern = match byte_view::parse_pattern(find.text.text(), find.mode) {
             Ok(pattern) => pattern,
             Err(error) => {
                 find.note = Some(error.message().to_owned());
@@ -955,7 +936,7 @@ impl BytesView {
             return;
         };
         let current = data.selection.map_or(0, |selection| selection.head);
-        match byte_tools::go_to_from(&go_to.text, data.len, current) {
+        match byte_tools::go_to_from(go_to.text.text(), data.len, current) {
             Ok(target) => {
                 self.go_to = None;
                 self.set_selection(Selection::at(target), cx);
@@ -974,22 +955,17 @@ impl BytesView {
         let Some(go_to) = &mut self.go_to else {
             return;
         };
-        let keystroke = &event.keystroke;
-        if keystroke.modifiers.control || keystroke.modifiers.platform || keystroke.modifiers.alt {
-            return;
+        let accept = |c: char| byte_tools::go_to_accepts(c).then_some(c);
+        let rules = Rules {
+            limit: Limit::Chars(GO_TO_MAX_CHARS),
+            accept: &accept,
+            secret: false,
+        };
+        match field_key(&mut go_to.text, &event.keystroke, rules, cx) {
+            FieldKey::Ignored => return,
+            FieldKey::Changed => go_to.error = None,
+            FieldKey::Moved => {}
         }
-        if keystroke.key == "backspace" {
-            go_to.text.pop();
-        } else if let Some(typed) = &keystroke.key_char {
-            for c in typed.chars().filter(|&c| byte_tools::go_to_accepts(c)) {
-                if go_to.text.chars().count() < GO_TO_MAX_CHARS {
-                    go_to.text.push(c);
-                }
-            }
-        } else {
-            return;
-        }
-        go_to.error = None;
         cx.notify();
     }
 }
@@ -1373,12 +1349,24 @@ impl BytesView {
     fn render_find(&self, find: &FindState, colors: &Colors, cx: &mut Context<Self>) -> AnyElement {
         let ink = colors.ink;
         let typed = if find.text.is_empty() {
-            div().text_color(colors.ink3).child(match find.mode {
-                FindMode::Text => "Text to find",
-                FindMode::Hex => "Hex bytes, like DE AD BE EF",
-            })
+            div()
+                .text_color(colors.ink3)
+                .child(match find.mode {
+                    FindMode::Text => "Text to find",
+                    FindMode::Hex => "Hex bytes, like DE AD BE EF",
+                })
+                .into_any_element()
         } else {
-            div().child(SharedString::from(find.text.clone()))
+            field_line(
+                "bytes-find-line",
+                &find.text,
+                false,
+                true,
+                colors,
+                cx,
+                |this: &mut Self| this.find.as_mut().map(|find| &mut find.text),
+            )
+            .into_any_element()
         };
         let status = match (&find.note, find.count) {
             (Some(note), _) => Some(note.clone()),
@@ -1432,10 +1420,6 @@ impl BytesView {
                     .on_action(cx.listener(|this, _: &actions::FindMode, _, cx| {
                         this.toggle_find_mode(cx);
                     }))
-                    .on_action(cx.listener(|this, _: &actions::FindPaste, _, cx| {
-                        this.find_paste(cx);
-                    }))
-                    .on_action(cx.listener(|_, _: &actions::Ignore, _, _| {}))
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                         this.find_key(event, cx);
                     }))
@@ -1574,8 +1558,18 @@ impl BytesView {
             div()
                 .text_color(colors.ink3)
                 .child("Offset, 0x hex, +/- from here, or 50%")
+                .into_any_element()
         } else {
-            div().child(SharedString::from(go_to.text.clone()))
+            field_line(
+                "bytes-go-to-line",
+                &go_to.text,
+                false,
+                true,
+                colors,
+                cx,
+                |this: &mut Self| this.go_to.as_mut().map(|go_to| &mut go_to.text),
+            )
+            .into_any_element()
         };
         div()
             .flex_none()
@@ -1606,7 +1600,6 @@ impl BytesView {
                     .on_action(cx.listener(|this, _: &actions::GoToClose, window, cx| {
                         this.close_go_to(window, cx);
                     }))
-                    .on_action(cx.listener(|_, _: &actions::Ignore, _, _| {}))
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                         this.go_to_key(event, cx);
                     }))

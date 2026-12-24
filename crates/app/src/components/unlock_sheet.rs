@@ -72,14 +72,16 @@ pub struct UnlockSheet {
     phase: Phase,
     /// The question shown: kept while the sheet leaves.
     question: Option<PasswordQuestion>,
-    password: String,
+    password: RenameEdit,
     /// The recovery key as typed, without hyphens.
     recovery: String,
+    /// Select all was pressed on the recovery key.
+    recovery_all: bool,
     use_recovery: bool,
     /// VeraCrypt: the PIM as typed, the keyfiles chosen, the hidden volume's password and the field typing goes to.
-    pim: String,
+    pim: RenameEdit,
     keyfiles: Vec<PathBuf>,
-    hidden: String,
+    hidden: RenameEdit,
     slot: Slot,
     add_key: FocusHandle,
     clear_keys: FocusHandle,
@@ -110,12 +112,13 @@ impl UnlockSheet {
             sources,
             phase: Phase::Closed,
             question: None,
-            password: String::new(),
+            password: RenameEdit::default(),
             recovery: String::new(),
+            recovery_all: false,
             use_recovery: false,
-            pim: String::new(),
+            pim: RenameEdit::default(),
             keyfiles: Vec::new(),
-            hidden: String::new(),
+            hidden: RenameEdit::default(),
             slot: Slot::Main,
             add_key: cx.focus_handle().tab_stop(true),
             clear_keys: cx.focus_handle().tab_stop(true),
@@ -183,6 +186,7 @@ impl UnlockSheet {
     fn forget(&mut self) {
         self.password.clear();
         self.recovery.clear();
+        self.recovery_all = false;
         self.hidden.clear();
     }
 
@@ -280,10 +284,11 @@ impl UnlockSheet {
             // The keyfiles may carry the whole secret.
             return (!self.password.is_empty() || !self.keyfiles.is_empty()).then(|| {
                 VeraSecret {
-                    password: self.password.clone(),
-                    pim: self.pim.parse().unwrap_or(0),
+                    password: self.password.text().to_owned(),
+                    pim: self.pim.text().parse().unwrap_or(0),
                     keyfiles: self.keyfiles.clone(),
-                    hidden_password: Some(self.hidden.clone()).filter(|hidden| !hidden.is_empty()),
+                    hidden_password: Some(self.hidden.text().to_owned())
+                        .filter(|hidden| !hidden.is_empty()),
                 }
                 .encode()
             });
@@ -292,7 +297,7 @@ impl UnlockSheet {
             Some(layout) => {
                 (self.recovery.len() == layout.length()).then(|| layout.grouped(&self.recovery))
             }
-            None => (!self.password.is_empty()).then(|| self.password.clone()),
+            None => (!self.password.is_empty()).then(|| self.password.text().to_owned()),
         }
     }
 
@@ -331,66 +336,76 @@ impl UnlockSheet {
         cx.notify();
     }
 
-    /// Adds `text` to the secret being typed: the recovery key keeps what its layout can hold.
-    fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
-        if self.trying() {
-            return;
-        }
-        match self.layout().filter(|_| self.use_recovery) {
-            _ if self.slot == Slot::Pim => {
-                for c in text.chars().filter(char::is_ascii_digit) {
-                    if self.pim.len() < PIM_DIGITS {
-                        self.pim.push(c);
-                    }
-                }
-            }
-            _ if self.slot == Slot::Hidden => {
-                for c in text.chars().filter(|c| !c.is_control()) {
-                    if self.hidden.chars().count() < MAX_PASSWORD_CHARS {
-                        self.hidden.push(c);
-                    }
-                }
-            }
-            Some(layout) => layout.push(&mut self.recovery, text),
-            None => {
-                for c in text.chars().filter(|c| !c.is_control()) {
-                    if self.password.chars().count() < MAX_PASSWORD_CHARS {
-                        self.password.push(c);
-                    }
-                }
-            }
-        }
-        cx.notify();
-    }
-
-    /// Deletes the last character typed.
-    fn backspace(&mut self, cx: &mut Context<Self>) {
-        if self.trying() {
-            return;
-        }
-        if self.slot == Slot::Pim {
-            self.pim.pop();
-        } else if self.slot == Slot::Hidden {
-            self.hidden.pop();
-        } else if self.layout().is_some() && self.use_recovery {
-            self.recovery.pop();
-        } else {
-            self.password.pop();
-        }
-        cx.notify();
-    }
-
-    /// Typed characters. Space, Backspace and paste arrive as actions (`keymap::unlock`): the
-    /// contexts around the sheet bind them, and a bound key never reaches this handler.
+    /// Every key of the field the keyboard is in. The keys the contexts around the sheet bind
+    /// (Space, Backspace, Ctrl+V) are unbound in `UnlockInput`, so they arrive here too.
     fn key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let keystroke = &event.keystroke;
-        let modifiers = keystroke.modifiers;
-        if modifiers.control || modifiers.platform || modifiers.alt {
+        if self.trying() {
             return;
         }
-        if let Some(typed) = &keystroke.key_char {
-            self.insert(typed, cx);
+        let keystroke = &event.keystroke;
+        let digit = |c: char| c.is_ascii_digit().then_some(c);
+        let (edit, rules) = match self.layout().filter(|_| self.use_recovery) {
+            _ if self.slot == Slot::Pim => (
+                &mut self.pim,
+                Rules {
+                    limit: Limit::Chars(PIM_DIGITS),
+                    accept: &digit,
+                    secret: false,
+                },
+            ),
+            _ if self.slot == Slot::Hidden => (
+                &mut self.hidden,
+                Rules::secret(Limit::Chars(MAX_PASSWORD_CHARS)),
+            ),
+            Some(layout) => return self.recovery_key(layout, keystroke, cx),
+            None => (
+                &mut self.password,
+                Rules::secret(Limit::Chars(MAX_PASSWORD_CHARS)),
+            ),
+        };
+        if field_key(edit, keystroke, rules, cx) != FieldKey::Ignored {
+            cx.notify();
         }
+    }
+
+    /// The recovery key is typed in its groups, from left to right: there is no caret. Select
+    /// all marks the whole key, and the next typing, paste or Backspace replaces it. It is a
+    /// secret, so it is never copied.
+    fn recovery_key(
+        &mut self,
+        layout: RecoveryLayout,
+        keystroke: &Keystroke,
+        cx: &mut Context<Self>,
+    ) {
+        let command = keystroke.modifiers.secondary() && !keystroke.modifiers.alt;
+        let pasted;
+        let text = match keystroke.key.as_str() {
+            "a" if command => {
+                self.recovery_all = !self.recovery.is_empty();
+                return cx.notify();
+            }
+            "v" if command => {
+                pasted = cx.read_from_clipboard().and_then(|item| item.text());
+                pasted.as_deref()
+            }
+            "backspace" => {
+                if std::mem::take(&mut self.recovery_all) {
+                    self.recovery.clear();
+                } else {
+                    self.recovery.pop();
+                }
+                return cx.notify();
+            }
+            _ => crate::state::rename::typed(keystroke),
+        };
+        let Some(text) = text else {
+            return;
+        };
+        if std::mem::take(&mut self.recovery_all) {
+            self.recovery.clear();
+        }
+        layout.push(&mut self.recovery, text);
+        cx.notify();
     }
 
     /// `(offset, opacity)` of the card now, and whether the next frame is wanted. `None` when the
@@ -429,25 +444,40 @@ impl UnlockSheet {
         let ink = colors.ink;
         let trying = self.trying();
         let layout = self.layout().filter(|_| self.use_recovery);
-        let (shown, empty) = match layout {
-            Some(layout) => (
-                layout.grouped(&self.recovery),
-                SharedString::from(layout.pattern()),
-            ),
-            None => (
-                "\u{2022}".repeat(self.password.chars().count()),
-                SharedString::from("Password"),
-            ),
-        };
         let focused = self.input.is_focused(window) && !trying && self.slot == Slot::Main;
-        let content = if shown.is_empty() {
+        let (empty, blank) = match layout {
+            Some(layout) => (
+                SharedString::from(layout.pattern()),
+                self.recovery.is_empty(),
+            ),
+            None => (SharedString::from("Password"), self.password.is_empty()),
+        };
+        let content = if blank && (!focused || layout.is_some()) {
             div()
                 .min_w_0()
                 .truncate()
                 .text_color(colors.ink3)
                 .child(empty)
+                .into_any_element()
+        } else if let Some(layout) = layout {
+            div()
+                .whitespace_nowrap()
+                .when(self.recovery_all, |key| {
+                    key.bg(colors.mark.opacity(metrics::FIELD_SELECTION_ALPHA))
+                })
+                .child(SharedString::from(layout.grouped(&self.recovery)))
+                .into_any_element()
         } else {
-            div().whitespace_nowrap().child(SharedString::from(shown))
+            field_line(
+                "unlock-password-line",
+                &self.password,
+                true,
+                focused,
+                colors,
+                cx,
+                |this: &mut Self| Some(&mut this.password),
+            )
+            .into_any_element()
         };
         div()
             .id("unlock-field")
@@ -455,13 +485,6 @@ impl UnlockSheet {
             .track_focus(&self.input)
             .on_action(cx.listener(|this, _: &pdf::Confirm, _, cx| this.submit(cx)))
             .on_action(cx.listener(|this, _: &pdf::Close, _, cx| this.dismiss(cx)))
-            .on_action(cx.listener(|this, _: &unlock::Space, _, cx| this.insert(" ", cx)))
-            .on_action(cx.listener(|this, _: &unlock::Backspace, _, cx| this.backspace(cx)))
-            .on_action(cx.listener(|this, _: &unlock::Paste, _, cx| {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    this.insert(&text, cx);
-                }
-            }))
             .on_action(cx.listener(|this, _: &unlock::NextField, _, cx| this.move_slot(1, cx)))
             .on_action(cx.listener(|this, _: &unlock::PreviousField, _, cx| this.move_slot(-1, cx)))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
@@ -489,7 +512,7 @@ impl UnlockSheet {
             })
             .when(trying, |field| field.opacity(0.5))
             .child(content)
-            .when(focused, |field| {
+            .when(focused && layout.is_some(), |field| {
                 field.child(div().flex_none().w(px(1.)).h(px(14.)).ml(px(1.)).bg(ink))
             })
             .into_any_element()
@@ -560,23 +583,35 @@ impl UnlockSheet {
         colors: &Colors,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (id, empty, shown) = match slot {
+        let active = self.slot == slot && self.input.is_focused(window) && !self.trying();
+        type EditOf = fn(&mut UnlockSheet) -> Option<&mut RenameEdit>;
+        let (id, line_id, empty, edit, secret, edit_of): (_, _, _, _, _, EditOf) = match slot {
             Slot::Hidden => (
                 "unlock-hidden",
+                "unlock-hidden-line",
                 "Hidden volume password (optional: protects it)",
-                "\u{2022}".repeat(self.hidden.chars().count()),
+                &self.hidden,
+                true,
+                |this| Some(&mut this.hidden),
             ),
-            _ => ("unlock-pim", "PIM (optional)", self.pim.clone()),
+            _ => (
+                "unlock-pim",
+                "unlock-pim-line",
+                "PIM (optional)",
+                &self.pim,
+                false,
+                |this| Some(&mut this.pim),
+            ),
         };
-        let active = self.slot == slot && self.input.is_focused(window) && !self.trying();
-        let content = if shown.is_empty() {
+        let content = if edit.is_empty() && !active {
             div()
                 .min_w_0()
                 .truncate()
                 .text_color(colors.ink3)
                 .child(empty)
+                .into_any_element()
         } else {
-            div().whitespace_nowrap().child(SharedString::from(shown))
+            field_line(line_id, edit, secret, active, colors, cx, edit_of).into_any_element()
         };
         let ink = colors.ink;
         div()
@@ -600,9 +635,6 @@ impl UnlockSheet {
                 cx.notify();
             }))
             .child(content)
-            .when(active, |field| {
-                field.child(div().flex_none().w(px(1.)).h(px(14.)).ml(px(1.)).bg(ink))
-            })
             .into_any_element()
     }
 

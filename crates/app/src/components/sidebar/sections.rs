@@ -348,35 +348,11 @@ impl Sidebar {
                 cx.stop_propagation();
                 return self.end_rename(false, cx);
             }
-            "left" if modifiers.control || modifiers.alt => edit.word_left(shift),
-            "right" if modifiers.control || modifiers.alt => edit.word_right(shift),
-            "left" => edit.left(shift),
-            "right" => edit.right(shift),
-            "home" => edit.home(shift),
-            "end" => edit.end(shift),
-            "backspace" => edit.backspace(),
-            "delete" => edit.delete(),
-            "a" if command => edit.select_all(),
-            "v" if command => {
-                if let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    edit.insert(pasted.lines().next().unwrap_or_default());
+            _ => {
+                if field_key(edit, keystroke, ANY_LENGTH, cx) == FieldKey::Ignored {
+                    return;
                 }
             }
-            "c" | "x" if command => {
-                let range = edit.selection();
-                if !range.is_empty() {
-                    let text = edit.text().get(range).unwrap_or_default().to_owned();
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-                    if keystroke.key == "x" {
-                        edit.backspace();
-                    }
-                }
-            }
-            _ if modifiers.control || modifiers.alt || modifiers.platform => return,
-            _ => match crate::state::rename::typed(keystroke) {
-                Some(typed) => edit.insert(typed),
-                None => return,
-            },
         }
         cx.stop_propagation();
         cx.notify();

@@ -175,7 +175,8 @@ impl SettingsView {
         if adding.trying {
             return;
         }
-        match edit_key(&mut adding.password, keystroke, MAX_PASSWORD) {
+        let rules = Rules::secret(Limit::Chars(MAX_PASSWORD));
+        match edit_key(&mut adding.password, keystroke, rules, cx) {
             EditKey::Escape => {
                 self.efs.cancel();
                 self.stop_recording();

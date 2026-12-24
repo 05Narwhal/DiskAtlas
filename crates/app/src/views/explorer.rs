@@ -1607,10 +1607,10 @@ impl Explorer {
     fn key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         let modifiers = keystroke.modifiers;
-        if self.renaming.is_some() {
-            // Space has no `key_char` on Windows; `typed` reads it by name (X9 item 4).
-            if let Some(text) = crate::state::rename::typed(keystroke) {
-                self.edit(cx, |edit| edit.insert(text));
+        if let Some(renaming) = &mut self.renaming {
+            // Typing and the clipboard keys; the caret keys are the `Edit*` actions.
+            if field_key(&mut renaming.edit, keystroke, ANY_LENGTH, cx) != FieldKey::Ignored {
+                cx.notify();
             }
             cx.stop_propagation();
             return;

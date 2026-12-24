@@ -702,32 +702,8 @@ impl PropertiesView {
     /// Typed characters and paste in the comment box, up to the comment's size limit.
     fn comment_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
-        let modifiers = keystroke.modifiers;
-        let text = if modifiers.secondary() && keystroke.key == "v" {
-            cx.read_from_clipboard().and_then(|item| item.text())
-        } else if modifiers.control || modifiers.platform || modifiers.alt {
-            return;
-        } else if keystroke.key == "space" {
-            // GPUI 0.2.2 on Windows treats Space as a named key with no `key_char`
-            // (`parse_immutable`), so it is typed here.
-            Some(" ".to_owned())
-        } else {
-            keystroke.key_char.clone()
-        };
-        let Some(text) = text else {
-            return;
-        };
-        let mut room = MAX_COMMENT.saturating_sub(self.comment.text().len());
-        let mut fits = String::new();
-        for c in text.lines().next().unwrap_or_default().chars() {
-            if c.is_control() || c.len_utf8() > room {
-                break;
-            }
-            room -= c.len_utf8();
-            fits.push(c);
-        }
-        if !fits.is_empty() {
-            self.comment.insert(&fits);
+        let rules = Rules::text(Limit::Bytes(MAX_COMMENT));
+        if field_key(&mut self.comment, keystroke, rules, cx) != FieldKey::Ignored {
             cx.notify();
         }
     }

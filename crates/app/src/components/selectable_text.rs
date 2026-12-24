@@ -454,7 +454,11 @@ impl TextSelect {
                     },
                     |_, _, _, _| {},
                 )
+                // Both insets: without them an absolute child sits where it would have flowed,
+                // below the line, and every press found the row above (Y6 B1).
                 .absolute()
+                .top_0()
+                .left_0()
                 .size_full(),
             ),
         )
@@ -517,6 +521,8 @@ impl TextSelect {
             },
         )
         .absolute()
+        .top_0()
+        .left_0()
         .size_full();
         div()
             .id(id)

@@ -560,18 +560,78 @@ pub mod quick_look {
     );
 }
 
-/// Actions of the unlock sheet's secret field: the keys an enclosing context would take if the
-/// field did not bind them itself.
+/// The keys that move and edit in a single-line field (`RenameEdit::key`).
+const CARET_KEYS: &[&str] = &[
+    "secondary-a",
+    "secondary-c",
+    "secondary-x",
+    "secondary-v",
+    "delete",
+    "left",
+    "right",
+    "home",
+    "end",
+    "shift-left",
+    "shift-right",
+    "shift-home",
+    "shift-end",
+];
+
+/// [`CARET_KEYS`] and Backspace.
+const EDIT_KEYS: &[&str] = &[
+    "secondary-a",
+    "secondary-c",
+    "secondary-x",
+    "secondary-v",
+    "backspace",
+    "delete",
+    "left",
+    "right",
+    "home",
+    "end",
+    "shift-left",
+    "shift-right",
+    "shift-home",
+    "shift-end",
+];
+
+/// What the Quick Look panel binds that a field inside it must get instead: the plain keys that
+/// are also text, and the keys that would move the panel behind the field.
+const PANEL_KEYS: &[&str] = &[
+    "space",
+    "k",
+    "m",
+    "i",
+    "p",
+    "s",
+    "0",
+    "-",
+    "=",
+    "+",
+    ".",
+    ",",
+    "up",
+    "down",
+    "pageup",
+    "pagedown",
+    "secondary-f",
+];
+
+/// Unbinds `keys` in the key context of a text field, so that no context around it takes them:
+/// they reach the field's key listener.
+fn leave_to_field(cx: &mut App, context: &str, keys: &[&[&str]]) {
+    cx.bind_keys(
+        keys.iter()
+            .flat_map(|keys| keys.iter())
+            .map(|key| KeyBinding::new(key, gpui::NoAction, Some(context))),
+    );
+}
+
+/// Actions of the unlock sheet's fields.
 pub mod unlock {
     gpui::actions!(
         unlock,
         [
-            /// A space (the list's Quick Look would take it).
-            Space,
-            /// Delete the last character (the list's Backspace goes up a folder).
-            Backspace,
-            /// Paste the clipboard's text (the list's Paste would take it).
-            Paste,
             /// Move the typing to the next text field (VeraCrypt's PIM and hidden password).
             NextField,
             /// Move the typing to the field before.
@@ -591,8 +651,6 @@ pub mod pdf {
             Previous,
             /// Close the box.
             Close,
-            /// A key the box swallows so the panel does not act on it.
-            Ignore,
         ]
     );
 }
@@ -632,8 +690,6 @@ pub mod bytes {
             GoToConfirm,
             /// Close the "Go to byte" field.
             GoToClose,
-            /// A key the "Go to byte" field swallows so the panel does not act on it.
-            Ignore,
             /// Open the Find field.
             Find,
             /// Go to the next match (Enter in the field, F3 in the grid).
@@ -644,8 +700,6 @@ pub mod bytes {
             FindClose,
             /// Switch the Find field between text and hex.
             FindMode,
-            /// Paste the clipboard's text into the Find field.
-            FindPaste,
             /// Copy the selected bytes as plain hex.
             CopyHex,
             /// Copy the selected bytes as a C array.
@@ -920,6 +974,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("enter", host_ops::EditCommit, editing),
         KeyBinding::new("escape", host_ops::EditCancel, editing),
     ]);
+    // Copy, cut and paste are the field's own, not the files' of a list around it.
+    leave_to_field(cx, RENAMING, &[&["secondary-c", "secondary-x", "secondary-v"]]);
     cx.bind_keys([
         KeyBinding::new("menu", menu::Open, Some(SIDEBAR)),
         KeyBinding::new("shift-f10", menu::Open, Some(SIDEBAR)),
@@ -998,30 +1054,17 @@ pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("enter", pdf::Confirm, unlock_input),
         KeyBinding::new("escape", pdf::Close, unlock_input),
-        KeyBinding::new("space", unlock::Space, unlock_input),
-        KeyBinding::new("backspace", unlock::Backspace, unlock_input),
-        KeyBinding::new("secondary-v", unlock::Paste, unlock_input),
         KeyBinding::new("down", unlock::NextField, unlock_input),
         KeyBinding::new("up", unlock::PreviousField, unlock_input),
     ]);
+    leave_to_field(cx, UNLOCK_INPUT, &[EDIT_KEYS, &["space"]]);
     let pdf_input = Some(PDF_INPUT);
     cx.bind_keys([
         KeyBinding::new("enter", pdf::Confirm, pdf_input),
         KeyBinding::new("shift-enter", pdf::Previous, pdf_input),
         KeyBinding::new("escape", pdf::Close, pdf_input),
-        KeyBinding::new("secondary-f", pdf::Ignore, pdf_input),
-        KeyBinding::new("space", pdf::Ignore, pdf_input),
-        KeyBinding::new("k", pdf::Ignore, pdf_input),
-        KeyBinding::new("m", pdf::Ignore, pdf_input),
-        KeyBinding::new("left", pdf::Ignore, pdf_input),
-        KeyBinding::new("right", pdf::Ignore, pdf_input),
-        KeyBinding::new("up", pdf::Ignore, pdf_input),
-        KeyBinding::new("down", pdf::Ignore, pdf_input),
-        KeyBinding::new("home", pdf::Ignore, pdf_input),
-        KeyBinding::new("end", pdf::Ignore, pdf_input),
-        KeyBinding::new("pageup", pdf::Ignore, pdf_input),
-        KeyBinding::new("pagedown", pdf::Ignore, pdf_input),
     ]);
+    leave_to_field(cx, PDF_INPUT, &[EDIT_KEYS, PANEL_KEYS]);
     // The bytes grid: deeper than the panel, so its arrows win there.
     let grid = Some(BYTES_GRID);
     cx.bind_keys([
@@ -1054,36 +1097,14 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("shift-f3", bytes::FindPrevious, find),
         KeyBinding::new("escape", bytes::FindClose, find),
         KeyBinding::new("alt-h", bytes::FindMode, find),
-        KeyBinding::new("secondary-v", bytes::FindPaste, find),
-        KeyBinding::new("secondary-f", bytes::Ignore, find),
-        KeyBinding::new("space", bytes::Ignore, find),
-        KeyBinding::new("k", bytes::Ignore, find),
-        KeyBinding::new("m", bytes::Ignore, find),
-        KeyBinding::new("left", bytes::Ignore, find),
-        KeyBinding::new("right", bytes::Ignore, find),
-        KeyBinding::new("up", bytes::Ignore, find),
-        KeyBinding::new("down", bytes::Ignore, find),
-        KeyBinding::new("home", bytes::Ignore, find),
-        KeyBinding::new("end", bytes::Ignore, find),
-        KeyBinding::new("pageup", bytes::Ignore, find),
-        KeyBinding::new("pagedown", bytes::Ignore, find),
     ]);
+    leave_to_field(cx, BYTES_FIND, &[EDIT_KEYS, PANEL_KEYS]);
     let go_to = Some(BYTES_GO_TO);
     cx.bind_keys([
         KeyBinding::new("enter", bytes::GoToConfirm, go_to),
         KeyBinding::new("escape", bytes::GoToClose, go_to),
-        KeyBinding::new("space", bytes::Ignore, go_to),
-        KeyBinding::new("k", bytes::Ignore, go_to),
-        KeyBinding::new("m", bytes::Ignore, go_to),
-        KeyBinding::new("left", bytes::Ignore, go_to),
-        KeyBinding::new("right", bytes::Ignore, go_to),
-        KeyBinding::new("up", bytes::Ignore, go_to),
-        KeyBinding::new("down", bytes::Ignore, go_to),
-        KeyBinding::new("home", bytes::Ignore, go_to),
-        KeyBinding::new("end", bytes::Ignore, go_to),
-        KeyBinding::new("pageup", bytes::Ignore, go_to),
-        KeyBinding::new("pagedown", bytes::Ignore, go_to),
     ]);
+    leave_to_field(cx, BYTES_GO_TO, &[EDIT_KEYS, PANEL_KEYS]);
     // Escape in the list leaves a search. The field has its own Escape in its own context; the
     // two never meet because only one of them holds focus.
     cx.bind_keys([KeyBinding::new("escape", LeaveSearch, list)]);
@@ -1096,6 +1117,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("escape", name_bar::Clear, bar),
         KeyBinding::new("enter", name_bar::Commit, bar),
     ]);
+    // Backspace stays the palette's own action.
+    leave_to_field(cx, PALETTE, &[CARET_KEYS]);
     let palette_keys = Some(PALETTE);
     cx.bind_keys([
         KeyBinding::new("up", palette::Previous, palette_keys),

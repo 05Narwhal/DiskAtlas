@@ -93,7 +93,7 @@ pub struct CompressSheet {
     level: usize,
     /// Index into [`SPLITS`].
     split: usize,
-    password: String,
+    password: RenameEdit,
     name_focus: FocusHandle,
     password_focus: FocusHandle,
     cancel_focus: FocusHandle,
@@ -121,7 +121,7 @@ impl CompressSheet {
             format: 0,
             level: DEFAULT_LEVEL_INDEX,
             split: 0,
-            password: String::new(),
+            password: RenameEdit::default(),
             name_focus: cx.focus_handle().tab_stop(true),
             password_focus: cx.focus_handle().tab_stop(true),
             cancel_focus: cx.focus_handle().tab_stop(true),
@@ -199,7 +199,7 @@ impl CompressSheet {
         }
         let format = FORMATS[self.format.min(FORMATS.len() - 1)];
         let password = (compress::takes_password(format) && !self.password.is_empty())
-            .then(|| self.password.clone());
+            .then(|| self.password.text().to_owned());
         let request = Request {
             format,
             level: LEVELS[self.level.min(LEVELS.len() - 1)].1,
@@ -232,49 +232,20 @@ impl CompressSheet {
         }
     }
 
-    /// Typed characters and paste in the name box. Editing keys are the `Edit*` actions.
+    /// Typed characters and the clipboard keys in the name box. The caret keys are the `Edit*`
+    /// actions.
     fn name_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let keystroke = &event.keystroke;
-        let modifiers = keystroke.modifiers;
-        if modifiers.secondary() && keystroke.key == "v" {
-            if let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                self.name.insert(pasted.lines().next().unwrap_or_default());
-            }
-        } else if modifiers.control || modifiers.platform || modifiers.alt {
-            return;
-        } else if let Some(typed) = crate::state::rename::typed(keystroke) {
-            self.name.insert(typed);
-        } else {
-            return;
+        if field_key(&mut self.name, &event.keystroke, ANY_LENGTH, cx) != FieldKey::Ignored {
+            cx.notify();
         }
-        cx.notify();
     }
 
-    /// Typed characters and paste in the password box.
+    /// Every key of the password box.
     fn password_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let keystroke = &event.keystroke;
-        let modifiers = keystroke.modifiers;
-        let add = |text: &str, password: &mut String| {
-            for c in text.chars().filter(|c| !c.is_control()) {
-                if password.chars().count() < MAX_PASSWORD_CHARS {
-                    password.push(c);
-                }
-            }
-        };
-        if modifiers.secondary() && keystroke.key == "v" {
-            if let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                add(&pasted, &mut self.password);
-            }
-        } else if modifiers.control || modifiers.platform || modifiers.alt {
-            return;
-        } else if keystroke.key == "backspace" {
-            self.password.pop();
-        } else if let Some(typed) = &keystroke.key_char {
-            add(typed, &mut self.password);
-        } else {
-            return;
+        let rules = Rules::secret(Limit::Chars(MAX_PASSWORD_CHARS));
+        if field_key(&mut self.password, &event.keystroke, rules, cx) != FieldKey::Ignored {
+            cx.notify();
         }
-        cx.notify();
     }
 
     /// `(offset, opacity)` of the card now, and whether the next frame is wanted. `None` when the
@@ -565,7 +536,15 @@ impl Render for CompressSheet {
         // The password box, for the formats that can be encrypted.
         let password = compress::takes_password(format).then(|| {
             let focused = self.password_focus.is_focused(window);
-            let dots = SharedString::from("\u{2022}".repeat(self.password.chars().count()));
+            let line = field_line(
+                "compress-password-line",
+                &self.password,
+                true,
+                focused,
+                &colors,
+                cx,
+                |this: &mut Self| Some(&mut this.password),
+            );
             row("Password", &colors).child(
                 div()
                     .id("compress-password")
@@ -577,7 +556,6 @@ impl Render for CompressSheet {
                     .on_action(cx.listener(|this, _: &pdf::Close, window, cx| {
                         this.close(window, cx);
                     }))
-                    .on_action(cx.listener(|_, _: &pdf::Ignore, _, _| {}))
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                         this.password_key(event, cx);
                     }))
@@ -594,16 +572,13 @@ impl Render for CompressSheet {
                     .border_color(colors.line)
                     .focus(move |style| style.border_color(ink))
                     .text_color(colors.ink)
-                    .child(if self.password.is_empty() {
+                    .child(if self.password.is_empty() && !focused {
                         div()
                             .text_color(colors.ink3)
                             .child("Optional")
                             .into_any_element()
                     } else {
-                        div().whitespace_nowrap().child(dots).into_any_element()
-                    })
-                    .when(focused, |field| {
-                        field.child(div().flex_none().w(px(1.)).h(px(14.)).ml(px(1.)).bg(ink))
+                        line.into_any_element()
                     }),
             )
         });

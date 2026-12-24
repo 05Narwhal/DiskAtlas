@@ -152,7 +152,7 @@ impl SettingsView {
             return;
         };
         let target = *target;
-        match edit_key(edit, &keystroke, MAX_NAME) {
+        match edit_key(edit, &keystroke, Rules::text(Limit::Chars(MAX_NAME)), cx) {
             EditKey::Escape => self.stop_recording(),
             EditKey::Enter => {
                 let typed = edit.text().to_owned();

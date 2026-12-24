@@ -809,6 +809,8 @@ pub struct SettingsView {
     /// Its Change (or Set), Reset and Copy buttons.
     shortcut_focus: [FocusHandle; 3],
     query: String,
+    /// The search field: `query` with its caret and selection.
+    query_edit: RenameEdit,
     section: Section,
     /// One tab stop per setting, made when its row is first drawn.
     controls: HashMap<&'static str, FocusHandle>,
@@ -870,39 +872,21 @@ enum EditKey {
     Escape,
 }
 
-/// Applies one key to `edit`: the cursor keys, deleting and typing up to `max` characters.
+/// Applies one key to `edit`: Enter and Escape are the owner's, every other key is the field's.
 fn edit_key(
-    edit: &mut crate::state::rename::RenameEdit,
+    edit: &mut RenameEdit,
     keystroke: &gpui::Keystroke,
-    max: usize,
+    rules: Rules<'_>,
+    cx: &mut App,
 ) -> EditKey {
-    let plain = !keystroke.modifiers.control && !keystroke.modifiers.platform;
-    let extend = keystroke.modifiers.shift;
     match keystroke.key.as_str() {
-        "escape" => return EditKey::Escape,
-        "enter" => return EditKey::Enter,
-        "backspace" => edit.backspace(),
-        "delete" => edit.delete(),
-        "left" => edit.left(extend),
-        "right" => edit.right(extend),
-        "home" => edit.home(extend),
-        "end" => edit.end(extend),
-        "a" if !plain => edit.select_all(),
+        "escape" => EditKey::Escape,
+        "enter" => EditKey::Enter,
         _ => {
-            // Windows gives Space no `key_char`, so it is read by name.
-            let typed = keystroke
-                .key_char
-                .clone()
-                .or_else(|| (keystroke.key == "space").then(|| " ".to_owned()));
-            if plain && let Some(typed) = &typed {
-                let selection = edit.selection();
-                if edit.text().chars().count() < max || selection.start != selection.end {
-                    edit.insert(typed);
-                }
-            }
+            field_key(edit, keystroke, rules, cx);
+            EditKey::Typing
         }
     }
-    EditKey::Typing
 }
 
 impl SettingsView {
@@ -934,6 +918,7 @@ impl SettingsView {
             shortcut: ShortcutState::default(),
             shortcut_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             query: clean_query(query, MAX_QUERY_BYTES),
+            query_edit: RenameEdit::at_end(clean_query(query, MAX_QUERY_BYTES)),
             section: section.unwrap_or(Section::General),
             controls: HashMap::new(),
             resets: HashMap::new(),
@@ -1028,6 +1013,7 @@ impl SettingsView {
         }
         if !query.is_empty() || section.is_some() {
             self.query = clean_query(query, MAX_QUERY_BYTES);
+            self.query_edit = RenameEdit::at_end(self.query.clone());
         }
         cx.notify();
     }
@@ -1071,6 +1057,9 @@ impl SettingsView {
         if query != self.query {
             self.moves += 1;
             self.content_moved = Some((Instant::now(), self.moves, false));
+        }
+        if self.query_edit.text() != query {
+            self.query_edit = RenameEdit::at_end(query.clone());
         }
         self.query = query;
         cx.notify();
@@ -1141,7 +1130,8 @@ impl SettingsView {
             return;
         };
         let colour = *colour;
-        match edit_key(edit, &keystroke, crate::state::labels::MAX_NAME) {
+        let rules = Rules::text(Limit::Chars(crate::state::labels::MAX_NAME));
+        match edit_key(edit, &keystroke, rules, cx) {
             EditKey::Escape => self.stop_recording(),
             EditKey::Enter => {
                 let typed = edit.text().to_owned();
@@ -1903,30 +1893,15 @@ impl SettingsView {
     /// A key typed in the search field.
     fn search_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
-        let modifiers = keystroke.modifiers;
-        if keystroke.key == "backspace" {
-            let mut query = self.query.clone();
-            query.pop();
-            self.set_query(query, cx);
-        } else if keystroke.key == "down" || keystroke.key == "enter" {
+        if keystroke.key == "down" || keystroke.key == "enter" {
             window.focus(&self.sections_focus);
-        } else if modifiers.secondary() && keystroke.key == "v" {
-            if let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                let room = MAX_QUERY_BYTES.saturating_sub(self.query.len());
-                let query = format!("{}{}", self.query, clean_query(&pasted, room));
-                self.set_query(query, cx);
-            }
-        } else if !modifiers.control
-            && !modifiers.platform
-            && let Some(typed) = keystroke
-                .key_char
-                .as_deref()
-                .or_else(|| (keystroke.key == "space").then_some(" "))
-            && !typed.chars().any(char::is_control)
-        {
-            let room = MAX_QUERY_BYTES.saturating_sub(self.query.len());
-            let query = format!("{}{}", self.query, clean_query(typed, room));
-            self.set_query(query, cx);
+            return;
+        }
+        let rules = Rules::text(Limit::Bytes(MAX_QUERY_BYTES));
+        match field_key(&mut self.query_edit, keystroke, rules, cx) {
+            FieldKey::Ignored => {}
+            FieldKey::Moved => cx.notify(),
+            FieldKey::Changed => self.set_query(self.query_edit.text().to_owned(), cx),
         }
     }
 
@@ -1941,6 +1916,15 @@ impl SettingsView {
     ) -> Stateful<Div> {
         let focused = self.search_focus.is_focused(window);
         let empty = self.query.is_empty();
+        let line = field_line(
+            "settings-search-line",
+            &self.query_edit,
+            false,
+            focused,
+            &colors,
+            cx,
+            |this: &mut Self| Some(&mut this.query_edit),
+        );
         div()
             .id("settings-search")
             .track_focus(&self.search_focus)
@@ -1961,22 +1945,10 @@ impl SettingsView {
             })
             .text_size(text::BODY.size)
             .overflow_hidden()
-            .child(if empty {
+            .child(if empty && !focused {
                 div().text_color(colors.ink3).child("Find a setting")
             } else {
-                div()
-                    .text_color(colors.ink)
-                    .whitespace_nowrap()
-                    .child(self.query.clone())
-            })
-            .when(focused, |field| {
-                field.child(
-                    div()
-                        .flex_none()
-                        .w(metrics::CARET_WIDTH)
-                        .h(text::BODY.size)
-                        .bg(colors.ink),
-                )
+                div().flex_1().min_w_0().child(line)
             })
     }
 

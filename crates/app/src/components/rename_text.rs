@@ -16,13 +16,17 @@
 //! The name being edited in place, drawn where the name was: its text, the selected part on the
 //! selection colour, and a caret when nothing is selected.
 
+use std::ops::Range;
+use std::rc::Rc;
+
 use gpui::{
-    AnimationExt, Context, Div, ElementId, Hsla, InteractiveElement, div, prelude::*, relative,
+    AnimationExt, App, ClipboardItem, Context, Div, ElementId, Hsla, InteractiveElement, div,
+    prelude::*, relative,
 };
 
 use crate::components::text_line::{LineColors, PointerHandler, TextLine};
 use crate::keymap::host_ops;
-use crate::state::rename::RenameEdit;
+use crate::state::rename::{FieldKey, RenameEdit, Rules};
 use crate::theme::{Colors, metrics, motion};
 
 /// `edit` as a field: the text where the name was, one shaped line with the caret and selection
@@ -94,6 +98,89 @@ fn field_colors(colors: &Colors, on_fill: bool) -> (Hsla, Hsla) {
     } else {
         (colors.ink, colors.mark)
     }
+}
+
+/// [`RenameEdit::key`] with the system clipboard: the key handling of every text field.
+pub fn field_key(
+    edit: &mut RenameEdit,
+    keystroke: &gpui::Keystroke,
+    rules: Rules<'_>,
+    cx: &mut App,
+) -> FieldKey {
+    // The clipboard is read only for a paste; the copy is written after the edit.
+    let mut copied = None;
+    let outcome = edit.key(
+        keystroke,
+        rules,
+        || cx.read_from_clipboard().and_then(|item| item.text()),
+        |text| copied = Some(text),
+    );
+    if let Some(text) = copied {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+    }
+    outcome
+}
+
+/// A field's line inside its own box: the text with the caret (while focused) and the selection,
+/// and the mouse selects in it. A `secret` field shows a dot per character. `edit_of` finds the
+/// edit in the view; `id` must be stable across frames.
+pub fn field_line<V: 'static>(
+    id: &'static str,
+    edit: &RenameEdit,
+    secret: bool,
+    focused: bool,
+    colors: &Colors,
+    cx: &Context<V>,
+    edit_of: fn(&mut V) -> Option<&mut RenameEdit>,
+) -> TextLine {
+    let line_colors = LineColors {
+        ink: colors.ink,
+        selection: colors.mark.opacity(metrics::FIELD_SELECTION_ALPHA),
+        caret: if focused {
+            colors.ink
+        } else {
+            colors.ink.opacity(0.0)
+        },
+    };
+    let (text, selection, caret) = if secret {
+        masked(edit)
+    } else {
+        (edit.text().to_owned(), edit.selection(), edit.caret())
+    };
+    let entity = cx.entity();
+    TextLine::new(id, text, selection, caret, line_colors).on_pointer(Some(Rc::new(
+        move |pointer, _, cx| {
+            let mut pointer = *pointer;
+            entity.update(cx, |view, cx| {
+                let Some(edit) = edit_of(view) else {
+                    return;
+                };
+                if secret {
+                    // From an offset among the dots to the same character of the secret.
+                    pointer.offset = edit
+                        .text()
+                        .char_indices()
+                        .nth(pointer.offset / DOT.len())
+                        .map_or(edit.text().len(), |(at, _)| at);
+                }
+                pointer.apply(edit);
+                cx.notify();
+            });
+        },
+    )))
+}
+
+const DOT: &str = "\u{2022}";
+
+/// `edit` as dots: the text, the selection and the caret, one dot per character.
+fn masked(edit: &RenameEdit) -> (String, Range<usize>, usize) {
+    let at = |offset: usize| edit.text()[..offset].chars().count() * DOT.len();
+    let selection = edit.selection();
+    (
+        DOT.repeat(edit.text().chars().count()),
+        at(selection.start)..at(selection.end),
+        at(edit.caret()),
+    )
 }
 
 /// The word-jump actions of a text field (X9 item 5), registered on `element` for the edit that
