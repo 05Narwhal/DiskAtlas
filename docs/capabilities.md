@@ -248,7 +248,7 @@ Names: up to 255 UTF-16 units, UTF-16, folded by the volume's up-case table; ref
 |---|---|---|
 | Browse | generated images (`release:ext2`, `release:ext3`, `release:ext4`) | - |
 | Read data | generated images (`release:ext2`, `release:ext3`, `release:ext4`) | - |
-| Journal | generated images (`release:ext3`, `test:fast_commits_read_as_the_kernel_replays_them`): JBD2 replay in memory (checksums v2 and v3, revokes) and pending fast commits; those damaged from the first on, or of inline files, are not applied and are reported | generated images (`release:ext3`): every journaled cut passes e2fsck -fn after replay; a fast-commit journal is continued unless fast commits are pending; external journals are not written |
+| Journal | generated images (`release:ext3`, `test:fast_commits_read_as_the_kernel_replays_them`): JBD2 replay in memory (checksums v2 and v3, revokes) and pending fast commits; those damaged from the first on, or of inline files, are not applied and are reported | generated images (`release:ext3`, `test:a_volume_with_fast_commits_is_written_and_reads_as_before`): every journaled cut passes e2fsck -fn after replay; pending fast commits are first written as one journal transaction (not those of inline files, nor on bigalloc, nor without room in the journal); external journals are not written |
 | Extended attributes | generated images (`test:kernel_made_volume_reads_back`) | generated images (`release:ext4`, `test:values_in_inodes_are_set_replaced_and_given_back`): large values go into inodes of their own on a volume with ea_inode |
 | Symbolic links | generated images (`test:kernel_made_volume_reads_back`) | - |
 | Hard links | generated images (`test:links_on_a_journaled_1k_volume`) | generated images (`release:ext4`) |
@@ -341,7 +341,7 @@ Limits and unsupported features:
 | Sparse files | generated images (`test:plain_volume_matches_the_kernel`) | - |
 | Encryption | not supported: encrypted files do not open; names list as base64 | - |
 | ACLs | generated images (`test:acls_read_as_the_kernel_shows_them`): POSIX ACLs in the form Linux hands to programs | generated images (`test:acls_are_written_as_the_kernel_writes_them`): set, removed, followed by chmod, inherited from a folder's default list |
-| Journal | generated images (`test:a_crashed_volume_reads_as_the_kernel_recovers_it`): what fsync saved after the last checkpoint is rolled forward in memory | generated images (`test:the_first_change_writes_what_fsync_saved_into_a_checkpoint`): what fsync saved is written into a checkpoint of its own before the first change |
+| Journal | generated images (`test:a_crashed_volume_reads_as_the_kernel_recovers_it`): what fsync saved after the last checkpoint is rolled forward in memory | generated images (`test:the_first_change_writes_what_fsync_saved_into_a_checkpoint`): what fsync saved is written into a checkpoint of its own before the first change, which also gives back files removed while still open when power went (orphan inodes) |
 | Create | - | generated images (`release:F2FS`): fsck.f2fs and the kernel mount |
 | Rename and move | - | generated images (`release:F2FS`) |
 | Remove | - | generated images (`release:F2FS`) |
