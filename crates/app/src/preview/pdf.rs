@@ -463,6 +463,7 @@ impl PreviewProvider for PdfProvider {
                 width,
                 height,
                 frames: 1,
+                stated: Some((width, height)),
             })
         });
         Ok(Some(Content::Pdf(PdfPreview {

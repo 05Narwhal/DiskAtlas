@@ -63,6 +63,7 @@ platform and the repository opened.
   used, and the Recycle Bin refuses such a name, which Windows cannot put there.
 - A tab keeps its search when you switch away and back.
 - A CSV cell holding a line break no longer draws over the rows around it.
+- Quick Look gives a picture's own size in pixels, not the size it was drawn at (SVG files and large pictures).
 
 ### Known problems
 

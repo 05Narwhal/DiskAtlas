@@ -1924,9 +1924,9 @@ impl QuickLookPanel {
         };
         let kind = kind_text(&subject.name, NodeKind::File, subject.finder_codes);
         let pixels = match quick_look.state() {
-            LoadState::Ready(Preview::Image(image)) => {
-                Some(pixels_text(image.width, image.height, image.frames))
-            }
+            LoadState::Ready(Preview::Image(image)) => image
+                .stated
+                .map(|(width, height)| pixels_text(width, height, image.frames)),
             _ => None,
         };
         let size = match quick_look.details() {

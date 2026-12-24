@@ -18,6 +18,9 @@ Added while the plan ran; the plan has no section for it. Branch `y5-i-ui`.
 - **A CSV cell holding a line break** drew over the rows around it.
 - **The command bar ran past its width** with many buttons (an image selected beside the Preview pane): the
   "more" button was only reserved for when something was hidden, and the gaps were not counted.
+- **The type line in Quick Look gave the drawn size, not the file's** (an SVG of 300 x 200 read 2,048 x 1,365; a
+  picture past 4,096 px read the scaled size). Where the size is not known (a HEIF that fills the view edge) the
+  line leaves it out. SVG shot again, dark and light; 169 `preview::` tests and clippy `-D warnings` for the app.
 
 **Checks** (on the rebased tip, after `Y5 E1` changed the same move code): fmt clean; clippy `-D warnings` clean
 for the app and the engine (all targets and features); 71 app tests (`ops::`, `two_windows`, `table_view`,
@@ -38,14 +41,12 @@ pattern bars, space map, search with odd words, ten tabs, Properties, Settings, 
 window (the earlier hang did not come back).
 
 **Open.**
-- assumed: in the narrow bar Preview goes into "..." with the other rightmost buttons (the toolbar's overflow rule,
-  as it was; before, it was drawn cut off). Keeping Preview always on the bar would be a design change -> Julian
-- missing: an SVG's type line says the size it was drawn at (2,048 x 1,365 for a 300 x 200 file) -> Z
-- unverified: "Open in app", "Show in folder" and drag out of a `\\?\` path (the shell may refuse it; it no
-  longer reaches the neighbour) -> Z
+- unverified: in a narrow window Preview goes into "..." with the other rightmost buttons (before, it was drawn cut off); whether it should stay on the bar is a design choice -> hand-check
+- unverified: "Open in app", "Show in folder" and drag out of a `\\?\` path (the shell may refuse it; it no longer reaches the neighbour) -> hand-check
 - unverified: trailing-dot names on a network share, and on a volume written by Disk Atlas itself -> Z
-- unverified: the storage page (no command opens it through the pipe), hover, drag and drop, IME -> Z
-- unverified: the HTML preview's rendered page is a separate popup that a window shot cannot see -> Z
+- unverified: the storage page (no command opens it through the pipe), hover, drag and drop, IME -> hand-check
+- unverified: the HTML preview's rendered page is a separate popup that a window shot cannot see -> hand-check
+- unverified: a HEIF over 4,096 px now shows no pixel size (not driven: no large HEIF sample) -> Z
 
 NEXT: none (LANE-DONE)
 MODEL: sonnet   ADVISOR: opus   EFFORT: medium

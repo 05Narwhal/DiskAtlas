@@ -977,6 +977,14 @@ fn icns_image(icns: &Icns, edge: u32) -> Option<image::RgbaImage> {
 /// Draws an SVG document inside `edge` x `edge`, keeping its shape. Nothing outside the
 /// document is loaded; `None` for a document that does not parse or has no size.
 pub(crate) fn rasterize_svg(bytes: &[u8], edge: u32) -> Option<image::RgbaImage> {
+    rasterize_svg_sized(bytes, edge).map(|(image, _)| image)
+}
+
+/// [`rasterize_svg`], with the size the file says it is.
+pub(crate) fn rasterize_svg_sized(
+    bytes: &[u8],
+    edge: u32,
+) -> Option<(image::RgbaImage, (u32, u32))> {
     let options = resvg::usvg::Options::default();
     let tree = resvg::usvg::Tree::from_data(bytes, &options).ok()?;
     let size = tree.size();
@@ -1003,7 +1011,9 @@ pub(crate) fn rasterize_svg(bytes: &[u8], edge: u32) -> Option<image::RgbaImage>
             }
         }
     }
-    image::RgbaImage::from_raw(width, height, raw)
+    // `as` saturates; both are finite and above zero.
+    let stated = ((w.round() as u32).max(1), (h.round() as u32).max(1));
+    image::RgbaImage::from_raw(width, height, raw).map(|image| (image, stated))
 }
 
 /// A folder's fan: up to [`FAN_CARDS`] of its pictures, each a little rotated, on one tile.

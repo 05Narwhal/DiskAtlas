@@ -295,6 +295,9 @@ pub struct ImagePreview {
     pub height: u32,
     /// Frames decoded (more than one for an animated GIF).
     pub frames: usize,
+    /// The file's own size, which `width` and `height` are not when the picture was scaled
+    /// to be drawn. `None` when it is not known.
+    pub stated: Option<(u32, u32)>,
 }
 
 impl ImagePreview {
@@ -600,6 +603,7 @@ fn decode(encoded: EncodedImage, decoder: &Decoder) -> anyhow::Result<ImagePrevi
         width,
         height,
         frames,
+        stated: Some((width, height)),
     })
 }
 

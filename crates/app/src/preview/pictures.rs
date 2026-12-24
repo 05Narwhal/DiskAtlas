@@ -156,10 +156,14 @@ impl PreviewProvider for PictureProvider {
             // The sidecar turns it as the file says and shrinks it to the view edge.
             let jpeg = crate::media::ffmpeg::still_of(source, &subject.name, VIEW_EDGE, cancel)?
                 .context("This picture could not be read.")?;
-            let preview = catch_unwind(AssertUnwindSafe(|| still(&jpeg, ImageFormat::Jpeg, 0)))
+            let mut preview = catch_unwind(AssertUnwindSafe(|| still(&jpeg, ImageFormat::Jpeg, 0)))
                 .map_err(|_| {
-                anyhow!("This picture could not be decoded (the decoder failed).")
-            })??;
+                    anyhow!("This picture could not be decoded (the decoder failed).")
+                })??;
+            // A picture that fills the view edge was likely shrunk to it: its size is unknown.
+            if preview.width.max(preview.height) >= VIEW_EDGE {
+                preview.stated = None;
+            }
             return Ok(Some(Content::Pixels(preview)));
         }
         let limit = usize::try_from(sniff.len).unwrap_or(usize::MAX);
@@ -177,9 +181,11 @@ fn decode(kind: Kind, bytes: &[u8]) -> anyhow::Result<ImagePreview> {
         Kind::Raster(format) => still(bytes, format, 0),
         Kind::AnimatedWebp => animated_webp(bytes),
         Kind::Svg => {
-            let rgba = crate::state::thumbnails::rasterize_svg(bytes, SVG_EDGE)
+            let (rgba, stated) = crate::state::thumbnails::rasterize_svg_sized(bytes, SVG_EDGE)
                 .context("This SVG could not be drawn.")?;
-            Ok(preview_of(vec![Frame::new(bgra(rgba))]))
+            let mut preview = preview_of(vec![Frame::new(bgra(rgba))]);
+            preview.stated = Some(stated);
+            Ok(preview)
         }
         Kind::Icns => {
             let icns = disk_atlas_lib::mac::icns::Icns::parse(bytes)
@@ -289,6 +295,7 @@ pub(super) fn finish(image: DynamicImage, orientation: u16) -> anyhow::Result<Im
         8 => image.rotate270(),
         _ => image,
     };
+    let stated = (image.width(), image.height());
     let image = if image.width().max(image.height()) > VIEW_EDGE {
         image.resize(VIEW_EDGE, VIEW_EDGE, FilterType::Triangle)
     } else {
@@ -298,7 +305,9 @@ pub(super) fn finish(image: DynamicImage, orientation: u16) -> anyhow::Result<Im
         image.width() > 0 && image.height() > 0,
         "This picture says it is empty."
     );
-    Ok(preview_of(vec![Frame::new(bgra(image.into_rgba8()))]))
+    let mut preview = preview_of(vec![Frame::new(bgra(image.into_rgba8()))]);
+    preview.stated = Some(stated);
+    Ok(preview)
 }
 
 /// The textures want blue first.
@@ -320,12 +329,29 @@ fn preview_of(frames: Vec<Frame>) -> ImagePreview {
         width,
         height,
         frames: count,
+        stated: Some((width, height)),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scaled_picture_keeps_the_size_its_file_says() {
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200"/>"#;
+        let drawn = decode(Kind::Svg, svg).unwrap();
+        assert_eq!(drawn.stated, Some((300, 200)));
+        assert_eq!(drawn.width, SVG_EDGE);
+        let wide = DynamicImage::new_rgba8(VIEW_EDGE + 904, 10);
+        let shown = finish(wide, 6).unwrap();
+        assert_eq!(
+            shown.stated,
+            Some((10, VIEW_EDGE + 904)),
+            "turned, not scaled"
+        );
+        assert_eq!(shown.height, VIEW_EDGE);
+    }
 
     fn encode(format: ImageFormat) -> Vec<u8> {
         let image = DynamicImage::ImageRgba8(RgbaImage::from_fn(5, 3, |x, y| {
