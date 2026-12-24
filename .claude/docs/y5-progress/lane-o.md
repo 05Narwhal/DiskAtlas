@@ -36,5 +36,9 @@ line from the sibling repo, not from BG1.
 
 **Flaky test seen (not from BG1, file untouched here).** `state::sources::tests::a_volume_of_an_unfinished_format_read_through_windows_takes_the_hosts_format_name` failed in one full run of three: tests calling `swapped_to_windows("Data", one mount)` share one temp folder, and each removes it when done (`sources.rs:5625`). The other two full runs: 1642 passed, 28 ignored.
 
+**Merged into `dev` 2026-12-24** (rebased, fast-forward). Conflicts with lane K in the test pipe were kept both ways;
+its `password` request now types into the archive and unlock fields, which are `RenameEdit` since this unit.
+Gates on the merged code: clippy (app) clean, 1652 app tests passed, 29 ignored.
+
 ## Open
 missing: a real mouse drag in both previews -> Julian's check list; the flaky `sources.rs` test above -> manager
