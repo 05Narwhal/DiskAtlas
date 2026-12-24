@@ -179,8 +179,7 @@ start (X: 31 s, C: 195 s). The stop/start phase was released unused, and the app
 the debug app's own scan of C: ran over 10 minutes.
 
 **Next, in order:**
-1. `ej2-remove-rule.ps1` (testing folder) is queued as `e1224135959645`: check
-   `ej2-remove-rule.log` says `left 0` and that `Get-NetFirewallRule -Group 'Disk Atlas Hop'` is empty.
+1. Done: the leftover rule was removed (admin job `20261224-140050-475`, 0 left).
 2. Fix why uninstall leaves the rule (manager asked). `job.rs` `uninstall()` calls
    `run_firewall(.., false)` and the install-time removal works; the cause is not known. Silent mode
    drops the `Done` note (`main.rs` `run_plain`): print it, then the rerun names the failure.
