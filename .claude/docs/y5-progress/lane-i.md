@@ -19,12 +19,23 @@ Added while the plan ran; the plan has no section for it. Branch `y5-i-ui`.
 - **The command bar ran past its width** with many buttons (an image selected beside the Preview pane): the
   "more" button was only reserved for when something was hidden, and the gaps were not counted.
 
+**Checks** (on the rebased tip, after `Y5 E1` changed the same move code): fmt clean; clippy `-D warnings` clean
+for the app and the engine (all targets and features); 71 app tests (`ops::`, `two_windows`, `table_view`,
+`command_bar`, `state::tabs`); before the rebase 102 including `state::listing`, and the engine's `fs::native`
+(30). The tab test was seen to fail without its fix. The twins, the command bar and the CSV cell were driven and
+shot again through the pipe (dark and light). The whole workspace test run was not made (low memory).
+
+- note: a window test that starts a search must set `Sources::no_scans`, or it indexes the whole drive (13 min).
+- note: the first twin run moved a scratch `twin.txt` into the Recycle Bin of `X:`; nothing was emptied.
+
 **Looked at, no fault found** (debug build, cloaked, scratch settings, dark and light): list, icons and columns
 on about 60 files (hostile and junk ones included), Quick Look and the details pane on each, filter and
 pattern bars, space map, search with odd words, ten tabs, Properties, Settings, log, command palette, New
 window (the earlier hang did not come back).
 
 **Open.**
+- assumed: in the narrow bar Preview goes into "..." with the other rightmost buttons (the toolbar's overflow rule,
+  as it was; before, it was drawn cut off). Keeping Preview always on the bar would be a design change -> Julian
 - missing: an SVG's type line says the size it was drawn at (2,048 x 1,365 for a 300 x 200 file) -> Z
 - unverified: "Open in app", "Show in folder" and drag out of a `\\?\` path (the shell may refuse it; it no
   longer reaches the neighbour) -> Z
