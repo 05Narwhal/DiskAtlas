@@ -592,3 +592,36 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 **Reproduced** (`atlas-ntfs` `write/split_tests.rs`, 4 tests, all failed on the unchanged writer): a cut during a split loses 5 to 12 names or leaves "sub-node outside the allocation"; a cut during an ordinary delete in a deep folder also loses a name (predecessor replacement writes the leaf first).
 
 **Design (with the advisor).** Bug 1: a batch that moves entries between index nodes writes the new tree aside (every dirty block already on disk gets a new VCN, non-resident `$BITMAP` gets new clusters) and the folder record switches to it; blocks then flush then records; leaf-only edits stay in place; a remove on a full volume falls back to in place. Bug 2: `$MFT` grows in proportion to its size (halving down to 64 records when no run is that long), records zeroed in large writes.
+
+**Where N6b stands (10:35, session ended by the account limit; the unit goes on in a fresh session).**
+
+Done, committed on branch `y5-n` of `Libraries\Rust\atlas-ntfs-y5n` (up to 94d0f54; NOT yet in the crate's `main`):
+- Bug 1 (index splits): written aside, flushed, switched by the folder record; also fixed "index root room" and torn blocks. 44 cut VHDs: `chkdsk` ends 0 on all, no name lost (`n6b\chkdsk-final\`; images deleted).
+- Bug 2 (`$MFT` growth): the zone follows `$MFT`'s end and was too long at mount; growth in proportion, halved when no run is that long; new records zeroed in large writes. With files that have data: 4 runs, against 36 on the old code.
+- Suite 377 passed, the ignored fragmented-`$MFT` cut test passed, clippy and fmt clean. CHANGELOG done.
+- Commit-time advisor call made. Write order checked, no code change needed: `write_growth` flushes zeros, bitmap, list and extension records before record 0; a commit ends flushed. The `Traced` test asserts both.
+
+In flight (look before redoing):
+- admin e1224102340d6d: makes `X:\disk-atlas-testing\y5-n\n6b\big\base-2g.vhd` (`make-base-2g.ps1`).
+- admin e12241026309ec: `chkdsk` of the 16 growth cuts; `n6b\growth\work-cuts\summary.txt`. Every line must end 0 with 4173 files or more.
+- `ntfs_write` fuzz, `fuzz-n6b.sh` (run it from PowerShell with `wsl -e bash /mnt/x/...`; Git Bash rewrites the path). Log `~/y5n-fuzz/ntfs_write.log` in WSL, copied to `n6b\ntfs_write.log`. Accept only with `rc=0`, about 600 s in `Done`, seeds and `cov:`; it may die with the session, then rerun.
+
+Next, in order:
+1. Before the 500,000-file run (`split_tests.rs`, `half_a_million_files_fit_a_2_gib_windows_volume`): read only the first 16 MiB of the base (not 2 GiB into RAM); check the untouched base first and compare; `Y5_N_NTFS_BIG` in its own folder `n6b\filled\`; assert the `$MFT` run count (< 100); read every file's contents back after a remount.
+2. Run it once on the old growth code (temporary worktree of a04ce20 beside `atlas-fs-core`, the test copied in). If the old code passes it too, use N5f's workload: 500,000 files in one batch.
+3. `chkdsk-n6b.ps1 -In ...\n6b\filled -Recurse -Seconds 3600` (500,050 entries).
+4. README "Crash safety" row: add the index and growth cuts with results; the app's `docs/capabilities.md` row if it says the same.
+5. Rebase `y5-n` on the crate's `main`, gates again, fast-forward, the app's focused NTFS tests.
+6. Delete the images (`n6b\growth`, `n6b\big`, `n6b\filled`, WSL `~/y5n-fuzz`); keep scripts and logs.
+7. Open block below, hand-off block, status.
+
+**Open (so far).**
+- missing: the 500,000-file acceptance with `chkdsk` and read-back, the growth cuts' `chkdsk` result, the fuzz result, README row, fast-forward into crate `main` -> N6b
+- unverified: cuts model writes that land in order; reordering between flushes is covered by the flush tests only -> Z
+- missing: on a volume with no room for a second copy of the blocks, a removal updates the index in place and is not crash-safe -> Z
+- missing: a listing held open across commits that grow a folder's index ends in `OutOfBounds` (the unchanged writer does too) -> Z
+- missing: known gap, not to be tested (Julian, 2026-12-24): no EFS image with a recovery agent, DESX and 3DES not tried -> Z
+- missing: 26.1.0-beta very likely has the unwritten `$MFT` list bug; release it and N6b's fixes right after Y5 (Julian, 2026-12-24, e1224072254eed) -> Z
+- missing: the sidebar row's tooltip stays over the first item of its context menu -> U
+- missing: a long refusal in the footer is cut off (the Recycle Bin one) -> Z
+- missing: the Transfers row shows a phone-like glyph for a disk-to-disk copy -> Q
