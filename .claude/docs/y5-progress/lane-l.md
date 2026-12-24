@@ -744,3 +744,47 @@ The supervisor ended the session at the account limit. No HANDOFF or LANE-DONE: 
 - missing: clicking the row of the volume already shown does nothing while its disk page is up -> L13
 - missing: ext fast commits of inline files, on `bigalloc`, or with no room in the journal are refused for writing
   (mount with Linux once) -> Z
+
+## L13 (2026-12-24, session 3): external journals; unit done
+
+The manager moved the app side into a new unit, **L14** (event `e1224141509f86`). L13 is the engine work of the three
+writer gaps, all three now done. Crate `main`s (nothing pushed or published): `atlas-ext` `20a9954`, `atlas-f2fs`
+`21185f2`. App: `docs/capabilities.md` only, on `dev`.
+
+**Done**
+- **Capability matrix** regenerated for the ext fast commits and F2FS orphan inodes of sessions 1 and 2.
+- **ext volumes with an external journal are read and written** (`atlas-ext`: `mount_with_journal`,
+  `write_check_with_journal`, `mount_writable_with_journal`, `external_journal`). The volume and its journal device are
+  one address space (`src/external.rs`, the device from byte 2^62), so replay and the writer are the same code as for a
+  journal inode. The device is refused unless it is an ext journal device whose UUIDs name this volume alone.
+- **Against Linux 7.2.15, two drives** (4 KiB and 1 KiB blocks; with and without fast commits pending; orphans): 20
+  crashed pairs, our replay and our written pair read as the kernel's replay, `e2fsck -fn -j` clean.
+- **Cuts** after every write, both disks keeping their writes or either one losing what it had not flushed: 228 pairs,
+  clean under `e2fsck -j` after our recovery and after its own replay; the kernel read 25 of them as our replay does.
+  Those outside checks ran before the cut helper was made stricter; the crate's two tests pass with the stricter one.
+- **Writer fuzz** with a two-disk seed: 633 s, 19,927 runs, no finding.
+- **Gates**: all 146 ext tests (144 passed, 2 ignored; release with overflow checks and debug assertions; only a test
+  helper and a capability note changed after), doc and integration tests, fmt, clippy both forms; `disk-atlas-lib`
+  `capabilit`, `ext` and `writable` 129 passed (6 ignored). Advisor before the approach and before the merge.
+- **Test data**: this unit's images, cut pairs, WSL build and fuzz folders and `target` folders are deleted. Kept: the
+  scripts in `X:\disk-atlas-testing\y5-l\ext\xj` (`measure2.sh`, `mk.sh`, `cmp.sh`, `judge.sh`, `kcuts.sh`, `run2.sh`),
+  `~/y5l-f2fs/kernel`, and **for L14** `ext\xj\crashed-4k.v.zst` and `crashed-4k.j.zst` (a crashed 4 KiB volume and its
+  journal device). Older images of other units under `ext\` and `btrfs\` were left.
+
+**Open**
+
+- missing: the app does not offer an ext journal device (ask `external_journal`, then `write_check_with_journal` and
+  `mount_writable_with_journal`; the confirmation names both devices and the in-use guard covers the journal device;
+  drop "the app does not offer the device yet" from the capability note) -> L14
+- missing: `write_check` of a crashed volume given without its journal device says its journal holds unapplied changes,
+  not that the journal is on another device; go by `external_journal`, not the message -> L14
+- missing: a realtime device that is itself inside LUKS cannot be picked -> L14
+- missing: an XFS realtime volume inside BitLocker, VeraCrypt or Core Storage is not offered its device -> L14
+- missing: clicking the row of the volume already shown does nothing while its disk page is up -> L14
+- missing: a journal device of more than 4 Mi blocks is refused -> Z
+- unverified: external journals on real disks were not tried, only images -> Z
+- missing: ext fast commits of inline files, on `bigalloc`, or with no room in the journal are refused for writing
+  (mount with Linux once) -> Z
+
+NEXT: L14
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
