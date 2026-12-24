@@ -45,3 +45,31 @@ Gates on the merged code: clippy (app) clean, 1652 app tests passed, 29 ignored.
 - missing: live clipboard check of the permissions account, sidebar rename, settings label / hex / hop / EFS, PDF Find and password, archive password and unlock sheet (keymap test only) -> tester lane T
 - missing: clipboard check of the file picker field (neither driven nor in the keymap test) -> tester lane T
 - missing: the flaky `state::sources` test above (shared temp folder, not from BG1) -> manager
+
+## BG2 (row B2 of `.claude/docs/y6/lane-b.md`): DONE 2026-12-24
+
+**(a) Recycle Bin stays empty.** Not reproduced as "empty for ever": the old build listed the 37 items
+of the day. Probable cause, measured on 3,039 items (3,000 one-byte files from C: and X:, debug build):
+the view drew nothing and "0 items" until the whole listing ended, which took 2.9 s for the list plus
+13.7 s of shell size lookups (16.6 s); a disk event during that time threw the result away and started
+again. Now sizes come from the `$R` file (2.7 s in all; same sizes as the shell on the 37), a listing in
+flight is kept and run once more (`recycle::HostListing`, unit test), and the view says "Reading the
+Recycle Bin…". The app showed 3,039, as Windows did, with an HFS+ volume open beside it.
+
+**(b) `.jar` icon.** List view was already right (Y5 S3, `f627b69b`). In the icon view Java's picture was
+about two thirds of its neighbours: a type icon smaller than asked is now enlarged, at most 3 times
+(`fill_edge`). Looked at dark and light: 7z bat dll docx exe html iso jar json mp3 mp4 msi pdf py
+torrent ttf txt xlsx zip.
+
+**(c) Copy as path** quotes files, folders, the breadcrumb and the open folder; "Copy path in quotes" is
+gone. A quoted path pasted into the path field still opens (it already trimmed quotes). The Mac path
+form is unquoted.
+
+Gates: fmt, clippy (app, all targets and features), `cargo test -p disk-atlas --features test-driver`.
+
+**Open.**
+- unverified: "Copy as path" pasted from a running window (the pipe refuses the menu pick; only `quoted_path` is unit-tested) -> tester lane T
+- unverified: a disk event arriving while the bin is still being read, in the app (`open_image` leaves the bin view; only `HostListing` is unit-tested) -> tester lane T
+- missing: `.url` files (Steam and web shortcuts) show a blank page icon in the icon view -> manager (BG7 or new)
+- missing: one bin item Windows cannot describe fails the whole host listing with an error (`trash` 5.3 `list`) -> manager
+- missing: with the bin open, the sidebar also keeps the last folder highlighted and the status bar keeps its counts -> manager
