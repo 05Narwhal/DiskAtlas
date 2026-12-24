@@ -239,7 +239,10 @@ mod windows {
         /// `name` is in `records` exactly when the account may list its folder.
         fn private(&mut self, records: &[WireRecord], name: &str, when: &str) {
             let ok = has(records, name) != self.restricted;
-            self.check(ok, &format!("{name} {when}: only for who may list its folder"));
+            self.check(
+                ok,
+                &format!("{name} {when}: only for who may list its folder"),
+            );
         }
     }
 
@@ -301,8 +304,14 @@ mod windows {
     ) -> Result<()> {
         let (records, journal_id, next_usn) = first;
         checks.check(has(records, "everyone.txt"), "a listable file is there");
-        checks.check(has(records, "private"), "a closed folder's own name is there");
-        checks.check(has(records, "before.txt"), "a folder still open shows its file");
+        checks.check(
+            has(records, "private"),
+            "a closed folder's own name is there",
+        );
+        checks.check(
+            has(records, "before.txt"),
+            "a folder still open shows its file",
+        );
         checks.private(records, "secret-name.txt", "in the snapshot");
         checks.private(records, "deeper-name.txt", "in the snapshot");
 
@@ -323,7 +332,10 @@ mod windows {
         };
         let (changed, _, next_usn) = stream(pipe, 3, &changes(next_usn))?
             .map_err(|code| format!("changes refused with {code}"))?;
-        checks.check(has(&changed, "new-public.txt"), "a new listable file arrives");
+        checks.check(
+            has(&changed, "new-public.txt"),
+            "a new listable file arrives",
+        );
         checks.private(&changed, "new-private-name.txt", "in the changes");
         checks.private(&changed, "moved-in-name.txt", "in the changes");
         if checks.restricted {
@@ -389,9 +401,8 @@ mod windows {
 
         let mut pipe = connect()?;
         let started = Instant::now();
-        let (records, ..) =
-            stream(&mut pipe, 2, &Request::Snapshot { volume: drive })?
-                .map_err(|code| format!("snapshot refused with {code}"))?;
+        let (records, ..) = stream(&mut pipe, 2, &Request::Snapshot { volume: drive })?
+            .map_err(|code| format!("snapshot refused with {code}"))?;
         println!(
             "snapshot: {} entries in {:.2?}",
             records.len(),

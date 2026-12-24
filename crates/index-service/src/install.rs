@@ -338,7 +338,8 @@ pub fn install(allow_any_path: bool) -> Result<(), String> {
     let service = match manager.open_service(SERVICE_NAME, access) {
         Ok(service) => {
             // A running one keeps its old program and token until it restarts.
-            if scm("query service", service.query_status())?.current_state != ServiceState::Stopped {
+            if scm("query service", service.query_status())?.current_state != ServiceState::Stopped
+            {
                 let _ = service.stop();
                 if !wait_for(&service, ServiceState::Stopped)? {
                     return Err("the running service did not stop within 10 seconds".into());

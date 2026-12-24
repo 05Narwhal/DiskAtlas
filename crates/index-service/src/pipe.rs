@@ -53,8 +53,7 @@ use crate::winacl::ClientToken;
 pub const PIPE_NAME: &str = r"\\.\pipe\DiskAtlasIndex";
 /// The service's own SID, `S-1-5-80-` and the SHA-1 of its upper-case name
 /// (`sc showsid DiskAtlasIndex`).
-pub const SERVICE_SID: &str =
-    "S-1-5-80-1711559055-2549642513-4119525104-2722357063-273748504";
+pub const SERVICE_SID: &str = "S-1-5-80-1711559055-2549642513-4119525104-2722357063-273748504";
 /// Z3: SYSTEM and the service itself have full control; interactive users read
 /// and write data, nobody else has access. The service's own entry is for its
 /// write-restricted token, which would otherwise be refused the second and
@@ -485,7 +484,10 @@ mod tests {
             }
             let started = Instant::now();
             let got = pipe.read(&mut [0u8; 16]);
-            assert!(!matches!(got, Ok(n) if n > 0), "the server says nothing more");
+            assert!(
+                !matches!(got, Ok(n) if n > 0),
+                "the server says nothing more"
+            );
             assert!(started.elapsed() < Duration::from_secs(10));
         }
     }

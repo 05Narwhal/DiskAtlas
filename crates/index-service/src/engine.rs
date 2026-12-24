@@ -227,12 +227,14 @@ fn run_volume(drive: char, service: &Service, stop: &AtomicBool) -> Next {
     let root = vol.root_frn();
     let mut folders: Vec<u128> = tree.folders().filter(|&f| !is_metafile(f)).collect();
     folders.push(root);
-    let loaded = descriptors(drive, &folders, stop)
-        .and_then(|acls| Ok((acls, Descriptors::open(drive)?)));
+    let loaded =
+        descriptors(drive, &folders, stop).and_then(|acls| Ok((acls, Descriptors::open(drive)?)));
     let (acls, reader) = match loaded {
         Ok(loaded) => loaded,
         Err(e) => {
-            log(&format!("{drive}: reading folder permissions failed, retrying later: {e}"));
+            log(&format!(
+                "{drive}: reading folder permissions failed, retrying later: {e}"
+            ));
             return Next::Retry;
         }
     };

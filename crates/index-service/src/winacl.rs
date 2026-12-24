@@ -338,9 +338,8 @@ pub mod tests {
         let primary = owned(primary).unwrap();
         let mut copy: HANDLE = null_mut();
         // SAFETY: `primary` has TOKEN_DUPLICATE; `copy` receives a new handle.
-        let ok = unsafe {
-            DuplicateToken(primary.as_raw_handle(), SecurityIdentification, &mut copy)
-        };
+        let ok =
+            unsafe { DuplicateToken(primary.as_raw_handle(), SecurityIdentification, &mut copy) };
         assert_ne!(ok, 0);
         ClientToken(owned(copy).unwrap())
     }
@@ -377,16 +376,19 @@ pub mod tests {
         let h = owned(h).unwrap();
         let mut info = BY_HANDLE_FILE_INFORMATION::default();
         // SAFETY: `h` is open and `info` is a local of the right size.
-        assert_ne!(
-            unsafe { GetFileInformationByHandle(h.as_raw_handle(), &mut info) },
-            0
-        );
+        let ok = unsafe { GetFileInformationByHandle(h.as_raw_handle(), &mut info) };
+        assert_ne!(ok, 0);
         let frn = (u128::from(info.nFileIndexHigh) << 32) | u128::from(info.nFileIndexLow);
         let drive = dir.to_str().unwrap().chars().next().unwrap();
 
         let read = Descriptors::open(drive).unwrap().read(frn).unwrap();
         assert!(own_token().may_list(&read), "our own temp folder");
-        assert!(Descriptors::open(drive).unwrap().read(0xdead_beef_dead).is_none());
+        assert!(
+            Descriptors::open(drive)
+                .unwrap()
+                .read(0xdead_beef_dead)
+                .is_none()
+        );
 
         drop(h);
         std::fs::remove_dir_all(&dir).unwrap();

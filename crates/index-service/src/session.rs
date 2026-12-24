@@ -458,7 +458,14 @@ pub mod tests {
         let all = records(&ADMIN, &service, Request::Snapshot { volume: 'C' }).unwrap();
         assert_eq!(
             names(&all),
-            ["a.txt", "deep.txt", "hidden.txt", "nested", "public", "secret"]
+            [
+                "a.txt",
+                "deep.txt",
+                "hidden.txt",
+                "nested",
+                "public",
+                "secret"
+            ]
         );
         // `secret` is a name in the root, which the client may list; nothing
         // below it is, not even through the open folder inside.
@@ -577,7 +584,11 @@ pub mod tests {
     #[test]
     fn a_folder_moved_between_visible_folders_needs_no_snapshot() {
         let service = service();
-        apply(&service, 1500, &[(entry(300, 5, "work", true), Some("open"))]);
+        apply(
+            &service,
+            1500,
+            &[(entry(300, 5, "work", true), Some("open"))],
+        );
         apply(&service, 1600, &[(entry(100, 300, "public", true), None)]);
         let got = records(&LIMITED, &service, ask(1500)).unwrap();
         assert_eq!(got, [entry(100, 300, "public", true)]);
