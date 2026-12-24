@@ -607,3 +607,32 @@ Crate `main`s (nothing pushed or published): `atlas-xfs` `a945223`, `atlas-ext` 
 
 NEXT: L11
 MODEL: sonnet   ADVISOR: opus   EFFORT: high
+
+## L11 (2026-12-24): Btrfs sets over several devices, a realtime device under LUKS, repairs in the app's journal
+
+Crate `main`s (nothing pushed or published): `atlas-f2fs` `a43c222`, `atlas-btrfs` `70a45d6`. App: `01240c22`.
+
+**Done**
+- **Btrfs over several devices**: the app assembles the set (`LayerKind::Btrfs` over `mount_devices`), says "N of M members missing" or "out of date", reads it and never writes it; a second copy of one device (an image beside the disk) does not spoil the set, the newest is read. A member behind a LUKS password joins too.
+- **XFS inside LUKS**: the realtime device can be picked; the decrypted bytes are kept for the second mount.
+- **Sidebar**: the line under a set showed only "…" (GPUI `truncate`), so the missing-member note was never readable, for md and LVM sets and the iPhone hint too. Fixed.
+- **Repairs in the app's journal**: no code needed, the writers already get it; a test now opens a stale ext, XFS and F2FS volume the way the app does and finds a backup and a log line for each.
+- **F2FS** (from L12): a volume whose saved files cannot be written back (encrypted, append-only, a chain naming a used block) is refused at mount, so writing is no longer offered and then refused at every change.
+- **F2FS check time** (from L10): 200,000 files in 400 folders (kernel-made, 8 GiB, release): the volume check takes 3.1 to 3.6 s; a clean volume's writable mount takes about 1 ms. Only a volume not unmounted cleanly pays the check when opened for writing, and the app calls it on the background executor.
+
+**Gates** (fmt and clippy clean): `atlas-f2fs` 84 tests (7 ignored), then 2 more; `atlas-btrfs` 95 (16 ignored); `disk-atlas-lib` layer, probe, writable, repair and capability tests 68 (3 ignored); app `sources::` 105 (7 ignored). Commit-time advisor on the F2FS writer change.
+**Writer fuzz, no finding**: `f2fs_write` 1,146 runs in 621 s, `f2fs_patched` 2,971 in 611 s.
+**Screenshots, dark and light** (`X:\disk-atlas-testing\y5-l\app\shots`, kernel-made images, cloaked scratch instance over the test pipe): complete, missing-member and out-of-date Btrfs sets; LUKS XFS unlocked, its Realtime device menu, a file read from the realtime device.
+
+**Test data**: this unit's images, fuzz folders and `target\` folders are deleted; scripts are kept (`app\shots.sh`, `app\shoot.ps1`, `f2fs\big\compact.sh`).
+
+**Open.**
+
+- missing: a realtime device that is itself inside LUKS cannot be picked (unlocking it says the data is not recognised) -> Z
+- missing: an XFS volume with a realtime section inside BitLocker, VeraCrypt or Core Storage is not offered its device (only LUKS gives out its bytes) -> Z
+- missing: clicking the row of the volume already shown does nothing while its disk page is up (`navigate` to the current place does nothing; any disk, older than this unit) -> Z
+- unverified: Btrfs sets over real disks (`\\.\PhysicalDrive`) were not tried, only images -> Z
+- unverified: a crashed F2FS volume pays the check at the preflight and again when writing is enabled (about 7 s for 200,000 files); the first result is not kept -> Z
+
+NEXT: L13
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
