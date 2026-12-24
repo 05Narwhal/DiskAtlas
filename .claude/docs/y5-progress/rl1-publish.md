@@ -38,6 +38,8 @@ Yes. The fixes need only four crates at 26.2.0-a, none of them a new name: `atla
 
 Both are listed under Known problems. They should go in before the app is published: once EJ2 is handed off and on `dev`, rebase `release-26.2.0-beta`, run the gates again and drop the two lines. The crates-only route does not depend on this.
 
+**If that `dev` has BG4** (286dc3e1, on `y6-b-bugs` as of 2026-12-24; lane O's warning): drop its Hop lines from `CHANGELOG.md` and `THIRD-PARTY.md` and regenerate `Cargo.lock`. Otherwise the release claims post-quantum Hop while it ships the classical `atlas-hop` 26.2.0-a.
+
 ## Steps
 
 1. Crates: `bash X:/disk-atlas-testing/y5-n/rl1/publish-262.sh` (9 new names, rate limited: about an hour).
