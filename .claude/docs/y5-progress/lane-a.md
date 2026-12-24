@@ -216,3 +216,7 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: medium
 ## From M1 (2026-12-18): fs-core addition
 
 `atlas-fs-core` has `repair` (commit 32b9267, on `main`): the `RepairJournal` trait (`save` the old bytes, then `note` one line) and the contract for repair inside a confirmed write. The app side is `fs/repair.rs` (`FileJournal`, `set_journal`). FAT uses it; exFAT is M2, UDF M3.
+
+## From N6 (2026-12-24): a change to `atlas-fs-core`
+
+`JournalState::ReplayedChanges { redone, undone }` (c4cfe3e, on `main`): a log replayed in memory by a format that counts changes (NTFS). Doc comments corrected (5707812): `VolumeUuid::Uuid` covers HFS+ (not `Serial32`), and `WriteVerdict::AllowedAfterReplay` no longer names HFS+, whose writer refuses a journal that needs a replay.

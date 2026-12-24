@@ -1321,7 +1321,7 @@ fn writing_text(health: &VolumeHealth) -> Option<String> {
             let why = match flag {
                 HealthFlag::Dirty => "it was not cleanly unmounted",
                 HealthFlag::Hibernated => "it was hibernated and not shut down",
-                HealthFlag::UnreplayedJournal => "its journal has not been replayed",
+                HealthFlag::UnreplayedJournal => "its journal has not been replayed on the disk",
                 HealthFlag::ErrorsRecorded => "it recorded errors",
                 HealthFlag::ReadOnlyFeature => "it uses a feature that cannot be written safely",
                 HealthFlag::Unfinished => "a write was cut off",
@@ -2599,6 +2599,13 @@ mod tests {
         });
         assert_eq!(clean[1].0, "UUID");
         assert_eq!(clean[2], ("Writing".to_owned(), "Yes".to_owned()));
+        // Read through a replay: the Journal row says what was replayed, so this one says
+        // the disk itself is still behind.
+        let replayed = writing_text(&VolumeHealth::refused(HealthFlag::UnreplayedJournal));
+        assert_eq!(
+            replayed.as_deref(),
+            Some("No, its journal has not been replayed on the disk")
+        );
         // A format that says nothing adds no row: unknown is not "yes".
         assert_eq!(rows(VolumeState::unknown()).len(), 1);
     }

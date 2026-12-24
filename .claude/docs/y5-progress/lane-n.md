@@ -565,7 +565,9 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
 **Cost at mount** (release, image on the NVMe SSD, three samples): NTFS health adds 0.14 to 0.19 ms (mount 3.5 to 4.2 ms cold, 0.2 to 0.3 ms warm); APFS 17 to 87 us on an empty 4 GiB container. The HFS and HFS+ writers' reader refresh skips it.
 
-**Gates.** Crates: tests ntfs 366, apfs 204, hfs 151, hfsplus 382; fmt; clippy `-D warnings` with all features and with `--lib`; the NTFS dirty-image test on `snaps4`. App: `cargo test --workspace` passes, clippy `-D warnings`, fmt. `a_marquee_step_over_a_huge_list_is_cheap` (timing) failed once under load and passed alone and on the next full run.
+**Gates.** Crates: tests ntfs 366, apfs 204, hfs 151, hfsplus 382; fmt; clippy `-D warnings` with all features and with `--lib`; the NTFS dirty-image test passes on `snaps`, `snaps3` and `snaps4` and fails on `snaps2`, whose copies are torn and which Windows itself found corrupt (above): the log is not replayed and writing is refused, the safe outcome. A dirty, unreplayed or hibernated volume is `Error::ReadOnly` in all four gates (the only `unsupported` left in the HFS and HFS+ writers is running out of catalog node ids). App: `cargo test --workspace` passes, clippy `-D warnings`, fmt. `a_marquee_step_over_a_huge_list_is_cheap` (timing) failed once under load and passed alone and on the next full run.
+
+**For the Y6 plan** (manager, e1224083021f86): the release unit RL1 is added after N6b, not after N6, since the index-split fix is N6b's.
 
 **Open.**
 - missing: a cut during an index split of a folder with thousands of entries leaves that index damaged, data at risk on a crash -> N6b
