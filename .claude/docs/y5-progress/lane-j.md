@@ -16,12 +16,16 @@
 Scripts: `X:\disk-atlas-testing\y5-j\tools\` (`mk-img.sh`, `mk-luks.sh`, `mk-stack.sh`, `wr.sh`, `mutate.py`, `j1_cmp.rs`).
 Report for another lane: `X:\disk-atlas-testing\bugs\2026-12-24-sidebar-degraded-set-size-wraps.md`.
 
+**Built after the hand-off (manager's "Fix now").**
+- LVM and Linux RAID inside LUKS open (how Ubuntu and Debian encrypt a disk): after the password the set is listed with its volumes, read only. Checked on a `cryptsetup` + LVM + ext4 image made in WSL (`tools\mk-lvm-in-luks.sh`), through the engine and through the app's own unlock code (file read back equal).
+- LUKS with a 192-bit AES key (CBC and XTS) and the `sha384` and `ripemd160` hashes unlock (`atlas-luks` `5f79804`, with `LockedVolume::unlock_payload` in `atlas-fs-core` `7727600`); 20 `cryptsetup` volumes equal to `dm-crypt`. New dependency: `ripemd` 0.2 (RustCrypto, MIT or Apache-2.0) in `atlas-luks`.
+
 **Open.**
-- missing: LVM (or RAID) inside LUKS is not opened; it is how Ubuntu and Debian encrypt a disk -> Julian
-- missing: LUKS with a 192-bit AES key, or the `sha384` or `ripemd160` hash, is refused (with the reason) -> Julian
+- missing: writing to an LVM or RAID set that lies inside LUKS; it is listed read only, as the set writers open the image again and would find ciphertext -> Julian
+- unverified: the unlock of such a volume in the running window (the test pipe cannot type a password) -> hand-check
 - unverified: DMG, sparse image and sparse bundle writing had no outside tool here -> hand-check
 
-Gates: the two new tests pass; `cargo fmt --all --check` and clippy `-D warnings` for `disk-atlas-lib` and `disk-atlas` clean. (The `dev` commit `78500fa5` holds only this file's last lines: it was made in the main checkout by mistake; the fix is in the commit after it.)
+Gates: the new tests pass (engine, app sets, `atlas-luks` with vectors); `cargo fmt --all --check` and clippy `-D warnings` for `disk-atlas-lib`, `disk-atlas` and `atlas-luks` (also `--lib` with no features) clean. (The `dev` commit `78500fa5` holds only this file's last lines: it was made in the main checkout by mistake; the fix is in the commit after it.)
 
 NEXT: none, lane J done
 LANE-DONE

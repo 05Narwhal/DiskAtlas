@@ -24,7 +24,7 @@
 //! that decide what a disk contains ([`lay_out`], [`prepare`]) are plain and GPUI-free so they can
 //! be tested with in-memory disks.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -42,8 +42,8 @@ use disk_atlas_lib::archive::{ArchiveFs, ArchiveOptions, ExtractionCache};
 use disk_atlas_lib::error::{Error, Result as EngineResult};
 use disk_atlas_lib::fs::native::{self, NativeFs, exact_path};
 use disk_atlas_lib::fs::probe::{
-    ContainerVolume, Content, LockedVolume, Mount, VolumeRole, VolumeState, mount as mount_content,
-    probe as probe_content,
+    ContainerVolume, Content, LockedVolume, Mount, Unlocked, VolumeRole, VolumeState,
+    mount as mount_content, probe as probe_content,
 };
 use disk_atlas_lib::fs::{DirStream, FileSystem, Metadata, NodeId, SnapshotInfo, VolumeInfo};
 use disk_atlas_lib::image::{self, ImageFormat};
@@ -2030,6 +2030,9 @@ pub struct Sources {
     remote_roots: Vec<PathBuf>,
     /// The members of multi-device sets found on each listed disk.
     members: HashMap<DiskId, Vec<sets::MemberAt>>,
+    /// The members among them that were unlocked, by disk path and start: what a set built on
+    /// one holds is not written, as writers open the images again and see only ciphertext.
+    sealed: HashSet<(PathBuf, u64)>,
     /// The newest version of each set that was asked for; a build of another one is dropped.
     set_requests: HashMap<disk_atlas_lib::layer::SetKey, String>,
     /// Folders the tests treat as whole drives.
@@ -2424,6 +2427,7 @@ impl Sources {
             test_drives: Vec::new(),
             failed_roots: Vec::new(),
             members: HashMap::new(),
+            sealed: HashSet::new(),
             set_requests: HashMap::new(),
             scanning: true,
             polling: false,
@@ -3669,6 +3673,7 @@ impl Sources {
         }
         let disk = self.disks.remove(at);
         self.members.remove(&disk.id);
+        self.sealed.retain(|(path, _)| *path != disk.path);
         let mut ids: Vec<SourceId> = disk.volumes.iter().copied().chain(disk.whole).collect();
         // The snapshots opened on its volumes go with it.
         let snapshots: Vec<SourceId> = self
@@ -4121,7 +4126,10 @@ impl Sources {
                         },
                         None => locked,
                     };
-                    (used.unlock(&password), used)
+                    (
+                        disk_atlas_lib::fs::probe::unlock(used.as_ref(), &password),
+                        used,
+                    )
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -4134,15 +4142,58 @@ impl Sources {
         .detach();
     }
 
+    /// An unlocked volume that is a member of a set (LVM inside LUKS): the set is put together
+    /// from the decrypted bytes and listed like any other, read-only.
+    fn add_unlocked_member(
+        &mut self,
+        id: SourceId,
+        member: Member,
+        bytes: Arc<dyn BlockSource>,
+        cx: &mut Context<Self>,
+    ) {
+        self.volume_ask = None;
+        let place = self.source(id).and_then(|source| match source.kind {
+            SourceKind::Volume { disk, start, .. } => Some((disk, start)),
+            _ => None,
+        });
+        let Some((disk, start)) = place else {
+            cx.notify();
+            return;
+        };
+        let Some(path) = self.disk(disk).map(|disk| disk.path.clone()) else {
+            cx.notify();
+            return;
+        };
+        let bytes = cached(Arc::clone(&bytes), &self.cache, "volume").unwrap_or(bytes);
+        self.locked.retain(|(have, _)| *have != id);
+        self.stale_unlockers.remove(&id);
+        if let Some(source) = self.items.iter_mut().find(|source| source.id == id) {
+            source.availability = Availability::Failed(sets::member_text(&member).into());
+        }
+        self.sealed.insert((path, start));
+        self.members
+            .entry(disk)
+            .or_default()
+            .push((member, bytes, start));
+        cx.emit(SourcesEvent::Changed);
+        cx.emit(SourcesEvent::Replaced {
+            old: vec![id],
+            new: Some(id),
+        });
+        self.reassemble(cx);
+        cx.notify();
+    }
+
     fn finish_unlock(
         &mut self,
         id: SourceId,
-        opened: EngineResult<Arc<dyn FileSystem>>,
+        opened: EngineResult<Unlocked>,
         used: Arc<dyn LockedVolume>,
         cx: &mut Context<Self>,
     ) {
         match opened {
-            Ok(fs) => {
+            Ok(Unlocked::Member(member, bytes)) => self.add_unlocked_member(id, *member, bytes, cx),
+            Ok(Unlocked::Volume(fs)) => {
                 self.volume_ask = None;
                 if self.locked.iter().any(|(have, _)| *have == id) {
                     self.locked.retain(|(have, _)| *have != id);

@@ -347,6 +347,8 @@ pub(super) struct Wanted {
     pub(super) depth: u8,
     pub(super) members: Vec<(Member, Arc<dyn BlockSource>)>,
     pub(super) parts: Vec<SetPart>,
+    /// A member lies inside an unlocked encrypted volume.
+    pub(super) sealed: bool,
 }
 
 /// The sets the members on `disks` ask for, in the order their first member is listed.
@@ -383,6 +385,7 @@ pub(super) fn wanted_sets(members: &HashMap<DiskId, Vec<MemberAt>>, disks: &[Dis
                         depth: 0,
                         members: Vec::new(),
                         parts: Vec::new(),
+                        sealed: false,
                     });
                     prints.push(Vec::new());
                     wanted.len().saturating_sub(1)
@@ -495,7 +498,7 @@ fn fresh_members(
     wanted: &Wanted,
     cache: &Arc<ChunkCache>,
 ) -> Option<Vec<(Member, Arc<dyn BlockSource>)>> {
-    if !wanted.key.kind.is_writable() || wanted.depth > 1 {
+    if !wanted.key.kind.is_writable() || wanted.depth > 1 || wanted.sealed {
         return None;
     }
     let target = SetTarget {
@@ -596,6 +599,11 @@ pub(super) fn scan_set(wanted: &Wanted, cache: &Arc<ChunkCache>) -> (PreparedDis
             Err(Availability::Failed("This set cannot be read.".into())),
         ),
     };
+    if wanted.sealed {
+        for span in &mut spans {
+            span.read_only = Some("it lies inside an encrypted volume".to_owned());
+        }
+    }
     let set = DiskSet {
         key: wanted.key.clone(),
         state,
@@ -754,7 +762,13 @@ impl Sources {
             let disks = &self.disks;
             self.members
                 .retain(|id, _| disks.iter().any(|disk| disk.id == *id));
-            let wanted = wanted_sets(&self.members, &self.disks);
+            let mut wanted = wanted_sets(&self.members, &self.disks);
+            for set in &mut wanted {
+                set.sealed = set
+                    .parts
+                    .iter()
+                    .any(|part| self.sealed.contains(&(part.path.clone(), part.start)));
+            }
             // A set whose members are all gone, or that used a disk that is gone, goes now: it
             // must not hold that disk open while a new one is put together.
             let stale = self.disks.iter().position(|disk| {

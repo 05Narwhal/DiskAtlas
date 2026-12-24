@@ -382,6 +382,31 @@ pub(crate) fn mount_inside_core_storage(
     mount_unlocked(payload, "Core Storage")
 }
 
+/// What an unlocked volume turned out to hold.
+pub enum Unlocked {
+    /// One filesystem.
+    Volume(Arc<dyn FileSystem>),
+    /// A member of a RAID, LVM or other set (LVM inside LUKS is how Ubuntu and Debian encrypt a
+    /// disk), with the decrypted bytes it is read from.
+    Member(Box<crate::layer::Member>, Arc<dyn BlockSource>),
+}
+
+/// Unlocks `locked` with `password` and says what is inside. Blocking; fails as
+/// [`LockedVolume::unlock`] does.
+pub fn unlock(locked: &dyn LockedVolume, password: &str) -> Result<Unlocked> {
+    let Some(payload) = locked.unlock_payload(password) else {
+        return locked.unlock(password).map(Unlocked::Volume);
+    };
+    let payload = payload?;
+    if matches!(probe(&*payload)?, Content::Unknown | Content::Empty)
+        && let Ok(Some(member)) = crate::layer::probe(&payload)
+    {
+        return Ok(Unlocked::Member(Box::new(member), payload));
+    }
+    // Only LUKS gives out its bytes so far.
+    mount_unlocked(payload, "LUKS").map(Unlocked::Volume)
+}
+
 /// Probes and mounts what an unlocked `container` ("LUKS", "BitLocker") volume
 /// holds: one filesystem, not another container.
 fn mount_unlocked(payload: Arc<dyn BlockSource>, container: &str) -> Result<Arc<dyn FileSystem>> {
