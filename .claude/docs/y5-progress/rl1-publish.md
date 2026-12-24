@@ -31,12 +31,12 @@ Yes. The fixes need only four crates at 26.2.0-a, none of them a new name: `atla
 
 ## Not in the pinned `dev` (manager's question)
 
-`d0ef29d2` lacks EJ2's fixes. They are on branch `y6-e-eject` (73c8a3a2 and its parents), not on `dev` as of 2026-12-24:
+`d0ef29d2` lacks EJ2's fixes. They are on branch `y6-e-eject` (73c8a3a2 and its parents) and reached `dev` later on 2026-12-24 (10658f4f), after the pin:
 
 - uninstalling can leave the Hop firewall rule behind, and installing can fail to make it (the step runs out of its 30 s);
 - the 0 B sizes and empty dates on drives read from the index service: size and date searches there walk the drive instead.
 
-Both are listed under Known problems. They should go in before the app is published: once EJ2 is handed off and on `dev`, rebase `release-26.2.0-beta`, run the gates again and drop the two lines. The crates-only route does not depend on this.
+Both are listed under Known problems. They should go in before the app is published: EJ2 is on `dev` now; rebase `release-26.2.0-beta`, run the gates again and drop the two lines. The crates-only route does not depend on this.
 
 **If that `dev` has BG4** (286dc3e1, on `y6-b-bugs` as of 2026-12-24; lane O's warning): drop its Hop lines from `CHANGELOG.md` and `THIRD-PARTY.md` and regenerate `Cargo.lock`. Otherwise the release claims post-quantum Hop while it ships the classical `atlas-hop` 26.2.0-a.
 

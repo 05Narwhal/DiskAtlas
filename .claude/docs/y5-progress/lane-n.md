@@ -663,7 +663,41 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
 `atlas-wim`'s `main` checkout has uncommitted LZMS work; not touched, the committed head is pinned.
 
-**So far (13:05).**
+**Outcome.** 26.2.0-beta (app) and 26.2.0-a (43 crates) are prepared. **Nothing is pushed, published or deployed.** The publish question is Julian's (e122415164891b; the manager's "Wait" only skips it while Julian is away). Steps, the crates-only route and what the pin lacks: `rl1-publish.md`.
+
+**What was checked.**
+- Names ending in a dot or space: `fs::native::tests::exact_path_keeps_a_trailing_dot_or_space` passes.
+- Release branch: fmt, clippy `-D warnings` (workspace, all features), `disk-atlas-lib` and the index service 896 passed, `disk-atlas` 1639 passed, the other targets passed, release build and Windows installer.
+- Crates: `cargo test` 2504 passed, plus `atlas-lvm` 21 and `atlas-zfs` 4 (they need `--features test-util`); one stale capability table in `atlas-bitlocker`, regenerated. `cargo package --list`: a licence file in each, none near the 10 MB limit.
+- Fixed on the way: a `disk-atlas` test allocated 16 GB and aborted the test binary when memory was short; `test:` capability proofs are skipped where the crates come from crates.io; an EROFS probe test read a fixture from the crate's folder; downloads and release jobs have time limits.
+- Release notes, README, the release-bar table (`release.md`; rows without full evidence are marked), the roadmap's Y5 entry, the website (branch `release-26.2.0`).
+
+**Upgrade test** (26.1.0-beta to 26.2.0-beta, `rl1-upgrade.ps1`): filed with the admin runner as e1224173948e50; log `rl1\upgrade\upgrade.log`.
+
+**Before the push** (also in `rl1-publish.md`): four unpushed app commits carry a `Claude-Session:` line (c841f272, 97ffafe9, a580d3ab, 2d7fe9cf).
+
+**Test data.** Deleted the build folders. Kept until published: `rl1\crates`, the publish script and order, scripts, logs, both installers and the probe.
+
+**Open.**
+- unverified: updating a real 26.1.0-beta "For everyone" install applies the new service settings (from EJ1; e1224173948e50 queued) -> N7
+- missing: the permission fix and the data-loss fixes in a published release (e122415164891b) -> Julian
+- missing: the release lacks EJ2's firewall-rule and 0 B fixes; both are under Known problems -> Julian (with the publish)
+- missing: the macOS arm64 package cannot be built (FFmpeg host gone); the workflow needs the answer before a tag -> Julian
+- missing: on a volume with no room for a second copy of the blocks, a removal updates the index in place and is not crash-safe -> Z
+- missing: a listing held open across commits that grow a folder's index ends in `OutOfBounds` -> Z
+- missing: known gap, not to be tested (Julian, 2026-12-24): no EFS image with a recovery agent, DESX and 3DES not tried -> Z
+- missing: the sidebar row's tooltip stays over the first item of its context menu; a long refusal in the footer is cut off; the Transfers row shows a phone-like glyph for a disk-to-disk copy -> Z
+- unverified: the `release.md` rows without full evidence -> Z
+- unverified: the website's new copy, chips and ring (mobile and reduced motion not looked at) -> Julian
+- missing: APFS writing has no experimental label of its own in the app (only the global switch) -> Z
+- missing: no Quick start or Install in the READMEs of `atlas-raid`, `-lvm`, `-zfs`, `-ldm`, `-spaces`, `-hop` -> Z
+
+```
+NEXT: N7
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
+```
+
+**Notes from 13:05.**
 - Regression tests on the pins: `atlas-ntfs` split, growth and `$MFT`-list tests (9, and the ignored fragmented-`$MFT` cut test) and `atlas-f2fs` cached-extent tests (2) pass.
 - **The published `atlas-ntfs` 26.1.1-a has the bugs** (its source at `a7447c36` with the tests added, `rl1\published`): the `$MFT` list test ends in "Corrupt NTFS attribute list: entry length is outside the list", and cuts during index splits and deletes lose names (all 6 tests fail). The growth fix (`5f8be41`) is also after it.
 - **26.1.0-beta never got a GitHub release:** the workflow run of 2026-12-14 (49363026853) failed. macOS arm64: `www.osxexperts.net` did not resolve (still no address on 2026-12-24); macOS x86_64: `evermeet.cx` answered 429 and `curl`, without a time limit, hung for 6 h. Windows and Linux built; the installer is in `rl1\installer-261`.
