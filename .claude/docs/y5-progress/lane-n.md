@@ -529,13 +529,22 @@ Scripts, logs and screenshots: `X:\disk-atlas-testing\y5-n\n5f\`.
 
 **Gates.** fmt; clippy `-D warnings` on `disk-atlas` and `disk-atlas-lib` (all targets, all features); the 5 app copy tests; `atlas-ntfs` 6 EFS measurement tests on the new image and 3 on the old, its fmt and clippy.
 
+**Writer bug found and fixed (data at risk).** Timing the repair scan on a large volume showed that `atlas-ntfs` never wrote `$MFT`'s attribute list when a growth moved it out of record 0, and never freed the old one. Creating 500,000 files in one batch failed with "entry length is outside the list" and left the volume unmountable, for us and for ntfs-3g. In the writer since `$MFT` growth was added (91d3f59, 2026-11-30), so 26.1.0-beta very likely has it. Fixed in `atlas-ntfs` e2d1d65 (in `main`). Judged: a regression test on fragmented free space; every write of 64 creates that include a growth cut, each cut mounting; `chkdsk` 0, 0, 0 on 340,000 files (340,480 records) with a non-resident list. Crate: 365 tests, fmt, clippy both ways.
+
+**Repair scan, cold** (release, image file on the NVMe SSD, one sample): 340,000 files, the first write mount of a copy made with unbuffered I/O took 259 ms with the scan and 49 ms without; warm, 131 to 211 ms and 16 to 24 ms. The timing needed a temporary change to the test, which reads the whole image first and so warms the cache.
+
+**Plain HFS resource forks.** Debian's `hfsutils` 3.2.6, unpacked without installing, wrote six files with known forks (up to 4 MB) onto an HFS volume; our engine read all 12 forks back byte for byte. (`hfsutils\make.py`; `fsck.hfs` rejects `hformat`'s volume, so it was no judge.)
+
 **Open.**
-- missing: no EFS image with a recovery agent, and DESX and 3DES not tried. Both need machine-wide changes (local group policy, `HKLM` EFS `AlgorithmID`, an EFS service restart); the manager refused the admin job (e1224045705460) until Julian decides -> Julian
-- unverified: the repair scan's time on a real disk, cold, with a large `$MFT`; no real disk was read. Parsing on several threads is the first thing to try if it is slow -> Z
-- unverified: reading HFS and HFS+ resource forks has no judge outside our own code; plain HFS could have one with `hfsutils` from another distribution, HFS+ needs a Mac -> Z
-- seen, not changed: the sidebar row's tooltip stays over the first item of its context menu -> Q
-- seen, not changed: a long refusal in the footer is cut off (the Recycle Bin one) -> Q
-- seen, not changed: the Transfers row shows a phone-like glyph for a disk-to-disk copy -> Q
+- missing: no EFS image with a recovery agent, and DESX and 3DES not tried; both need machine-wide changes (local group policy, `HKLM` EFS `AlgorithmID`, an EFS service restart), refused (e1224045705460) until Julian decides -> Julian
+- missing: 26.1.0-beta very likely has the unwritten `$MFT` list bug; whether to release the fix is not decided -> Julian
+- missing: a cut during an index split of a folder with thousands of entries leaves that index damaged ("sub-node outside the allocation", or a block no entry reaches); seen with and without an `$MFT` growth, data at risk on a crash, not looked into -> N6
+- missing: past its zone `$MFT` grows 16 clusters at a time, so about 2,300 runs fill all 8 extension records and the writer stops with "MFT full" on a 2 GiB volume 77% free (between 340,000 and 500,000 files) -> N6
+- unverified: the repair scan's time on a raw disk, cold; only an image file was timed -> Z
+- unverified: HFS+ resource forks have no judge outside our own code; no Linux tool writes them, so it needs a Mac -> Z
+- missing: the sidebar row's tooltip stays over the first item of its context menu -> U
+- missing: a long refusal in the footer is cut off (the Recycle Bin one) -> Z
+- missing: the Transfers row shows a phone-like glyph for a disk-to-disk copy -> Q
 
 ```
 NEXT: N6
