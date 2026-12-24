@@ -1,8 +1,8 @@
 # Y5's unverified items, sorted (K10, 2026-12-24)
 
-Every distinct `unverified:` line of `y5-progress/` owned by `hand-check` or `Z`, once, with one outcome. The number is its place in that list; the letter is the lane that wrote it. "K2" to "K7" name the unit of `lane-k.md` the script belongs to; without one, the tester (T1, T2) can do it now. The hand checks in Julian's words are in `hand-check.md`.
+Every distinct `unverified:` line of `y5-progress/` owned by `hand-check`, `Z`, `Julian` or the lead, once, with one outcome (lines owned by a unit stay with that unit). The number is its place in that list; the letter is the lane that wrote it. A script item names the unit of `lane-k.md` that writes it ("K2" to "K7", or in "As n" that of item n); one that names none, the tester can drive through the pipe now. The hand checks in Julian's words are in `hand-check.md`.
 
-Script it: 56, Hand check: 38, Not worth it: 40 (of 134 lines).
+Script it: 57, Hand check: 43, Not worth it: 42 (of 142 lines).
 
 ## Script it
 
@@ -15,13 +15,13 @@ Script it: 56, Hand check: 38, Not worth it: 40 (of 134 lines).
 - **15** (F) Windows `chkdsk` on a repaired FAT or exFAT image (the matrix rows say no chkdsk run). *As 14.*
 - **16** (F) Windows `chkdsk` on a repaired FAT or exFAT image. *As 14.*
 - **19** (F) the sampled branch of the FAT change marker (a FAT over 64 MiB) and a large exFAT bitmap have no test. *An engine test on an image with a FAT over 64 MiB and a large exFAT volume (K2).*
-- **20** (F) `identity` for a UDF volume in the app (saved index round trip); only the crate's tests. *Engine test or pipe: open a UDF image twice and check the saved index is found again.*
+- **20** (F) `identity` for a UDF volume in the app (saved index round trip); only the crate's tests. *An engine test: open a UDF image twice and check the saved index is found again (K2).*
 - **21** (F) the preflight's cost on a large volume, and that `read_check` runs off the UI thread. *A timed run on a large image (K7).*
 - **24** (F) `identity` for a UDF volume in the app (saved index round trip). *As 20.*
 - **27** (G) archives inside the running app (the test pipe cannot enter one). *`enter` goes into an archive.*
 - **28** (G) unlock paths behind a password; the VeraCrypt fuzz targets stay shallow without a real header. *`password` for the unlock paths; a real VeraCrypt header as fuzz seed in `check.ps1` (K6).*
 - **29** (G) the `app.probe` fuzz target had no filesystem seeds, so it only exercised detection. *Filesystem seeds for the `app.probe` fuzz target (K6).*
-- **36** (I) trailing-dot names on a network share, and on a volume written by Disk Atlas itself. *A written volume in an engine test; a share over `\\localhost` through the admin runner.*
+- **36** (I) trailing-dot names on a network share, and on a volume written by Disk Atlas itself. *A written volume in an engine test; a share over `\\localhost` through the admin runner (K2).*
 - **37** (I) the storage page (no command opens it through the pipe), hover, drag and drop, IME. *The storage page: `settings` `storage`, then `shot` of `settings`. Hover, drag and IME are on the hand list (app).*
 - **39** (I) a HEIF over 4,096 px now shows no pixel size (not driven: no large HEIF sample). *Make a HEIF over 4,096 px in WSL and read its properties.*
 - **40** (J) the unlock of such a volume in the running window (the test pipe cannot type a password). *`password`.*
@@ -38,30 +38,31 @@ Script it: 56, Hand check: 38, Not worth it: 40 (of 134 lines).
 - **55** (L) first-change time on a large crashed volume is not measured; no crashed casefold volume was made. *A timed run on a large crashed image (K7); a crashed casefold volume from WSL.*
 - **56** (L) reserved slots in compressed F2FS files (`fallocate`d, unwritten clusters): `free_tree` gives back `i_compr_blocks` only while `check()` counts every reserved slot, so the count or the report may be wrong (older than this unit; the CHANGELOG line claims uncompressed files only). *Possible wrong count in `check()`: a model or engine test on compressed F2FS with reserved slots (K4).*
 - **58** (L) F2FS writer fuzz coverage is thin at 2 runs a second (each run mounts and reads a whole volume). *A longer fuzz run in the full mode of `check.ps1` (K6).*
-- **71** (N) a stream opened from the plain read-only mount before writing was turned on is unknown to the writer, so it can read reused blocks. *An engine test can show it; if it does, it is a bug to fix, not to check.*
-- **72** (N) only APFS guards streams in its engine; a preview of a file on another writable volume that is removed or overwritten meanwhile is not guarded. *As 71, for the other writable formats.*
+- **71** (N) a stream opened from the plain read-only mount before writing was turned on is unknown to the writer, so it can read reused blocks. *Possible wrong data: an engine test that shows it, then the fix (K2).*
+- **72** (N) only APFS guards streams in its engine; a preview of a file on another writable volume that is removed or overwritten meanwhile is not guarded. *Possible wrong data, as 71, for the other writable formats (K2; NTFS in K3).*
 - **77** (R) tar.xz memory and speed on a large tree (no benchmark run; no speed claim made). *Memory and time on a large tree (K7).*
-- **78** (R) WIM on a real Windows `install.wim` (made by DISM; only wimlib-made files were read). *`dism /capture-image` of a test folder through the admin runner makes a real DISM WIM.*
+- **78** (R) WIM on a real Windows `install.wim` (made by DISM; only wimlib-made files were read). *`dism /capture-image` of a test folder through the admin runner makes a real DISM WIM (K5).*
 - **80** (R) split-set reading in the running app (engine-tested only, no screenshot). *`open_image` on a split set, `enter`, `shot`.*
 - **81** (R) the fuzz target of `atlas-wim` was not run (Linux or macOS, nightly). *`check.ps1` runs the `atlas-wim` fuzz target in WSL (K6).*
 - **85** (S) a full `cargo test` pass with the two live `state::sizes` timing tests, which miss their 5 s limit when run alongside the rest of the module. *`check.ps1` runs the two timing tests alone (K6).*
-- **90** (S) the Properties "Read by" row on screen, dark and light, and a real ReFS or other host-only volume read through Windows (no screenshot taken; no ReFS volume here). *`menu_pick` "Properties", then `shot` of `properties`; a ReFS VHD through the admin runner if Windows will make one.*
+- **90** (S) the Properties "Read by" row on screen, dark and light, and a real ReFS or other host-only volume read through Windows (no screenshot taken; no ReFS volume here). *`menu_pick` "Properties", then `shot` of `properties`; a ReFS VHD through the admin runner if Windows will make one (K5).*
 - **95** (U) the legend with more than 3 columns' worth of kinds (from U3). *A folder with many kinds, `show_space_map`, `shot`.*
 - **98** (V) a physical disk or real device is never written (decision); a VHDX/qcow2 member write through a group has not been tried (the one-volume-at-a-time rule is why that is safe, but no such image was written). *An engine test writing through a group with a VHDX or qcow2 member (K5).*
 - **101** (V) writing through a group whose members are DMG, sparse image or sparse bundle files has not been run. *An engine test writing through a group whose members are DMG or sparse images (K5).*
 - **102** (V) writing a RAID set whose members are DMG, sparse image, qcow2 or VHDX files, and any RAID on a real disk or device (physical members stay read only by decision). *As 101 for RAID sets. Real disks are never written.*
 - **105** (V) writing a set whose members are DMG, sparse image or sparse bundle files. *As 101.*
-- **116** (W) no dynamic disk made by Windows 10 or 11 has been read (the images are Server 2003 R2 and 2008 R2). *`diskpart` `convert dynamic` on VHDs through the admin runner makes Windows 11 dynamic disks.*
+- **116** (W) no dynamic disk made by Windows 10 or 11 has been read (the images are Server 2003 R2 and 2008 R2). *`diskpart` `convert dynamic` on VHDs through the admin runner makes Windows 11 dynamic disks (K5).*
 - **118** (W) no dynamic disk made by Windows 10 or 11 has been read. *As 116.*
 - **119** (W) no dynamic disk made by Windows 10 or 11 has been read; write-through has only been run on copies of the Server 2003 R2 and 2008 R2 images, never on a real disk. *As 116.*
-- **120** (W) only pool version 29 made by Windows 11 26300 on virtual disks with 10 GB members; the data area offset (partition length minus the disk record's capacity) was seen at one disk size. *Pools on VHDs of other sizes through the admin runner. Other pool versions need older Windows.*
-- **123** (W) a pool on real (not virtual) disks, a pool with a disk added after spaces were made, and a space that was resized. *Add a disk after making spaces and resize a space, on VHDs through the admin runner. Real disks: hand list (devices).*
-- **124** (W) a pool member older than the newest database is treated as absent, tested on built images only. *Detach a member, write, attach it again, on VHDs through the admin runner.*
-- **125** (W) other widths than those measured (single parity with 6 or more columns, dual parity with 8 or more, a three-way mirror with 3 or more columns), tiers that differ in columns or copies, and tiers on a pool with SSD tiers of more than one column are refused as "not measured", not tried. *Measure the refused widths on VHDs through the admin runner.*
-- **126** (W) the open path was tested on generated and built images only; no real Fusion Drive or Windows dynamic disk was opened in the running app. *`open_image` on a Windows dynamic disk VHD (116). A real Fusion Drive: no Mac list.*
-- **131** (W) a space made with no write-back cache (no pool-owned record) was never measured; it is read from its slabs. *A space with `-WriteCacheSize 0` on VHDs through the admin runner.*
+- **120** (W) only pool version 29 made by Windows 11 26300 on virtual disks with 10 GB members; the data area offset (partition length minus the disk record's capacity) was seen at one disk size. *Pools on VHDs of other sizes through the admin runner (K5). Other pool versions need older Windows.*
+- **123** (W) a pool on real (not virtual) disks, a pool with a disk added after spaces were made, and a space that was resized. *Add a disk after making spaces and resize a space, on VHDs through the admin runner (K5). Real disks: hand list (devices).*
+- **124** (W) a pool member older than the newest database is treated as absent, tested on built images only. *Detach a member, write, attach it again, on VHDs through the admin runner (K5).*
+- **125** (W) other widths than those measured (single parity with 6 or more columns, dual parity with 8 or more, a three-way mirror with 3 or more columns), tiers that differ in columns or copies, and tiers on a pool with SSD tiers of more than one column are refused as "not measured", not tried. *Measure the refused widths on VHDs through the admin runner (K5).*
+- **126** (W) the open path was tested on generated and built images only; no real Fusion Drive or Windows dynamic disk was opened in the running app. *`open_image` on the Windows dynamic disk VHD of 116 (K5). A real Fusion Drive: no Mac list.*
+- **131** (W) a space made with no write-back cache (no pool-owned record) was never measured; it is read from its slabs. *A space with `-WriteCacheSize 0` on VHDs through the admin runner (K5).*
 - **133** (W) pool version 29 on virtual disks only; a pool on real disks, with a disk added after spaces were made, a resized space, and a member older than the newest database are untried. *As 123.*
 - **134** (W) other widths than those measured (single parity with 6 or more columns, three-way mirror with 3 or more, tiers that differ in columns or copies) are refused. *As 125.*
+- **142** (Q) `state::sizes::tests::live::a_file_created_outside_appears_and_the_selection_stays` fails once in the full run and passes alone (file watcher timing, not touched by Q1). *`check.ps1` runs the test alone (K6).*
 
 ## Hand check
 
@@ -103,6 +104,11 @@ Script it: 56, Hand check: 38, Not worth it: 40 (of 134 lines).
 - **100** (V) a volume group on a physical disk or real device has not been tried on real hardware. *As 97.*
 - **106** (V) the reason tooltip on a greyed Enable writing item needs a real mouse. *As 99.*
 - **108** (V) the pool row on a physical disk (only images were opened). *A physical disk. Hand list: devices.*
+- **135** (S) the debug stall detector and the 100 ms scope warnings in a running window (unit-tested only, no live log or screenshot). *Needs a dead network share. Hand list: devices.*
+- **136** (S) an unplugged phone mid-listing keeps the UI and other folders live (needs a real device). *Needs a phone. Hand list: devices.*
+- **137** (S) a real driver reset or TDR on Julian's GPU (the `hang`, `abort` and `panic` faults were injected and all end in "Preview stopped" with the hung helper killed; a real device-lost reply was not seen). *A real GPU driver reset. Hand list: app.*
+- **138** (S) the 15k and 2M wireframes on Julian's real GPU after a driver reset (only WARP and the machine's adapter without a reset were run). *As 137.*
+- **139** (S) a real dead SMB share and an unplugged phone mid-listing with these pools in a live window (needs the devices). *As 135 and 136.*
 
 ## Not worth it
 
@@ -146,3 +152,5 @@ Script it: 56, Hand check: 38, Not worth it: 40 (of 134 lines).
 - **129** (W) a cache log whose newest page is lost looks like a shorter log and cannot be told apart. *Cannot be told from a shorter log by anyone reading the disk.*
 - **130** (W) the parity log (`SPVDT`) and the mirror's dirty-region table (`SPACEDRT`) are not read; a pool copied in the middle of a write may have parity or a second copy that disagrees. *A copy taken mid-write; needs a crash of Windows. Known limit.*
 - **132** (W) two disks missing from dual parity on 4 KiB sectors, and dual parity of 11 or more columns, are refused. *Refused, so nothing wrong is read.*
+- **140** (S) the Linux SIGBUS case itself (no Linux run in this session; the code no longer maps the file on the app side). *The app no longer maps the file, so the case is gone.*
+- **141** (S) the Recycle Bin watcher against a real hung shell extension (only the decision logic and a sleeping closure were tested). *Needs a hung shell extension; the decision logic is tested.*

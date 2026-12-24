@@ -197,12 +197,12 @@ impl Workspace {
         )
     }
 
-    /// For what writes to the selected rows' contents, not to the folder shown ("paste into",
-    /// rotate): a link there could lead out of the root.
+    /// For what writes to the selected rows' contents, not to the folder shown ("paste into", a
+    /// label, rotate): a link there could lead out of the root.
     fn test_link_gate(&self, what: &str, cx: &gpui::App) -> Result<(), String> {
         let listing = self.listing.read(cx);
         let linked = listing
-            .selected_positions(LISTED_SELECTION)
+            .selected_positions(usize::MAX)
             .into_iter()
             .any(|position| listing.is_link_row(position));
         if linked {
@@ -227,12 +227,10 @@ impl Workspace {
         match menu_class(action.as_ref()) {
             MenuClass::Reads => {}
             MenuClass::Clipboard if test_pipe::private_clipboard() => {}
+            // Labels and rotation write to what a row points at, so no menu write takes a link.
             MenuClass::Writes => {
                 self.test_write_gate(cx)?;
-                let any = action.as_any();
-                if any.is::<context::RotateLeft>() || any.is::<context::RotateRight>() {
-                    self.test_link_gate(label, cx)?;
-                }
+                self.test_link_gate(label, cx)?;
             }
             MenuClass::Clipboard | MenuClass::Refused => {
                 return Err(format!("`{label}` is not available through the test pipe"));
@@ -411,7 +409,7 @@ fn outcome(result: Result<Value, String>) -> Outcome {
 enum MenuClass {
     /// Changes what the window shows, or the app's own settings.
     Reads,
-    /// Puts files on the clipboard: only an instance with its own.
+    /// Copies files to the clipboard: only an instance with its own.
     Clipboard,
     /// Changes files: the write gate.
     Writes,
@@ -429,9 +427,11 @@ fn menu_class(action: &dyn Action) -> MenuClass {
             false $(|| any.is::<$action>())+
         };
     }
-    if is!(host_ops::CopyItems, host_ops::CutItems) {
+    if is!(host_ops::CopyItems) {
         MenuClass::Clipboard
     } else if is!(
+        // A cut moves its files at the next paste, wherever they are.
+        host_ops::CutItems,
         host_ops::PasteItems,
         host_ops::NewFolder,
         host_ops::Rename,
@@ -502,6 +502,7 @@ mod tests {
     #[test]
     fn menu_items_are_judged_by_what_they_do_and_unknown_ones_are_closed() {
         assert_eq!(menu_class(&host_ops::CopyItems), MenuClass::Clipboard);
+        assert_eq!(menu_class(&host_ops::CutItems), MenuClass::Writes);
         assert_eq!(menu_class(&host_ops::PasteItems), MenuClass::Writes);
         assert_eq!(menu_class(&host_ops::MoveToTrash), MenuClass::Writes);
         assert_eq!(menu_class(&context::Duplicate), MenuClass::Writes);

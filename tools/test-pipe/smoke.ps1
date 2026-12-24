@@ -66,14 +66,13 @@ public static void Watch() {
 public static void Stop() { watching = false; if (watcher != null) watcher.Join(); }
 '@
 
-$clipboard = [AtlasSmoke.Win]::GetClipboardSequenceNumber()
-
 # Watched from before the launch: the main window is the first that could show or take the front.
 [AtlasSmoke.Win]::Watch()
 $proc = Start-Process -FilePath (Resolve-Path $Exe) -PassThru
 [AtlasSmoke.Win]::Target = $proc.Id
 $fail = @()
 function Check($what, $ok) { if ($ok) { "ok   $what" } else { $script:fail += $what; "FAIL $what" } }
+function RefusedWith($request, $why) { try { $null = Send-Atlas $request; $false } catch { "$_" -like $why } }
 try {
     $deadline = [DateTime]::UtcNow.AddSeconds(40)
     while ($true) {
@@ -184,8 +183,11 @@ try {
     Check 'the folder menu offers New folder' (@($r.menu.label) -contains 'New folder')
 
     # copy and paste on the instance's own clipboard, `enter` between them
+    # The system clipboard is the person's: its number does not move while the instance copies.
+    $before = [AtlasSmoke.Win]::GetClipboardSequenceNumber()
     $null = Send-Atlas @{ cmd = 'select'; name = 'one.txt' }
     $null = Send-Atlas @{ cmd = 'command'; id_of = 'copy' }
+    Check 'copy leaves the system clipboard alone' ([AtlasSmoke.Win]::GetClipboardSequenceNumber() -eq $before)
     $null = Send-Atlas @{ cmd = 'enter'; name = 'sub' }
     $s = Wait-AtlasState { $_.load -eq 'ready' -and $_.crumbs[-1] -eq 'sub' } 'going into sub'
     Check 'enter goes into a folder' ($s.rows -eq 0)
@@ -214,6 +216,38 @@ try {
     $deadline = [DateTime]::UtcNow.AddSeconds(10)
     while (-not (Test-Path "$scratch\write\sub\renamed.txt") -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }
     Check 'name_edit renames the file' ((Test-Path "$scratch\write\sub\renamed.txt") -and -not (Test-Path "$scratch\write\sub\one.txt"))
+
+    # cut and paste_into, and what they refuse. `way-out` is a junction that leaves the root.
+    $null = New-Item -ItemType Directory -Force "$scratch\write\into", "$scratch\outside\kept"
+    $null = New-Item -ItemType Junction -Path "$scratch\write\way-out" -Target "$scratch\outside"
+    'move me' | Set-Content "$scratch\write\move.txt"
+    $null = Send-Atlas @{ cmd = 'open'; path = "$scratch\write" }
+    $null = Wait-AtlasState { $_.load -eq 'ready' -and $_.crumbs[-1] -eq 'write' -and $_.rows -ge 6 } 'the new items in the root'
+    $before = [AtlasSmoke.Win]::GetClipboardSequenceNumber()
+    $null = Send-Atlas @{ cmd = 'select'; name = 'move.txt' }
+    $null = Send-Atlas @{ cmd = 'command'; id_of = 'cut' }
+    Check 'cut leaves the system clipboard alone' ([AtlasSmoke.Win]::GetClipboardSequenceNumber() -eq $before)
+    $null = Send-Atlas @{ cmd = 'select'; name = 'into' }
+    $null = Send-Atlas @{ cmd = 'command'; id_of = 'paste_into' }
+    $deadline = [DateTime]::UtcNow.AddSeconds(10)
+    while ((Test-Path "$scratch\write\move.txt") -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }
+    Check 'cut and paste_into move the file' ((Test-Path "$scratch\write\into\move.txt") -and -not (Test-Path "$scratch\write\move.txt"))
+    $null = Wait-AtlasState { -not $_.busy } 'the move ending'
+    $null = Send-Atlas @{ cmd = 'select'; name = 'one.txt' }
+    $null = Send-Atlas @{ cmd = 'command'; id_of = 'copy' }
+    $null = Send-Atlas @{ cmd = 'select'; name = 'way-out' }
+    Check 'paste_into refuses a junction' (RefusedWith @{ cmd = 'command'; id_of = 'paste_into' } '*through a link*')
+    $null = Send-Atlas @{ cmd = 'enter'; name = 'way-out' }
+    $null = Wait-AtlasState { $_.load -eq 'ready' -and $_.crumbs[-1] -eq 'way-out' } 'going through the junction'
+    Check 'paste refused behind a junction' (RefusedWith @{ cmd = 'command'; id_of = 'paste' } '*not below*')
+    # A cut there would move files from outside the root at the next paste.
+    $null = Send-Atlas @{ cmd = 'select'; name = 'kept' }
+    Check 'cut refused behind a junction' (RefusedWith @{ cmd = 'command'; id_of = 'cut' } '*not below*')
+    $null = Send-Atlas @{ cmd = 'open'; path = "$scratch\write" }
+    $null = Wait-AtlasState { $_.load -eq 'ready' -and $_.crumbs[-1] -eq 'write' } 'back to the root'
+    Check 'nothing was written outside the root' (@(Get-ChildItem "$scratch\outside").Count -eq 1)
+    # The junction goes before the folder is removed, so nothing is deleted through it.
+    (Get-Item "$scratch\write\way-out").Delete()
 
     # password: a 7z whose names are encrypted asks when it is entered
     $null = Send-Atlas @{ cmd = 'open'; path = "$scratch\write" }
@@ -250,11 +284,6 @@ try {
 
     [AtlasSmoke.Win]::Stop()
     Check 'the writing instance was never on screen or in front' ([AtlasSmoke.Win]::ShownSeen -eq 0 -and [AtlasSmoke.Win]::FrontSeen -eq 0)
-    # The system clipboard is the person's: it was not written. They may copy something themselves
-    # during the run, so a changed clipboard only fails when it holds this run's files.
-    $leaked = [AtlasSmoke.Win]::GetClipboardSequenceNumber() -ne $clipboard -and
-        @(Get-Clipboard -Format FileDropList -ErrorAction SilentlyContinue | Where-Object { "$_" -like "*atlas-smoke-$PID*" }).Count -gt 0
-    Check 'the system clipboard holds nothing of this run' (-not $leaked)
 } finally {
     [AtlasSmoke.Win]::Stop()
     if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }

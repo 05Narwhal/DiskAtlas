@@ -1361,6 +1361,10 @@ impl Render for Menu {
 
 // ---- the test pipe (`app/test_driver.rs`) --------------------------------------------------
 
+/// A row the test pipe found: the submenu it is in, its place there and what it does.
+#[cfg(feature = "test-driver")]
+type TestFound = (Option<usize>, usize, Box<dyn Action>);
+
 #[cfg(feature = "test-driver")]
 impl Menu {
     /// The items as the pipe's `state` lists them; separators are left out.
@@ -1374,7 +1378,7 @@ impl Menu {
         &self,
         label: &str,
         submenu: Option<&str>,
-    ) -> Result<(Option<usize>, usize, Box<dyn Action>), String> {
+    ) -> Result<TestFound, String> {
         let (sub, items) = match submenu {
             None => (None, &self.items),
             Some(wanted) => self

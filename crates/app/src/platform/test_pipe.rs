@@ -217,6 +217,8 @@ const WRITING_COMMANDS: &[&str] = &[
     "rename",
     "undo",
     "redo",
+    // A cut moves its files at the next paste, wherever they are: judged where it is taken.
+    "cut",
     "paste",
     "paste_into",
 ];
@@ -1388,13 +1390,14 @@ mod tests {
             private_clipboard: true,
         };
         assert!(command_allowed("copy", &own).is_ok());
-        assert!(command_allowed("cut", &own).is_ok());
+        assert!(command_allowed("cut", &own).is_err());
         assert!(command_allowed("paste", &own).is_err());
         let own = Policy {
             allow_writes: true,
             ..own
         };
         assert!(command_allowed("paste", &own).is_ok());
+        assert!(command_allowed("cut", &own).is_ok());
         assert!(command_allowed("copy_to_computer", &own).is_err());
         assert!(command_allowed("rename", &closed).is_err());
         // Every id on the lists is a real command, so a rename cannot silently open one.

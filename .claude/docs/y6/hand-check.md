@@ -15,6 +15,7 @@ The short list from `unverified-y5.md` (K10, 2026-12-24); the numbers point ther
 - What Explorer's own window shows for .7z, .rar, .tar and .gz (84).
 - The Windows certificate store provider, which raises a trust dialog (63).
 - When you next uninstall: the Explorer integrations are gone afterwards (88).
+- After a graphics driver reset, the 3D preview says "Preview stopped" or recovers, the app stays up (137, 138).
 
 ## Look
 
@@ -31,6 +32,7 @@ The short list from `unverified-y5.md` (K10, 2026-12-24); the numbers point ther
 
 - A USB stick: FAT32 near 4 GB, which formats go through Windows, AutoPlay (76, 87, 91).
 - A phone or camera: a drop onto its row; an F2FS card or phone volume (47, 67).
+- Unplug a phone while its folder is listing, and open a share whose server is off: the window stays usable (135, 136, 139).
 - A network or removable drive: folder sizes and the space map with sizes off (6, 7).
 - Physical disks, read only: pools, volume groups, Btrfs sets, NTFS claims, replay after a real power cut, cold scan times (2, 48, 53, 59, 73, 97, 100, 107, 108, 123).
 

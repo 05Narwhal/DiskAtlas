@@ -30,13 +30,14 @@ Client: `tools/test-pipe/pipe.ps1`.
 - Point `APPDATA` and `LOCALAPPDATA` at scratch folders: a dev run writes the real settings.
 - Run it against a scratch folder or image only, never the library or a device.
 - `DISK_ATLAS_TEST_ALLOW_WRITES=1` lets commands that write run (`move_to_trash`, `duplicate`,
-  `new_folder`, `new_text_file`, `rename`, `undo`, `redo`, `paste`, `paste_into`, and the
+  `new_folder`, `new_text_file`, `rename`, `undo`, `redo`, `cut`, `paste`, `paste_into`, and the
   requests `name_edit` and `answer`). Without it they are refused. With it, one also needs
   `DISK_ATLAS_TEST_ROOT` and a folder below the root shown, not search results: `go_up` can leave
   the root. So nothing is written inside an opened image or archive. The app still asks where it
   asks a person.
 - With a root set the instance keeps a clipboard of its own, so `copy`, `cut`, `paste` and
   `paste_into` never read or write the system clipboard. Without a root they are refused.
+- A menu item that writes, and `paste_into`, are refused while a selected row is a link.
 
 ## Protocol
 
@@ -145,14 +146,15 @@ a pass with real input.
 `tools\test-pipe\smoke.ps1` starts its own cloaked instance on scratch folders (settings, a
 3-file folder), opens the folder, selects, searches, takes a shot, checks what is refused, then
 starts a second instance with writes for `menu`, `menu_pick`, `enter`, `copy` and `paste`,
-`answer`, `name_edit`, `password`, `settings` and a second window, and checks that the system
-clipboard holds nothing of the run. It stops only the processes it started. Run it after `cargo build -p disk-atlas --features test-driver --bin disk-atlas`:
+`answer`, `name_edit`, `cut`, `paste_into`, `password`, `settings` and a second window, and checks
+that no copy or cut changed the system clipboard. It stops only the processes it started. Run it after `cargo build -p disk-atlas --features test-driver --bin disk-atlas`:
 
 ```
 pwsh -File tools\test-pipe\smoke.ps1
 ```
 
 It is also the template for a tester script: dot-source `pipe.ps1`, set the environment above,
-wait on `Wait-AtlasIdle` / `Wait-AtlasSearch`, assert on `state`. Checked 2026-12-17: all six
-checks pass; `cargo check --features test-driver --release` is rejected by the `compile_error!`;
-clippy with `-D warnings` is clean for the debug feature build.
+wait on `Wait-AtlasIdle` / `Wait-AtlasSearch` / `Wait-AtlasState`, assert on `state`. Checked
+2026-12-24: all checks pass, and clippy with `-D warnings` is clean with and without the feature.
+Checked 2026-12-17: `cargo check --features test-driver --release` is rejected by the
+`compile_error!`.
