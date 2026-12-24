@@ -40,7 +40,7 @@ use crate::state::transfer_queue::device_key;
 use crate::state::transfers::{Place, Spec, Transfers, Work};
 use disk_atlas_lib::archive::{ArchiveFs, ArchiveOptions, ExtractionCache};
 use disk_atlas_lib::error::{Error, Result as EngineResult};
-use disk_atlas_lib::fs::native::{self, NativeFs};
+use disk_atlas_lib::fs::native::{self, NativeFs, exact_path};
 use disk_atlas_lib::fs::probe::{
     ContainerVolume, Content, LockedVolume, Mount, VolumeRole, VolumeState, mount as mount_content,
     probe as probe_content,
@@ -2016,6 +2016,9 @@ fn diff_devices(known: &[DeviceKey], now: &[DeviceKey]) -> DeviceDiff {
 
 /// The set of sources the app can browse.
 pub struct Sources {
+    /// A window test that starts a search sets this: the index of a real drive takes minutes.
+    #[cfg(test)]
+    pub(crate) no_scans: bool,
     items: Vec<Source>,
     disks: Vec<Disk>,
     /// Host paths already added, so the two startup tasks never add a root twice.
@@ -2433,6 +2436,8 @@ impl Sources {
             ios_names: IosNames::new(),
             ios_service_missing: false,
             host_roots: Vec::new(),
+            #[cfg(test)]
+            no_scans: false,
             host_volumes: Vec::new(),
             trash: Vec::new(),
             next_id: 0,
@@ -2929,7 +2934,7 @@ impl Sources {
         for crumb in location.crumbs().iter().skip(1) {
             path.push(crumb.name.as_ref());
         }
-        Some(path)
+        Some(exact_path(path))
     }
 
     /// The host folder that is the top of the host source `id`.
@@ -2943,6 +2948,10 @@ impl Sources {
     /// Whether this process may scan `id` (index it, or walk it to measure it): always, except in
     /// a test instance confined to a folder (`test-driver`), which scans only what lies below it.
     pub fn may_scan(&self, id: SourceId) -> bool {
+        #[cfg(test)]
+        if self.no_scans {
+            return false;
+        }
         #[cfg(feature = "test-driver")]
         {
             let at = self.source(id).and_then(|item| match &item.kind {

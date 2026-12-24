@@ -27,6 +27,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use disk_atlas_lib::fs::native::exact_path;
+
 pub mod host_job;
 pub mod launch;
 pub mod merge;
@@ -82,7 +84,7 @@ impl HostPath {
 
     /// A path the operating system handed over in a drop from another program: a host path.
     pub fn external(path: PathBuf) -> Self {
-        Self(path)
+        Self(exact_path(path))
     }
 
     /// For undo, which only ever holds paths this module made or was given.
@@ -172,10 +174,10 @@ pub fn stem_len(name: &str) -> usize {
 /// `name` made unique inside `dir`: "name", then "name (2)", "name (3)" and so on, the number
 /// before the extension. A folder has no extension: its number goes at the end.
 pub fn unique_name(dir: &Path, name: &str) -> String {
-    if !exists(&dir.join(name)) {
+    if !exists(&exact_path(dir.join(name))) {
         return name.to_owned();
     }
-    let stem = if dir.join(name).is_dir() {
+    let stem = if exact_path(dir.join(name)).is_dir() {
         name.len()
     } else {
         stem_len(name)
@@ -183,7 +185,7 @@ pub fn unique_name(dir: &Path, name: &str) -> String {
     let (base, extension) = name.split_at(stem);
     (2u32..)
         .map(|n| format!("{base} ({n}){extension}"))
-        .find(|candidate| !exists(&dir.join(candidate)))
+        .find(|candidate| !exists(&exact_path(dir.join(candidate))))
         .unwrap_or_else(|| name.to_owned())
 }
 
@@ -325,7 +327,7 @@ pub fn replace_conflict(
         .iter()
         .filter(|item| !here(item.path().parent()))
         .filter_map(|item| item.path().file_name())
-        .map(|name| dir.join(name))
+        .map(|name| exact_path(dir.join(name)))
         .find(|namesake| {
             exists(namesake) && {
                 let namesake = normal(namesake);
@@ -355,6 +357,10 @@ pub fn trash(paths: &[HostPath]) -> Result<(), String> {
     /// Items sent to the bin in one call; a chunk done is a unit of progress.
     const CHUNK: usize = 64;
     let owned: Vec<PathBuf> = paths.iter().map(|item| item.path().to_path_buf()).collect();
+    // Checked before anything moves: a refusal part way would leave half a selection in the bin.
+    for path in &owned {
+        binnable(path)?;
+    }
     crate::platform::com_thread::run_watched(
         crate::platform::com_thread::STALL_LIMIT,
         move |progress| {
@@ -368,9 +374,30 @@ pub fn trash(paths: &[HostPath]) -> Result<(), String> {
     .map_err(|stalled| stalled.to_string())?
 }
 
+/// Refuses what the Recycle Bin cannot take by name. The Windows shell drops a dot or a space at
+/// the end of a name, so it would bin the neighbour of that name instead.
+fn binnable(path: &Path) -> Result<(), String> {
+    let rewritten = cfg!(windows)
+        && path.components().any(|part| match part {
+            std::path::Component::Normal(name) => {
+                matches!(name.as_encoded_bytes().last(), Some(b'.' | b' '))
+            }
+            _ => false,
+        });
+    if rewritten {
+        return Err(format!(
+            "Could not move \u{201c}{}\u{201d} to the Recycle Bin: {}",
+            name_of(path),
+            NameError::BadEnd.message()
+        ));
+    }
+    Ok(())
+}
+
 /// Sends one existing item to the Recycle Bin, watched for progress like [`trash`]; for the
 /// replace paths of a copy or move.
 pub(crate) fn trash_one(path: &Path) -> io::Result<()> {
+    binnable(path).map_err(io::Error::other)?;
     let owned = path.to_path_buf();
     crate::platform::com_thread::run_watched(crate::platform::com_thread::STALL_LIMIT, move |_| {
         trash::delete(&owned).map_err(|error| io::Error::other(error.to_string()))
@@ -513,8 +540,8 @@ pub fn copy_into(
     if same_as(dir)(from.parent()) {
         resolve = Conflict::KeepBoth.into();
     }
-    if resolve.merge && from.is_dir() && dir.join(&name).is_dir() {
-        merge::merge_dir(from, &dir.join(&name), false, &resolve, watch)?;
+    if resolve.merge && from.is_dir() && exact_path(dir.join(&name)).is_dir() {
+        merge::merge_dir(from, &exact_path(dir.join(&name)), false, &resolve, watch)?;
         return Ok(None);
     }
     // Before `settle_target`, which may put the namesake in the bin.
@@ -553,8 +580,14 @@ pub fn move_into(
             "A folder cannot be moved into itself.",
         ));
     }
-    if resolve.merge && source.is_dir() && folder.join(&name).is_dir() {
-        merge::merge_dir(source, &folder.join(&name), true, &resolve, watch)?;
+    if resolve.merge && source.is_dir() && exact_path(folder.join(&name)).is_dir() {
+        merge::merge_dir(
+            source,
+            &exact_path(folder.join(&name)),
+            true,
+            &resolve,
+            watch,
+        )?;
         // A folder with nothing left in it is gone; one that kept a skipped file stays.
         let _ = std::fs::remove_dir(source);
         return Ok(None);
@@ -657,19 +690,19 @@ fn settle_target(
     resolve: &Resolve,
     watch: &mut Watch<'_>,
 ) -> io::Result<Option<(PathBuf, bool)>> {
-    let target = dir.join(name);
+    let target = exact_path(dir.join(name));
     if !exists(&target) {
         return Ok(Some((target, false)));
     }
     match resolve.rule_for(&target) {
         Conflict::Skip => Ok(None),
-        Conflict::KeepBoth => Ok(Some((dir.join(unique_name(dir, name)), false))),
+        Conflict::KeepBoth => Ok(Some((exact_path(dir.join(unique_name(dir, name))), false))),
         Conflict::Replace => {
             // As in a merge, a whole folder is never binned for a file of its name (nor a file
             // for a folder), nor anything that holds the incoming item: it arrives beside it.
             let folder = |p: &Path| p.symlink_metadata().is_ok_and(|meta| meta.is_dir());
             if folder(&target) != folder(from) || inside(from, &target) {
-                return Ok(Some((dir.join(unique_name(dir, name)), false)));
+                return Ok(Some((exact_path(dir.join(unique_name(dir, name))), false)));
             }
             resolve.guard_replace(&target)?;
             trash_one(&target)?;
@@ -709,7 +742,8 @@ pub(crate) fn copy_tree_links(
         watch(Copying::Folder);
         for entry in std::fs::read_dir(from)? {
             let entry = entry?;
-            copy_tree_links(&entry.path(), &to.join(entry.file_name()), watch, links)?;
+            let (from, to) = (entry.path(), to.join(entry.file_name()));
+            copy_tree_links(&exact_path(from), &exact_path(to), watch, links)?;
         }
         Ok(())
     } else if metadata.is_file() {
@@ -768,7 +802,7 @@ fn tree_links(path: &Path) -> io::Result<u64> {
     } else if metadata.is_dir() {
         let mut total = 0u64;
         for entry in std::fs::read_dir(path)? {
-            total = total.saturating_add(tree_links(&entry?.path())?);
+            total = total.saturating_add(tree_links(&exact_path(entry?.path()))?);
         }
         Ok(total)
     } else {
@@ -782,7 +816,7 @@ fn tree_size(path: &Path) -> io::Result<u64> {
     if metadata.is_dir() {
         let mut total = 0u64;
         for entry in std::fs::read_dir(path)? {
-            total = total.saturating_add(tree_size(&entry?.path())?);
+            total = total.saturating_add(tree_size(&exact_path(entry?.path()))?);
         }
         Ok(total)
     } else if metadata.is_file() {
@@ -797,6 +831,43 @@ pub(crate) mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     use super::*;
+
+    /// `twin.` beside `twin`: Windows reads the first as the second in an ordinary path.
+    #[cfg(windows)]
+    #[test]
+    fn a_name_ending_in_a_dot_is_not_taken_for_its_neighbour() {
+        let temp = Temp::new("dotted");
+        let at = |name: &str| exact_path(temp.0.join(name));
+        std::fs::create_dir(at("tree")).unwrap();
+        std::fs::create_dir(at("out")).unwrap();
+        std::fs::write(at("tree").join("twin"), b"plain").unwrap();
+        std::fs::write(exact_path(at("tree").join("twin.")), b"dotted").unwrap();
+
+        // A folder holding both is copied as it is: the destination keeps the two apart.
+        let tree = HostPath::external(at("tree"));
+        let out = HostPath::external(at("out"));
+        copy_into(&tree, &out, Conflict::KeepBoth, &mut |_| true).unwrap();
+        let read = |name: &str| {
+            std::fs::read(exact_path(temp.0.join("out").join("tree").join(name))).unwrap()
+        };
+        assert_eq!(
+            (read("twin"), read("twin.")),
+            (b"plain".to_vec(), b"dotted".to_vec())
+        );
+        assert_eq!(tree_size(&at("tree")).unwrap(), 11);
+
+        // The Recycle Bin cannot name it, and says so before anything moves.
+        let dotted = HostPath::external(exact_path(temp.0.join("tree").join("twin.")));
+        let plain = HostPath::external(temp.0.join("tree").join("twin"));
+        assert!(trash(&[plain, dotted.clone()]).is_err());
+        assert!(trash_one(dotted.path()).is_err());
+        assert!(at("tree").join("twin").exists());
+
+        // Delete removes the one named.
+        delete_permanently(std::slice::from_ref(&dotted)).unwrap();
+        assert!(!dotted.path().exists());
+        assert_eq!(std::fs::read(at("tree").join("twin")).unwrap(), b"plain");
+    }
 
     #[test]
     fn delete_plan_follows_setting_and_shift() {

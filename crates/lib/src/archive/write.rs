@@ -321,7 +321,7 @@ fn walk(sources: &[PathBuf], dir: &Path, dest_name: &OsStr, max_entries: u64) ->
             children.sort();
             for child in children.into_iter().rev() {
                 let child_name = format!("{name}/{}", child.to_string_lossy());
-                stack.push((path.join(&child), child_name));
+                stack.push((crate::fs::native::exact_path(path.join(&child)), child_name));
             }
         }
     }

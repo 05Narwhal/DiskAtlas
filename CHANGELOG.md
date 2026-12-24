@@ -55,6 +55,14 @@ platform and the repository opened.
 - The Details tab and the Properties header wrap long names inside their panel.
 - Full-screen Quick Look puts a black strip under the window's last row so the taskbar stays hidden.
 
+### Fixed
+
+- **Windows: a name ending in a dot or a space is no longer taken for its neighbour.** With `notes.` beside
+  `notes`, opening, copying or moving `notes.` to the Recycle Bin could act on `notes`. The named file is now
+  used, and the Recycle Bin refuses such a name, which Windows cannot put there.
+- A tab keeps its search when you switch away and back.
+- A CSV cell holding a line break no longer draws over the rows around it.
+
 ### Known problems
 
 - Classic HFS has no journal: a power cut while Disk Atlas writes one can leave a volume that Apple's `fsck.hfs` cannot always repair (it repaired 153 of 168 test cuts). The app says so before writing.

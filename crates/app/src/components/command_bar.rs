@@ -428,24 +428,19 @@ fn context_key(cmds: &[Cmd]) -> usize {
         .fold(0, |key, cmd| key * 16 + (*cmd as usize + 1))
 }
 
-/// How many of `widths` fit in `available` next to the "more" button (`more` wide) and `fixed`
-/// pixels that never move (the Preview toggle and the gaps). The rest go into the menu,
+/// How many of `widths`, each with the `gap` after it, fit in `available` next to `fixed` pixels
+/// that never move (the "more" and collapse buttons and the padding). The rest go into the menu,
 /// rightmost first.
-pub fn fit(widths: &[f32], more: f32, fixed: f32, available: f32) -> usize {
+pub fn fit(widths: &[f32], gap: f32, fixed: f32, available: f32) -> usize {
     let room = available - fixed;
     let mut used = 0.0;
-    let mut count = 0;
-    for width in widths {
-        // Everything shown costs the "more" button too once something is left out.
-        let last = count + 1 == widths.len();
-        let reserve = if last { 0.0 } else { more };
-        if used + width + reserve > room {
-            break;
-        }
-        used += width;
-        count += 1;
-    }
-    count
+    widths
+        .iter()
+        .take_while(|width| {
+            used += *width + gap;
+            used <= room
+        })
+        .count()
 }
 
 /// The items of the "New" menu.
@@ -623,9 +618,10 @@ pub fn bar(
             Item::Space => 0.0,
         })
         .collect();
-    // The chevron button at the right end is fixed too.
-    let fixed = control + f32::from(space::S8) * 2.0 + f32::from(space::S4);
-    let mut shown = fit(&widths, control, fixed, f32::from(look.available)).min(all.len());
+    // "more" and the chevron button at the right end are always drawn.
+    let gap = f32::from(space::S4);
+    let fixed = control * 2.0 + f32::from(space::S8) * 2.0 + gap;
+    let mut shown = fit(&widths, gap, fixed, f32::from(look.available));
     // A divider left at the cut points at nothing.
     while shown > 0 && all[shown - 1] == Item::Divider && shown < all.len() {
         shown -= 1;
@@ -1004,14 +1000,13 @@ mod tests {
     }
 
     #[test]
-    fn fit_moves_items_into_the_menu_from_the_right() {
+    fn a_button_and_its_gap_fit_whole_or_go_into_the_menu() {
         let widths = [32.0; 10];
-        // Everything fits: no room reserved for the menu button.
-        assert_eq!(fit(&widths, 32.0, 100.0, 500.0), 10);
-        // 232 px of room: seven buttons (224) would leave no room for "more", six do.
-        assert_eq!(fit(&widths, 32.0, 100.0, 332.0), 6);
+        assert_eq!(fit(&widths, 4.0, 100.0, 460.0), 10);
+        // The gaps count: ten buttons alone would fit in 320, with their gaps eight do.
+        assert_eq!(fit(&widths, 4.0, 100.0, 420.0), 8);
         // Nothing fits, and a negative room never panics.
-        assert_eq!(fit(&widths, 32.0, 100.0, 50.0), 0);
-        assert_eq!(fit(&[], 32.0, 100.0, 500.0), 0);
+        assert_eq!(fit(&widths, 4.0, 100.0, 50.0), 0);
+        assert_eq!(fit(&[], 4.0, 100.0, 500.0), 0);
     }
 }

@@ -30,6 +30,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use disk_atlas_lib::fs::native::exact_path;
+
 use super::{
     Conflict, Copying, HostPath, Watch, ask, exists, name_of, normal, same_as, unique_name,
 };
@@ -153,7 +155,8 @@ pub fn scan(items: &[HostPath], dir: &HostPath) -> Scan {
         .filter(|item| !here(item.path().parent()))
         .filter_map(|item| {
             let name = item.path().file_name()?;
-            Some((item.path().to_path_buf(), dir.path().join(name), true))
+            let to = exact_path(dir.path().join(name));
+            Some((item.path().to_path_buf(), to, true))
         })
         .collect();
     open.reverse();
@@ -173,7 +176,8 @@ pub fn scan(items: &[HostPath], dir: &HostPath) -> Scan {
             }
             if let Ok(entries) = std::fs::read_dir(&from) {
                 for entry in entries.flatten() {
-                    open.push((entry.path(), to.join(entry.file_name()), false));
+                    let below = to.join(entry.file_name());
+                    open.push((exact_path(entry.path()), exact_path(below), false));
                 }
             }
         } else if found.clashes.len() >= MAX_CLASHES {
@@ -207,14 +211,14 @@ pub fn merge_dir(
     ask(watch, Copying::Between)?;
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
-        let source = entry.path();
+        let source = exact_path(entry.path());
         let name = entry.file_name();
         let meta = source.symlink_metadata()?;
         if meta.file_type().is_symlink() && !moving {
             ask(watch, Copying::LinkLeftOut)?;
             continue;
         }
-        let dest = to.join(&name);
+        let dest = exact_path(to.join(&name));
         if !exists(&dest) {
             place(&source, &dest, moving, None, watch)?;
             continue;
@@ -234,11 +238,11 @@ pub fn merge_dir(
         match resolve.rule_for(&dest) {
             Conflict::Skip => {}
             Conflict::KeepBoth => {
-                let free = to.join(unique_name(to, &name.to_string_lossy()));
+                let free = exact_path(to.join(unique_name(to, &name.to_string_lossy())));
                 place(&source, &free, moving, None, watch)?;
             }
             Conflict::Replace if mixed => {
-                let free = to.join(unique_name(to, &name.to_string_lossy()));
+                let free = exact_path(to.join(unique_name(to, &name.to_string_lossy())));
                 place(&source, &free, moving, None, watch)?;
             }
             Conflict::Replace => {

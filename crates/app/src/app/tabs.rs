@@ -191,11 +191,15 @@ impl Workspace {
             self.show_start(None, cx);
         }
         if let Some(text) = snapshot.search.filter(|text| !text.is_empty()) {
-            self.search_field
-                .update(cx, |field, cx| field.set_text(&text, cx));
-            self.search.update(cx, |search, cx| {
-                search.activate(cx);
-                search.set_text(text, cx);
+            // The folder change above is told by an event, and a change of folder ends the
+            // search: it starts once the event has been heard.
+            let (workspace, tab) = (cx.entity(), self.tabs.active_id());
+            cx.defer(move |cx| {
+                workspace.update(cx, |workspace, cx| {
+                    if workspace.tabs.active_id() == tab {
+                        workspace.start_search(text.to_string(), cx);
+                    }
+                });
             });
         }
     }

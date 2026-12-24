@@ -139,7 +139,7 @@ impl Inner {
         for name in names.iter().rev() {
             path.push(name.as_ref());
         }
-        Some(path)
+        Some(exact_path(path))
     }
 
     fn intern(&self, parent: NodeId, name: &OsStr) -> NodeId {
@@ -236,6 +236,51 @@ impl NativeFs {
     pub fn path(&self, node: NodeId) -> Option<PathBuf> {
         self.inner.path(node)
     }
+}
+
+/// `path` as the file it names. Windows drops a dot or a space at the end of a name in an ordinary
+/// path, so `notes.` there is its neighbour `notes`: such a path is given in its verbatim
+/// (`\\?\`) form, which is taken as written. Every other path, and every path on the other
+/// systems, comes back unchanged. Use it wherever a path is built from a name read from a folder.
+pub fn exact_path(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        let rewritten = path.components().any(|part| match part {
+            Component::Normal(name) => {
+                matches!(name.as_encoded_bytes().last(), Some(b'.' | b' '))
+            }
+            _ => false,
+        });
+        // `..` is taken as a name in the verbatim form, so such a path is left as it is.
+        if !rewritten || path.components().any(|part| part == Component::ParentDir) {
+            return path;
+        }
+        // Collecting the components turns every separator into `\`.
+        let plain: PathBuf = path.components().collect();
+        let Some(Component::Prefix(prefix)) = plain.components().next() else {
+            return path;
+        };
+        let text = plain.as_os_str();
+        match prefix.kind() {
+            Prefix::Disk(_) if path.has_root() => {
+                let mut verbatim = OsString::from(r"\\?\");
+                verbatim.push(text);
+                PathBuf::from(verbatim)
+            }
+            Prefix::UNC(server, share) => {
+                let mut verbatim = OsString::from(r"\\?\UNC\");
+                verbatim.push(server);
+                verbatim.push(r"\");
+                verbatim.push(share);
+                verbatim.push(plain.components().skip(1).collect::<PathBuf>());
+                PathBuf::from(verbatim)
+            }
+            _ => path,
+        }
+    }
+    #[cfg(not(windows))]
+    path
 }
 
 fn kind_of(file_type: FileType) -> NodeKind {
@@ -428,7 +473,7 @@ impl FileSystem for NativeFs {
             .inner
             .path(dir)
             .ok_or(Error::NotFound { node: dir.0 })?;
-        let path = dir_path.join(name);
+        let path = exact_path(dir_path.join(name));
         match std::fs::symlink_metadata(&path) {
             Ok(_) => Ok(Some(self.inner.intern(dir, OsStr::new(name)))),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -637,7 +682,7 @@ fn list_folder(shared: &Shared, token: u64, path: &Path) -> (Batch, Vec<(u64, Pa
             } else {
                 let t = shared.next_token.fetch_add(1, Ordering::AcqRel);
                 folder = Some(t);
-                found.push((t, entry.path()));
+                found.push((t, exact_path(entry.path())));
             }
         }
         batch.items.push(Item {
@@ -1566,6 +1611,22 @@ mod tests {
         let free = info.free_bytes.expect("free bytes");
         assert!(total > 0);
         assert!(free <= total);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn exact_path_keeps_a_trailing_dot_or_space() {
+        let exact = |path: &str| exact_path(PathBuf::from(path));
+        assert_eq!(exact(r"C:\a\b.txt"), PathBuf::from(r"C:\a\b.txt"));
+        assert_eq!(exact(r"C:\a\b."), PathBuf::from(r"\\?\C:\a\b."));
+        assert_eq!(exact("C:/a /b"), PathBuf::from(r"\\?\C:\a \b"));
+        assert_eq!(
+            exact(r"\\host\share\a.\b"),
+            PathBuf::from(r"\\?\UNC\host\share\a.\b")
+        );
+        assert_eq!(exact(r"\\?\C:\b."), PathBuf::from(r"\\?\C:\b."));
+        assert_eq!(exact(r"a\b."), PathBuf::from(r"a\b."));
+        assert_eq!(exact(r"C:\a\..\b."), PathBuf::from(r"C:\a\..\b."));
     }
 
     #[test]

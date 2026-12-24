@@ -19,6 +19,8 @@
 
 use std::path::{Path, PathBuf};
 
+use disk_atlas_lib::fs::native::exact_path;
+
 use super::{Copying, HostPath, Resolve, copy_into, move_into};
 
 /// What the job does with each item.
@@ -94,7 +96,7 @@ fn measure(
         let Some(name) = from.file_name() else {
             continue;
         };
-        let dest = into.join(name);
+        let dest = exact_path(into.join(name));
         let clash = dest.symlink_metadata().is_ok();
         let left_out = (op == HostOp::Move && super::same_as(into)(from.parent()))
             // Without merging, a Skip leaves the whole item out; with it, only the clashes.
@@ -115,11 +117,10 @@ fn measure(
             let Ok(entries) = std::fs::read_dir(&path) else {
                 continue;
             };
-            open.extend(
-                entries
-                    .flatten()
-                    .map(|entry| (entry.path(), dest.join(entry.file_name()))),
-            );
+            open.extend(entries.flatten().map(|entry| {
+                let to = dest.join(entry.file_name());
+                (exact_path(entry.path()), exact_path(to))
+            }));
         } else if metadata.is_file() && !(resolve.merge && resolve.skips(&dest)) {
             total.0 = total.0.saturating_add(1);
             total.1 = total.1.saturating_add(metadata.len());

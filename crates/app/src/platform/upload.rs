@@ -234,7 +234,10 @@ pub(crate) fn plan_sources_with_links(
                 .metadata()
                 .map_err(|e| host_error("reading", &entry.path(), e))?;
             match entry.file_name().into_string() {
-                Ok(name) => children.push((name, entry.path(), md)),
+                Ok(name) => {
+                    let path = disk_atlas_lib::fs::native::exact_path(entry.path());
+                    children.push((name, path, md));
+                }
                 Err(_) => plan.skipped_names += 1,
             }
         }

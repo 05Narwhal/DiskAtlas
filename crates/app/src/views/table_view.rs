@@ -95,7 +95,7 @@ impl TableView {
                     .px(space::S8)
                     .truncate()
                     .whitespace_nowrap()
-                    .child(SharedString::from(self.table.cell(row, column).to_owned())),
+                    .child(SharedString::from(one_line(self.table.cell(row, column)))),
             );
         }
         line
@@ -117,6 +117,12 @@ impl TableView {
             })
             .collect()
     }
+}
+
+/// A cell as its one-row box draws it: a quoted field may hold line breaks, which would draw
+/// over the rows around it.
+fn one_line(cell: &str) -> String {
+    cell.replace("\r\n", " ").replace(char::is_control, " ")
 }
 
 /// `1234567` as "1,234,567".
@@ -213,7 +219,13 @@ impl Render for TableView {
 
 #[cfg(test)]
 mod tests {
-    use super::grouped;
+    use super::{grouped, one_line};
+
+    #[test]
+    fn a_cell_is_drawn_on_one_line() {
+        assert_eq!(one_line("line\r\nbreak\nand\ttab\0"), "line break and tab ");
+        assert_eq!(one_line("a, b é"), "a, b é");
+    }
 
     #[test]
     fn numbers_are_grouped() {

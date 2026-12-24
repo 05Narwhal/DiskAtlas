@@ -33,6 +33,7 @@ use std::sync::atomic::{self, AtomicBool};
 use std::time::{Duration, Instant};
 
 use disk_atlas_lib::error::{Error, IoContext};
+use disk_atlas_lib::fs::native::exact_path;
 use disk_atlas_lib::fs::{DirEntry, FileSystem, JournalState, NodeId, NodeKind};
 use disk_atlas_lib::search::{HEAD, HitOrder, Hits, Index, order_hits};
 use disk_atlas_lib::sizes::{HostSizes, IndexSizes, Priority, Totals};
@@ -118,7 +119,7 @@ pub fn host_path_at(location: &Location, sources: &Sources) -> Option<std::path:
     for crumb in location.crumbs().iter().skip(1) {
         path.push(crumb.name.as_ref());
     }
-    Some(path)
+    Some(exact_path(path))
 }
 
 /// Where a write onto a phone or camera, or a volume writing is on for, goes: the storage and
@@ -2264,7 +2265,7 @@ impl Listing {
             path.push(crumb.name.as_ref());
         }
         path.push(row.entry.name);
-        Some(path)
+        Some(exact_path(path))
     }
 
     /// The path on this computer of the folder shown, when it is on the host. Only reads memory.
@@ -2285,7 +2286,7 @@ impl Listing {
         let row = self.row(position)?;
         let mut path = self.host_folder_path(cx)?;
         path.push(row.entry.name);
-        Some(path)
+        Some(exact_path(path))
     }
 
     /// [`Self::host_path_of`], and for a search hit on the host the path the index holds (the host
@@ -2310,7 +2311,7 @@ impl Listing {
         for (_, name) in index.crumbs(entry).iter().skip(1) {
             path.push(name);
         }
-        Some(path)
+        Some(exact_path(path))
     }
 
     /// The files and devices Disk Atlas has open as disks or images: host operations must not

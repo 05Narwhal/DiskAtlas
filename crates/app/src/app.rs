@@ -1825,6 +1825,56 @@ mod two_windows {
         );
         std::fs::remove_dir_all(&base).ok();
     }
+
+    #[gpui::test]
+    fn a_tab_comes_back_with_its_search(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let base = std::env::temp_dir().join(format!("disk-atlas-tabs-{}", std::process::id()));
+        std::fs::create_dir_all(base.join("inner")).expect("a scratch folder");
+        cx.update(|cx| {
+            cx.set_global(Settings::defaults());
+            theme::init(cx).ok();
+            keymap::init(cx);
+        });
+        let window = window(cx, &base);
+        window
+            .update(cx, |workspace, _, cx| {
+                workspace
+                    .sources
+                    .update(cx, |sources, _| sources.no_scans = true);
+            })
+            .expect("the window is open");
+        let first = window
+            .update(cx, |workspace, _, cx| {
+                let first = workspace.tabs.active_id();
+                workspace.new_tab(cx);
+                workspace.open_host_folder(base.join("inner"), cx);
+                first
+            })
+            .expect("the window is open");
+        cx.run_until_parked();
+        // No parking from here on: that would run the background index of the whole drive the
+        // temporary folder is on. The events and the deferred start are done with each update.
+        let second = window
+            .update(cx, |workspace, _, cx| {
+                workspace.start_search("note".to_owned(), cx);
+                workspace.tabs.active_id()
+            })
+            .expect("the window is open");
+        for id in [first, second] {
+            window
+                .update(cx, |workspace, _, cx| workspace.activate_tab(id, cx))
+                .expect("the window is open");
+        }
+        window
+            .update(cx, |workspace, _, cx| {
+                let search = workspace.search.read(cx);
+                assert!(search.is_active());
+                assert_eq!(search.text().as_ref(), "note");
+            })
+            .expect("the window is open");
+        std::fs::remove_dir_all(&base).ok();
+    }
 }
 
 /// Quick Look in a window of its own, driven through a real workspace.
