@@ -70,7 +70,12 @@ About 19 December (log and event log, local time):
 **Open.**
 - BLOCKING: may IX3 start without a proven freeze cause? (question `e1224111155cf5`) -> IX3
 - DEFERRED: the folder-size table's whole rewrites -> IX4
-- DEFERRED: which files `System` holds open, and which driver opened them (admin job `e1224113401bf0`, `system-handles-report.txt`) -> IX2
+- DEFERRED: which files `System` holds open, and which driver opened them -> IX3. Admin job `e1224113401bf0` had not run at hand-off (11:48). At the start of IX3 read `X:\disk-atlas-testing\y5-p\system-handles-report.txt` (the part from `--- handle64 -s -p 4`) and add the finding here. The first run listed no handles (`handle64` output not captured).
 - ACCEPTED: the 19 December Argus history is unread -> its format is not documented on this PC
 - ACCEPTED: no controlled reproduction on a second instance -> the running app is the same load on real drives, and a second one risked the PC's memory
+
+**IX3 does not start before question `e1224111155cf5` is answered.**
+
+NEXT: IX3
+MODEL: sonnet   ADVISOR: opus   EFFORT: high
 
