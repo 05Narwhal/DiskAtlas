@@ -2,6 +2,9 @@
 
 Provider pages read 2026-12-24. Nothing was bought, applied for or uploaded.
 
+**Decision (Julian, 2026-12-24, `e1224181143cde`): stay unsigned for now.** The recommendation and steps below are kept
+for when that changes; nothing here is to be done until Julian asks.
+
 ## What signing does and does not do
 
 - It puts a verified publisher name on the SmartScreen and UAC windows.

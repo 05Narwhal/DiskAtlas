@@ -120,7 +120,8 @@ MODEL: sonnet   ADVISOR: opus   EFFORT: medium
 ## BG6 (row B6 of `.claude/docs/y6/lane-b.md`): DONE 2026-12-24
 
 **Comparison and steps:** `.claude/docs/y6/signing.md`. Recommendation: SignPath Foundation (free), else Certum
-(EUR 49 a year); asked Julian, `e1224181143cde` (decide, irreversible, not blocking). Nothing bought or applied for.
+(EUR 49 a year). Julian, `e1224181143cde`: **stay unsigned for now**, so signing steps 1 to 7 are not open work.
+Nothing bought or applied for.
 
 **Fixed on the way.** A signature is appended to the file, so `payload.rs`, which read the trailer from the last
 16 bytes, would have found no payload in a signed setup exe. It now skips the PE certificate table and its
@@ -132,8 +133,6 @@ in-memory certificate (`Set-AuthenticodeSignature`, no store changed): payload l
 Merged into `dev` (fast-forward).
 
 **Open.**
-- missing: the signing steps 1 to 7 of `signing.md` (version resources, stage/pack split, two signing requests, signed uninstaller, texts), after Julian's answer to `e1224181143cde` -> manager
-- unverified: `gh` listed no GitHub release for `05Narwhal/DiskAtlas` on 2026-12-24 although tag `v26.1.0-beta` exists; SignPath needs a published one -> manager
 - unverified: macOS build of `atlas-hop` with `aws-lc-rs` -> Z
 - missing: `atlas-hop` needs a new version before it is next published (manager `e12241709466c8`); RL1's merge touches `Cargo.toml` next to these lines -> Z
 - missing: rebasing `release-26.2.0-beta` onto `dev` must drop the Hop lines of CHANGELOG and THIRD-PARTY and regenerate the lock (manager `e12241738440b6`) -> RL1
