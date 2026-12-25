@@ -31,6 +31,11 @@ failed steps) and CI's Linux tarball started under WSL over X11. GitHub renames 
 **Not clean.** `state::sizes::tests::live::a_size_follows_a_change_inside_a_listed_folders_child` has a 5 s limit on
 something that takes 3.6 to 8 s here, depending on where the test binary sits. No release workflow runs it.
 
+**Carried items.** `X:\disk-atlas-testing\y5-run\open-items.jsonl` holds the earlier hand-offs' lines. Those owned by
+hand-check are in `hand-check.md`; the `unverified:` ones owned by hand-check, Z, Julian or the lead are sorted, each
+with an outcome, in `y6/unverified-y5.md` (K10); the `missing:` ones owned by Z are below or were finished in Y5.
+Lines owned by a unit that was not built stay with that unit.
+
 **Open.** Owners are Y6 units or Julian; "Y6" means no unit names it yet.
 - missing: a preview on a writable non-APFS volume is not guarded in the engine (in Known problems) -> K2
 - missing: NTFS removal in place on a full volume; NTFS listing held across index growth (both in Known problems) -> K2
@@ -55,6 +60,15 @@ something that takes 3.6 to 8 s here, depending on where the test binary sits. N
 - missing: the release workflow cannot count on the FFmpeg download (the host limits GitHub's runners); mirror the
   zips where CI can read them, or keep using `macos-fallback.yml` -> Y6
 - unverified: the macOS dmg was never opened on a Mac; the AppImage and `.deb` were not installed -> no-Mac list, Y6
+- missing: no tar.xz writer benchmark; the name rules live in `disk-atlas-lib`, not in the crates' `CAPABILITIES`;
+  names the host walk leaves out are skipped with no rename offered -> Y6
+- missing: no host-mount lookup on Linux or macOS; a folder shown only by a background tab is not found by the
+  shell's lookup -> Y6
+- unverified: BG1's live checks (mouse drag in Quick Look and the side preview, the clipboard in several text fields);
+  the once-flaky `state::sources` test (shared temp folder) -> Y6
+- missing: test-file cleanup, list in `X:\disk-atlas-testing\y5-z\cleanup-list.md`, asked as e122504073538d; the
+  manager deletes after Julian's yes
+- missing: whether to yank `atlas-ntfs` 26.0.1-a and 26.0.2-a, asked as e1225040735a28; the manager acts on the answer
 - missing: known gap, not to be tested (Julian, 2026-12-24): EFS recovery agent images, DESX, 3DES
 - not built, moved to Y6's new setup: N7 (at its start), BG3, BG7, BG8, IX5 to IX8, EJ4 to EJ6, K2 to K9, SP1 to SP3,
   X1 to X6, T1, T2
