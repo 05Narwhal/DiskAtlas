@@ -12,6 +12,10 @@ RL1's pin. `release-26.2.0-beta` = `dev` plus the crates from crates.io; RL1's o
 history is `backup/dev-before-trailer-rewrite-1224`: never push it, and do not merge lane branches that still hold
 the old hashes.
 
+**Lane branches (2026-12-25, after the supervisor's check).** 22 of them showed commits not on `dev`: only the
+pre-rewrite hashes (`git cherry dev <branch>` marked none as missing). Rebased onto `dev`, which drops the
+duplicates; the old tips are in `y5-z\lane-tips-before-rebase.txt` and reachable from the backup branch.
+
 **Fixed here.** Turning writing on while a copy read the volume (and read holds lost on a remount); F2FS compressed
 files with reserved slots left counted after removal (`atlas-f2fs`); a slower walk to Home taking a new tab away
 from the folder asked for; two fuzz targets that no longer compiled; macOS arm64 dropped from the workflow.
