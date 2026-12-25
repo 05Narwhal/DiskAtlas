@@ -1,34 +1,65 @@
 # Y5 gate and release (the final unit)
 
-## Notes while running (2026-12-24). Not finished.
+## Z (2026-12-25): Y5 checked, 26.2.0-beta released
 
-**Release tree (decided):** today's `dev` plus each atlas crate's `main`, not RL1's pin `d0ef29d2`. All lanes are
-LANE-DONE and merged. Crates with work since `release-26.2.0-a`: bitlocker, corestorage, ext, f2fs, hop. The app's
-release branch is rebuilt from the final `dev` plus RL1's commits that still apply. Hop's post-quantum claim is then true.
+**Released.** 43 `atlas-*` crates at 26.2.0-a on crates.io and GitHub (nine new repos); `atlas-ntfs` 26.1.1-a and
+`atlas-f2fs` 26.1.0-a and 26.1.1-a yanked; app tag `v26.2.0-beta`; website deployed. `atlas-ntfs` never had a
+26.1.0-a; its 26.0.1-a and 26.0.2-a stay online and were not tested for the two bugs.
 
-**Order** (a later step never starts before an earlier one is green):
-1. Fix or refuse the wrong-data items: (a) a stream opened before writing was enabled, or a preview, can read reused
-   blocks (items 71 and 72 of `y6/unverified-y5.md`); (b) F2FS reserved-slot count in compressed files.
-2. Gate breakers: clippy `fs/capabilities.rs`, the `hfs` proof, stale `docs/capabilities.md`, two flaky tests,
-   `atlas-wim` fuzz run, do the other fuzz targets compile, EJ2 checks not repeated after its rebase.
-3. Rewrite the four commits with `Claude-Session:` lines (c841f272 97ffafe9 a580d3ab 2d7fe9cf): in a separate clone,
-   same trees, `git update-ref`; the main checkout's uncommitted `tools/` edits stay untouched.
-4. Gates on the tree that ships: fmt, workspace clippy and tests; moved crates: tests, clippy `--lib` without features,
-   `cargo package --list`; `release.md` rows; installer and `rl1-upgrade.ps1`; a WSL build with the patch config.
-5. Publish (rl1-publish.md): drop macOS arm64 from `release.yml` (and the job's `needs`), CHANGELOG, README, website;
-   crates.io (`publish-262.sh`, read it first), 9 new repos, push crates, bump `dev`'s pins in the same sitting,
-   push app, tag `v26.2.0-beta`, publish the draft, deploy the website (`release-26.2.0` + 599e770 7952ce9), yank
-   `atlas-ntfs` and `atlas-f2fs` 26.1.x. Push named refs only.
-6. `hand-check.md`, the no-Mac list, roadmap, this file's Open block; cleanup list to Julian (delete only on yes).
+**Release tree.** Today's `dev` (all Y5 lanes; Y6 K1, K10, BG1, BG2, BG4 to BG6, IX1 to IX4, EJ1 to EJ3), not
+RL1's pin. `release-26.2.0-beta` = `dev` plus the crates from crates.io; RL1's old branch is kept as
+`backup/release-26.2.0-beta-rl1`. The four commits with `Claude-Session:` lines were rewritten (same trees); the old
+history is `backup/dev-before-trailer-rewrite-1224`: never push it, and do not merge lane branches that still hold
+the old hashes.
 
-**Done so far:**
-- Step 1: writing is not turned on while a job reads the volume, and read holds follow a remount (app commit);
-  F2FS compressed files with reserved slots (atlas-f2fs 102547b; measured on Linux 7.2.15, `fsck.f2fs` clean).
-- Step 3: the four session lines are gone (`dev` moved to e10a2809 by `update-ref`; old tip in
-  `backup/dev-before-trailer-rewrite-1224`, never push it). Lane worktrees still hold old hashes: do not merge them.
-- Step 5 prep: macOS arm64 dropped from the workflow, README and CHANGELOG (notes folded into 26.2.0-beta);
-  release branches of bitlocker, corestorage, ext, f2fs, hop hold their `main` (in `y5-n\rl1\crates`).
-- Gate: workspace clippy green. `hand-check.md` written.
-- Known limit kept (display only, -> Y6 K2): a preview on a writable non-APFS volume is not guarded in the engine.
+**Fixed here.** Turning writing on while a copy read the volume (and read holds lost on a remount); F2FS compressed
+files with reserved slots left counted after removal (`atlas-f2fs`); a slower walk to Home taking a new tab away
+from the folder asked for; two fuzz targets that no longer compiled; macOS arm64 dropped from the workflow.
 
-**Leave alone:** `atlas-wim`'s 5 uncommitted files (someone's LZMS work); `X:\disk-atlas-testing\y5-n\rl1` until published.
+**Gates.** fmt; workspace clippy; 2,609 tests on the registry-resolved, `--locked` release tree; the five moved
+crates (fmt, clippy with and without features, tests, package list); all 30 fuzz targets build; `atlas-wim` and
+`f2fs_write` 10 min each, no finding; Linux `cargo check`; upgrade test 26.1.0-beta to 26.2.0-beta, 0 failed steps
+(`y5-z\upgrade2`; the first run's one failure was the script checking before the uninstaller's temp copy ended).
+
+**How the release was built.** `release.yml` built Windows and Linux (run 51689580029). Its macOS job got HTTP 429
+from the FFmpeg host twice and sat in curl's retry wait (37 minutes the first time), so the dmg came from
+`macos-fallback.yml` (run 51702761791: same tag, the two zips from a temporary draft, hashes checked), and the draft
+was assembled by hand. `--retry-max-time` now bounds that wait. CI's own `setup.exe` passed the upgrade test (0
+failed steps) and CI's Linux tarball started under WSL over X11. GitHub renames the `.deb`'s `~` to `.`;
+`SHA256SUMS.txt` lists the new name.
+
+**Not clean.** `state::sizes::tests::live::a_size_follows_a_change_inside_a_listed_folders_child` has a 5 s limit on
+something that takes 3.6 to 8 s here, depending on where the test binary sits. No release workflow runs it.
+
+**Open.** Owners are Y6 units or Julian; "Y6" means no unit names it yet.
+- missing: a preview on a writable non-APFS volume is not guarded in the engine (in Known problems) -> K2
+- missing: NTFS removal in place on a full volume; NTFS listing held across index growth (both in Known problems) -> K2
+- missing: a tab's volume with a journal device inside encryption is not written; ext volume inside encryption is not
+  offered its journal device; journal devices over 4 Mi blocks and some fast-commit cases refused -> Y6
+- missing: EROFS metabox and 48-bit layouts, LZMS and solid WIM (uncommitted work in `atlas-wim`'s main checkout,
+  left as it was), Quick start for `atlas-hop` -> Y6
+- missing: tooltip over a context menu, cut-off footer refusal, phone glyph on a disk-to-disk Transfers row; a tab on
+  a letterless volume returns at Home; refused eject names nobody for folder handles; no Eject for VHDs -> Y6
+- missing: APFS writing has no label of its own beyond the Experimental switch -> K2
+- missing: Hop small-file speed and the busy answer after a crashed sender (in Known problems) -> Y6
+- unverified: `release.md` rows marked "gaps" -> K2 to K5
+- unverified: saved-index costs (hourly writes, quiet-PC writes, shutdown save, `push` CPU, C: refresh), IX4's list
+  -> IX5
+- unverified: the sizes timing test above -> Y6
+- unverified: UDF identity and odd-packet health, FAT change marker over 64 MiB, XFS and Btrfs replay paths no kernel
+  image reached, F2FS crash shapes not produced -> K3 to K5
+- unverified: real devices, Windows restart and eject, Hop between two PCs, website on a phone -> Julian
+  (`hand-check.md`)
+- missing: the Linux build panics at start on Wayland compositors with `xdg_wm_base` 1 (WSLg); X11 works (GPUI
+  0.2.2 requires 2; in Known problems) -> Y6
+- missing: the release workflow cannot count on the FFmpeg download (the host limits GitHub's runners); mirror the
+  zips where CI can read them, or keep using `macos-fallback.yml` -> Y6
+- unverified: the macOS dmg was never opened on a Mac; the AppImage and `.deb` were not installed -> no-Mac list, Y6
+- missing: known gap, not to be tested (Julian, 2026-12-24): EFS recovery agent images, DESX, 3DES
+- not built, moved to Y6's new setup: N7 (at its start), BG3, BG7, BG8, IX5 to IX8, EJ4 to EJ6, K2 to K9, SP1 to SP3,
+  X1 to X6, T1, T2
+
+```
+NEXT: none (Y5 is closed; Y6 starts in its new setup, with N7)
+MODEL: sonnet   ADVISOR: opus   EFFORT: medium
+```

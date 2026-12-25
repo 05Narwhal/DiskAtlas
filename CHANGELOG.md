@@ -162,6 +162,8 @@ Other fixes:
 
 ### Known problems
 
+- Linux: on a Wayland compositor that offers only version 1 of `xdg_wm_base` (WSLg is one) the app stops
+  at start. Run it with `WAYLAND_DISPLAY` unset to use X11.
 - NTFS: on a volume with no room for a second copy of a folder's index blocks, removing a file updates the
   index in place and is not safe against a power cut.
 - NTFS: a folder listing held open while later writes make that folder's index grow can end in an "out of

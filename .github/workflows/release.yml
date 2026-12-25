@@ -181,6 +181,8 @@ jobs:
           mkdir release
           find artifacts -type f ! -name notes.md -exec cp {} release/ \;
           cd release
+          # GitHub turns ~ into . in an asset's name (the .deb); list the names people download.
+          for f in *~*; do [ -e "$f" ] && mv -- "$f" "${f//\~/.}"; done
           sha256sum -- * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 

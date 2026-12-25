@@ -3,6 +3,12 @@ name: macOS package (fallback)
 # Run by hand. Builds the macOS package of an existing tag when the release workflow could not download
 # FFmpeg (its host limits GitHub's runners). The two zips come from the draft release `build-inputs`;
 # tools/package-macos.sh still checks them against the pinned hashes.
+#
+# Before running it, from a PC that can reach the host (the addresses are in tools/dependencies.sh),
+# download both zips as ffmpeg-mac-x64.zip and ffprobe-mac-x64.zip, then:
+#   gh release create build-inputs ffmpeg-mac-x64.zip ffprobe-mac-x64.zip --draft --title "Build inputs"
+# Delete that draft afterwards. Then add the dmg to the release with the other packages and SHA256SUMS.txt
+# (release.yml's `release` job has the commands).
 on:
   workflow_dispatch:
     inputs:
