@@ -1,0 +1,56 @@
+name: macOS package (fallback)
+
+# Run by hand. Builds the macOS package of an existing tag when the release workflow could not download
+# FFmpeg (its host limits GitHub's runners). The two zips come from the draft release `build-inputs`;
+# tools/package-macos.sh still checks them against the pinned hashes.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release tag to build, such as v26.2.0-beta
+        required: true
+
+permissions:
+  # Write: reading a draft release needs it.
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUST_TOOLCHAIN: "1.98.0"
+
+jobs:
+  macos:
+    name: macOS x86_64
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: x86_64
+
+      # Before the build, so a missing file fails at once.
+      - name: Fetch the FFmpeg zips
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download build-inputs --repo "$GITHUB_REPOSITORY" --dir target/package-cache --pattern 'ff*-mac-x64.zip'
+
+      - name: Build
+        run: cargo build --release --locked -p disk-atlas
+
+      - name: Package
+        run: tools/package-macos.sh x86_64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-x86_64
+          path: dist/disk-atlas-*-macos-x86_64.dmg
+          if-no-files-found: error

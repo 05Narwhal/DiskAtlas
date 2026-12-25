@@ -45,9 +45,10 @@ fetch() {
         if [ ! -f "$path" ]; then
             echo "downloading $name (try $try)" >&2
             # Time limits: a host that stops answering must fail the job, not hang it (2026-12-14: 6 h
-            # after a 429). --retry waits and tries again after a 429 or a 5xx.
+            # after a 429). --retry waits and tries again after a 429 or a 5xx; --retry-max-time bounds those
+            # waits, which otherwise follow the server's Retry-After (26.2.0-beta: 38 min of silence).
             curl -fsSL --connect-timeout 30 --max-time 900 --speed-limit 10000 --speed-time 120 \
-                --retry 4 --retry-delay 30 -o "$path" "$url" || { rm -f "$path"; continue; }
+                --retry 4 --retry-delay 30 --retry-max-time 120 -o "$path" "$url" || { rm -f "$path"; continue; }
         fi
         got=$(sha256_of "$path")
         if [ "$got" = "$want" ]; then printf '%s\n' "$path"; return 0; fi
