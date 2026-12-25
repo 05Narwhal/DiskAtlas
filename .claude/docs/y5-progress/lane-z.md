@@ -66,9 +66,9 @@ Lines owned by a unit that was not built stay with that unit.
   shell's lookup -> Y6
 - unverified: BG1's live checks (mouse drag in Quick Look and the side preview, the clipboard in several text fields);
   the once-flaky `state::sources` test (shared temp folder) -> Y6
-- missing: test-file cleanup, list in `X:\disk-atlas-testing\y5-z\cleanup-list.md`, asked as e122504073538d; the
-  manager deletes after Julian's yes
-- missing: whether to yank `atlas-ntfs` 26.0.1-a and 26.0.2-a, asked as e1225040735a28; the manager acts on the answer
+- closed, Julian 2026-12-25 (e122504073538d): the test-file cleanup is **delete nothing**. Do not act on
+  `y5-z\cleanup-list.md`; it stays as a record of the sizes
+- closed, Julian 2026-12-25 (e1225040735a28): `atlas-ntfs` 26.0.1-a and 26.0.2-a are **left** on crates.io
 - missing: known gap, not to be tested (Julian, 2026-12-24): EFS recovery agent images, DESX, 3DES
 - not built, moved to Y6's new setup: N7 (at its start), BG3, BG7, BG8, IX5 to IX8, EJ4 to EJ6, K2 to K9, SP1 to SP3,
   X1 to X6, T1, T2
